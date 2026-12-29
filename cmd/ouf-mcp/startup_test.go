@@ -48,9 +48,15 @@ func TestDependencyRecovery(t *testing.T) {
 		down.Store(true)
 		check(31*time.Second, 204)
 		check(6*time.Second, 503)
-		check(4*time.Hour, 503)
+		check(48*time.Hour, 503)
+		if !db.outage.Open() {
+			t.Fatal("missing database incident")
+		}
 		down.Store(false)
-		check(73*time.Second, 204)
+		check(15*time.Minute, 204)
+		if db.outage.Open() {
+			t.Fatal("database incident still open")
+		}
 	})
 }
 
@@ -72,11 +78,11 @@ func TestBarrierOpensOnceAndLeavesLaterOutagesToTheTools(t *testing.T) {
 
 func TestProbeDelayHonoursOnlyAUsableHint(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for hint, want := range map[string]time.Duration{"soon": 0, "120": 120 * time.Second, "900": 5 * time.Minute, time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat): 2 * time.Minute} {
+		for hint, want := range map[string]time.Duration{"soon": 0, "120": 120 * time.Second, "7200": 2 * time.Hour, time.Now().Add(2 * time.Minute).UTC().Format(http.TimeFormat): 2 * time.Minute} {
 			err := probe.Failed(errors.New("offline"), http.Header{"Retry-After": {hint}})
-			for n, base := range []time.Duration{5, 15, 60, 60} {
+			for n, base := range []time.Duration{5, 15, 60, 300, 900} {
 				d := probe.Delay(n+1, err)
-				if want == 0 && (d < base*time.Second || d >= base*time.Second*6/5) || want != 0 && d != want {
+				if d < max(want, base*time.Second) || d > max(want, min(15*time.Minute, base*time.Second*6/5)) {
 					t.Fatal(hint, d)
 				}
 			}

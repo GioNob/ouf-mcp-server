@@ -196,7 +196,7 @@ func TestProfileAnalysisFencingAndSharedColumnWork(t *testing.T) {
 		t.Fatal(e)
 	}
 	held, e := s.ClaimAnalysisTask(ctx, scope, v.ID, active.ID, plan.Manifest)
-	if e != nil || held.State != "HELD" || held.Fence != "" {
+	if e != nil || held.State != "WAITING" || held.Fence != "" {
 		t.Fatal(held, e)
 	}
 	if _, e = s.FinishAnalysisTask(ctx, scope, v.ID, active.ID, active.Fence, analysis.Finish{State: "SUCCEEDED"}); !errors.Is(e, analysis.ErrFenced) {
@@ -513,8 +513,11 @@ func TestProfileAnalysisFiniteRetryHistoryAndInflightCapacity(t *testing.T) {
 	}
 	for _, index := range []int{0, 1} {
 		held, e := s.ClaimAnalysisTask(ctx, scope, v.ID, plan.Tasks[index].ID, plan.Manifest)
-		if e != nil || held.State != "HELD" || held.Code != "RETRY_BUDGET_EXHAUSTED" {
+		if e != nil || held.State != "RUNNING" || held.Fence == "" {
 			t.Fatal(held, e)
+		}
+		if _, e = s.FinishAnalysisTask(ctx, scope, v.ID, held.ID, held.Fence, analysis.Finish{State: "WAITING", Code: "TRANSIENT_OWNER_WAIT", NotBefore: time.Now().Add(15 * time.Minute)}); e != nil {
+			t.Fatal(e)
 		}
 	}
 	_, e = s.pool.Exec(ctx, `update ouf_mcp.profile_analysis_task set task=jsonb_set(jsonb_set(task,'{state}','"SUCCEEDED"'),'{resultBytes}',to_jsonb($3::bigint)) where analysis_id=$1 and task_id=$2`, v.ID, plan.Tasks[2].ID, analysis.MaxRetainedBytes-analysis.MaxResultBytes)
@@ -529,7 +532,7 @@ func TestProfileAnalysisFiniteRetryHistoryAndInflightCapacity(t *testing.T) {
 		t.Fatal("inflight capacity unreserved", e)
 	}
 	resumed, e := s.PlanAnalysis(ctx, plan)
-	if e != nil || resumed.Budget.Held != 2 || resumed.Tasks[0].Attempts != 128 {
+	if e != nil || resumed.Budget.Held != 0 || resumed.Tasks[0].Attempts != 129 {
 		t.Fatal("retry history reset", resumed, e)
 	}
 }

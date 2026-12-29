@@ -41,7 +41,7 @@ func TestSourceAPIReadScheduleIncludesAttemptDuration(t *testing.T) {
 		remaining time.Duration
 		exhausted bool
 	}{
-		{127, 24 * time.Hour, false}, {128, 24 * time.Hour, true}, {1, 30 * time.Second, true},
+		{127, 24 * time.Hour, false}, {128, 24 * time.Hour, false}, {1, 30 * time.Second, false},
 	} {
 		b := SourceAPIReadBudget{Attempts: tc.attempt, Deadline: now.Add(tc.remaining)}
 		b.Schedule(now, 10*time.Second, &Problem{Status: 503, RetryAfter: "23"}, nil)

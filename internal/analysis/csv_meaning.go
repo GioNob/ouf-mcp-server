@@ -562,7 +562,7 @@ func (c Coordinator) CheckCSVMeanings(ctx context.Context, i orchestration.Ident
 		}
 	}
 	// The per-read deadline never extends the original operation budget.
-	limited, cancel := context.WithDeadline(ctx, minTime(retry.Deadline, now.Add(csvMeaningBudget)))
+	limited, cancel := context.WithDeadline(ctx, minTime(time.UnixMilli(d.Start.Mandate.BoundView().ExpiresAtMs), now.Add(csvMeaningBudget)))
 	defer cancel()
 	w := BatchWorker{Service: c.Service, Manifest: c.Manifest, csvTermDetail: true}
 	var failure error

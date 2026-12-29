@@ -221,9 +221,7 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 			}
 		case "LOOKUP", "WAITING", "READING", "BASE_CHANGED":
 			now := time.Now().UTC()
-			if s.Deadline.IsZero() {
-				s.Deadline = minTime(now.Add(batchBudget), time.UnixMilli(start.Mandate.BoundView().ExpiresAtMs))
-			}
+			s.Deadline = time.UnixMilli(start.Mandate.BoundView().ExpiresAtMs)
 			if now.Before(s.Due) {
 				d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: s.Due, Deadline: s.Deadline})
 				if d.Action() != orchestration.Wait {
@@ -231,9 +229,8 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 				}
 				return nil, &CSVOpeningWait{d}
 			}
-			if attemptBudget(time.Now, s.Attempts, s.Deadline).Action() != orchestration.Proceed {
-				s.State, s.Code = "BLOCKED", "BUDGET_EXHAUSTED"
-				break
+			if !now.Before(s.Deadline) {
+				return nil, ErrExpired
 			}
 			s.Attempts++
 			s.State, s.Due = "READING", minTime(now.Add(10*time.Second+batchBackoff(s.Attempts)), s.Deadline)
@@ -251,7 +248,7 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 			status := result.Observation.Status
 			switch {
 			case !now.Before(s.Deadline):
-				s.State, s.Code = "BLOCKED", "BUDGET_EXHAUSTED"
+				return nil, ErrExpired
 			case refusal != nil && (refusal.Code == orchestration.CSVVersionInvalid || status == 404 && refusal.Code != "CSV_AUTHORITY"):
 				s.offer(nil)
 				s.Code = orchestration.CSVVersionInvalid

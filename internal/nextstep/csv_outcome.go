@@ -330,9 +330,7 @@ func (e Engine) CSVPlanWait(input, obs Object, state analysis.CSVPracticeState) 
 
 // practicePoll reads the practice again within the window of the summary.
 func (e Engine) practicePoll(input, obs Object, state analysis.CSVPracticeState, said string) Object {
-	if !e.summaryBudget() {
-		return nil
-	}
+	e.summaryBudget()
 	poll := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, obs, []string{"REVOKED", "SUPERSEDED", "WITHDRAWN"})
 	if poll["action"] != "POLL" {
 		return nil
@@ -393,33 +391,22 @@ type SummaryRetry struct {
 	Waiting  bool // This poll was issued for the summary, not the underlying search.
 }
 
-// summaryWindow is how long the chat waits for the summary after its first
-// failure. The data are already published: later the person can ask again.
+// The summary window bounds one signed observation.
 const summaryWindow = 15 * time.Minute
 
-// The longest pause of our own, so that the last read falls inside the window.
-const summaryLastPause = 3
-
-func (e *Engine) summaryBudget() bool {
+func (e *Engine) summaryBudget() {
 	retry := SummaryRetry{Until: e.clock().Add(summaryWindow)}
 	if e.Summary != nil {
 		retry = *e.Summary
 	}
-	e.RetryAttempt, e.RetryDeadline = min(retry.Failures, summaryLastPause), retry.Until
-	number := retry.Failures
+	e.RetryAttempt, e.RetryDeadline = retry.Failures, retry.Until
 	retry.Failures++
 	retry.Waiting = true
 	e.Summary = &retry
-	return e.readBudget(number)
 }
 
 func CSVPublicationRead(tool string, args Object) bool {
 	return (tool == "urban.object.search" || tool == "urban.object.related_search") && args["practiceRef"] != nil || tool == "source.onboarding.read" && args["onboardingVersionId"] != nil
-}
-
-func (e Engine) readBudget(number int) bool {
-	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: e.clock, Number: number + 1, Limit: analysis.MaxRetryAttempts, Deadline: e.RetryDeadline, Timeout: RetryWait(e.RetryAttempt)})
-	return gate.Action() != orchestration.Stop
 }
 
 const csvLinkMissing = "Non ho ancora il link per gestirli. Per averlo, chiedimi più tardi di rileggere la pratica."
@@ -436,9 +423,10 @@ func CSVSummaryExpired() Object {
 // read, because its service did not answer. It returns nil when nothing is
 // to wait for.
 func (e Engine) CSVLinkWait(tool string, args Object, s analysis.CSVSummary) Object {
-	if !s.Passing || !e.summaryBudget() || e.Valid == nil || !e.Valid(tool, args) {
+	if !s.Passing || e.Valid == nil || !e.Valid(tool, args) {
 		return nil
 	}
+	e.summaryBudget()
 	obs := Object{}
 	if !s.RetryAt.IsZero() {
 		obs["notBefore"] = s.RetryAt.UTC().Format(time.RFC3339Nano)

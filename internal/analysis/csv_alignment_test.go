@@ -134,8 +134,8 @@ func TestCSVInteractiveCanonical(t *testing.T) {
 				}
 			}
 			bridge.Attempt(first.AttemptID).Observation.At = now.Add(-25 * time.Hour)
-			if _, err := run(); !errors.Is(err, ErrCapacity) || len(bridge.calls) != 3 {
-				t.Fatal("renewed budget", err)
+			if _, err := run(); err != nil || len(bridge.calls) != 4 || bridge.calls[3].IdempotencyKey != key {
+				t.Fatal("late receipt", err)
 			}
 		})
 	}

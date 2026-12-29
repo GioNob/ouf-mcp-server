@@ -31,6 +31,65 @@ type selfStatus struct {
 	Partial                 bool           `json:"partial"`
 }
 
+// Project only live checkpoints. Keeping the clock on the fenced work itself
+// means a successful checkpoint closes the incident in the same commit.
+// History, including nested TargetOrigin and superseded revisions, is excluded.
+const retryIncidents = `
+with plans as (
+ select analysis_id from ouf_mcp.profile_analysis where tenant_id=$1
+), heads as (
+ select r.checkpoint c from plans p
+ cross join lateral (select checkpoint from ouf_mcp.csv_row_revision
+ where analysis_id=p.analysis_id order by revision desc limit 1) r
+), work as (
+ select w.payload j from plans p join ouf_mcp.analysis_table_draft d using(analysis_id)
+ cross join lateral (values
+ (d.row_work,d.due_at),(d.semantic_work,d.semantic_due),
+ (d.csv_terms,nullif(d.csv_terms->>'Due','0001-01-01T00:00:00Z')::timestamptz)
+ ) w(payload,due) where w.due is not null and d.phase<>'BLOCKED'
+ union all
+ select w.payload from plans p join ouf_mcp.analysis_table_draft d using(analysis_id)
+ join ouf_mcp.analysis_table_item i using(analysis_id)
+ cross join lateral (values (i.work,i.due_at),(i.effect,i.effect_due)) w(payload,due)
+ where w.due is not null and i.claim_reason='' and d.phase<>'BLOCKED'
+ union all
+ select t.task || jsonb_build_object('started',t.task->'firstAttemptAt') from plans p
+ join ouf_mcp.profile_analysis_task t using(analysis_id) where t.task->>'state'='WAITING'
+ union all
+ select c from heads where c->>'Due'<>'0001-01-01T00:00:00Z' and c->>'State'<>'HELD'
+ and not (c ? 'TargetWaitSince' or c ? 'TargetIncident' or c ? 'VocabularyIncident')
+ and coalesce(c->>'ConsecutiveFailures','0')<>'0'
+), clocks as (
+ select 'CSV_TARGET_WAIT' code,coalesce((c->>'TargetWaitSince')::timestamptz,transaction_timestamp()-interval '24 hours') since,
+ case when c->>'TargetIncident'='true' then 128 else 0 end attempts
+ from heads where (c->>'TargetIncident'='true' or c ? 'TargetWaitSince') and coalesce(c->>'TargetStop','')='' and coalesce(c->>'State','')<>'HELD'
+ union all select 'CSV_VOCABULARY_WAIT',(c->>'VocabularyIncident')::timestamptz,128
+ from heads where c ? 'VocabularyIncident' and not (c ? 'TargetWaitSince' or c ? 'TargetIncident') and coalesce(c->>'State','')<>'HELD'
+ union all select 'MCP_ANALYSIS_WAIT',nullif(coalesce(j->>'started',j->>'Started'),'0001-01-01T00:00:00Z')::timestamptz,
+ case when coalesce(j->>'attempts',j->>'Attempts') ~ '^[0-9]{1,9}$' then coalesce(j->>'attempts',j->>'Attempts')::int else 0 end from work
+ union all select 'MCP_BATCH_WAIT',retry_started_at,retry_attempts
+ from plans join ouf_mcp.analysis_batch_column using(analysis_id) where state in ('PENDING','RUNNING') and due_at is not null
+ union all select 'MCP_CLAIM_WAIT',claim_started,claim_failures
+ from plans join ouf_mcp.analysis_batch_mandate using(analysis_id) where claim_after is not null
+ union all select 'MCP_MANDATE_WAIT',control_started,control_attempts
+ from plans join ouf_mcp.analysis_batch_mandate using(analysis_id) where control_due is not null and reason_code<>'HUMAN_PROOF_REQUIRED'
+ union all select 'MCP_RECEIPT_WAIT',unknown_since,recovery_attempts from ouf_mcp.tool_attempt
+ where tenant_id=$1 and state='UNKNOWN' and recovery_reason not in ('INVALID_OWNER_EVIDENCE','INVALID_RECOVERY_IDENTITY')
+ union all select 'MCP_SOURCE_READ_WAIT',deadline-interval '24 hours',attempts from ouf_mcp.source_api_read_budget
+ where tenant_id=$1 and not exhausted
+ union all select 'MCP_SOURCE_READ_WAIT',i.deadline-interval '24 hours',i.generation
+ from ouf_mcp.source_api_intent i where i.tenant_id=$1 and i.generation>1
+ and not exists(select from ouf_mcp.tool_attempt a where a.tenant_id=i.tenant_id
+ and a.service_principal_id=i.service_principal_id and a.principal_id=i.principal_id
+ and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=i.admission_key::text
+ and a.state in ('SUCCEEDED','FAILED'))
+), slow as (
+ select code,min(since) since from clocks
+ where since is not null and (attempts>=128 or since<=transaction_timestamp()-interval '24 hours')
+ group by code
+)
+select 'mcp:'||code,'DEPENDENCY_WAIT',code,since from slow`
+
 func (s *Store) SystemStatus(ctx context.Context, identity orchestration.Identity) ([]byte, error) {
 	if identity.TenantID == "" {
 		return nil, fmt.Errorf("tenant identity is required for MCP self-status")
@@ -68,21 +127,21 @@ func (s *Store) SystemStatus(ctx context.Context, identity orchestration.Identit
 		where a.tenant_id=$1`, identity.TenantID).Scan(&incidentCount); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.pool.Query(ctx, `select *,count(*) over() from (
 		select i.incident_key,i.category,i.detail_code,i.created_at
-		from ouf_mcp.security_incident i
-		join ouf_mcp.tool_attempt a on a.attempt_id=i.attempt_id
+		from ouf_mcp.security_incident i join ouf_mcp.tool_attempt a using(attempt_id)
 		where a.tenant_id=$1
-		order by i.created_at desc
-		limit 20`, identity.TenantID)
+		union all (`+retryIncidents+`)
+	) open_incidents order by (category='DEPENDENCY_WAIT'),created_at desc,incident_key limit 20`, identity.TenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	var total int64
 	incidents := make([]selfIncident, 0, 20)
 	for rows.Next() {
 		var item selfIncident
-		if err := rows.Scan(&item.IncidentKey, &item.Category, &item.DetailCode, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.IncidentKey, &item.Category, &item.DetailCode, &item.CreatedAt, &total); err != nil {
 			return nil, err
 		}
 		incidents = append(incidents, item)
@@ -94,15 +153,15 @@ func (s *Store) SystemStatus(ctx context.Context, identity orchestration.Identit
 	if unknown > 0 || expired > 0 || debtCount > 0 || evidenceBacklog > 0 {
 		status = "RECOVERING"
 	}
-	if unresolved > 0 || incidentCount > 0 {
+	if unresolved > 0 || incidentCount > 0 || total > 0 {
 		status = "DEGRADED"
 	}
 	out := selfStatus{
 		Module: "MCP", Status: status,
 		UnknownAttempts: unknown, UnresolvedAttempts: unresolved, ExpiredRunningAttempts: expired,
 		ActiveDebtCount: debtCount, ActiveDebtObjects: debtObjects, VerifiedEvidenceBacklog: evidenceBacklog,
-		SecurityIncidentCount: incidentCount, ActionRequired: unresolved > 0 || incidentCount > 0,
-		Incidents: incidents, Partial: false,
+		SecurityIncidentCount: incidentCount, ActionRequired: status == "DEGRADED",
+		Incidents: incidents, Partial: total > int64(len(incidents)),
 	}
 	return json.Marshal(out)
 }

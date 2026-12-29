@@ -440,12 +440,10 @@ func TestBatchWorkerPostgresExhaustionSurvivesHoursAndRestart(t *testing.T) {
 	now := time.Now().Add(13 * time.Hour)
 	worker.Now = func() time.Time { return now }
 	batchWorkerDrain(t, worker, i, id)
-	var attempts int
-	var reason string
-	err = reopened.Pool().QueryRow(t.Context(), `select retry_attempts,reason_code from ouf_mcp.analysis_batch_hold
-		where analysis_id=$1 and ordinal=0 and work_stage='REQUEST'`, id).Scan(&attempts, &reason)
-	if err != nil || attempts != 128 || reason != "RETRY_BUDGET_EXHAUSTED" || owner.commandCalls != 2 || len(owner.requests) != 1 {
-		t.Fatal("restart reset the exhausted incident or delayed its independent neighbor", attempts, reason, owner.commandCalls, err)
+	var holds int
+	err = reopened.Pool().QueryRow(t.Context(), `select count(*) from ouf_mcp.analysis_batch_hold where analysis_id=$1`, id).Scan(&holds)
+	if err != nil || holds != 0 || owner.commandCalls != 3 || len(owner.requests) != 2 {
+		t.Fatal("lost retry or independent neighbor", holds, owner.commandCalls, err)
 	}
 }
 
@@ -510,12 +508,12 @@ func TestBatchWorkerPostgresCallDeadlineIncludesRetryBudget(t *testing.T) {
 	if worked, err := worker.RunOnce(ctx, id, i, now.Add(time.Hour)); !worked || err != nil || owner.publishedCalls != 1 {
 		t.Fatal("fixture did not dispatch and checkpoint the expiring attempt", worked, err, owner.publishedCalls)
 	}
-	if deadline := owner.publishedDeadline; !deadline.Equal(budgetEnd) {
-		t.Fatal("the owner call did not end at the retry budget deadline", deadline, budgetEnd)
+	if deadline := owner.publishedDeadline; !deadline.After(budgetEnd) {
+		t.Fatal("local threshold cut off the call", deadline)
 	}
-	var reason string
-	if err := store.Pool().QueryRow(t.Context(), `select reason_code from ouf_mcp.analysis_batch_hold where analysis_id=$1`, id).Scan(&reason); err != nil || reason != "RETRY_BUDGET_EXHAUSTED" {
-		t.Fatal("the expiring attempt did not exhaust the retry budget", reason, err)
+	var due time.Time
+	if err := store.Pool().QueryRow(t.Context(), `select due_at from ouf_mcp.analysis_batch_column where analysis_id=$1 and state='PENDING' limit 1`, id).Scan(&due); err != nil || due.Before(budgetEnd.Add(15*time.Minute)) {
+		t.Fatal("missing slow retry", due, err)
 	}
 }
 

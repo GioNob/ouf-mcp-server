@@ -28,11 +28,8 @@ func (s TableWorkState) CanReformulate(intent string, now time.Time) bool {
 	return len(words) > 0 && len(words) <= 3 && len(intent) <= 256 && (s.SearchCatalog != "" || !strings.EqualFold(s.Intent, intent)) && s.RemainingSearches(now) > 0
 }
 
-func (s TableWorkState) RemainingSearches(now time.Time) int {
-	if s.Reformulations >= MaxColumnReformulations || retryBudget(func() time.Time { return now }, s.Attempts, s.Started).Action() != orchestration.Proceed {
-		return 0
-	}
-	return MaxColumnReformulations - s.Reformulations
+func (s TableWorkState) RemainingSearches(_ time.Time) int {
+	return max(0, MaxColumnReformulations-s.Reformulations)
 }
 
 type TableVerifiedPublication struct {

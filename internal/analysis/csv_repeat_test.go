@@ -96,7 +96,7 @@ func TestLateCSVDispatch(t *testing.T) {
 				}
 				job.Columns[0] = saved
 				now = start.Add(batchBudget)
-				if r := step(); r.BlockCode != "RETRY_BUDGET_EXHAUSTED" || len(g.requestsSeen) != lost+1 {
+				if r := step(); r.BlockCode != "" || len(g.requestsSeen) != lost+2 {
 					t.Fatal("deadline", r.BlockCode)
 				}
 			}
@@ -174,8 +174,8 @@ func TestLateCSVAdmissions(t *testing.T) {
 					}
 				}
 				b.Attempt(uuid.MustParse(b.calls[0].AttemptID)).Observation.At = time.Now().Add(-batchBudget)
-				if _, err := step(); err == nil || len(b.calls) != lost+1 {
-					t.Fatal("deadline", err)
+				if _, err := step(); err != nil || len(b.calls) < lost+1 || len(b.calls) > lost+2 || len(effects) != 1 {
+					t.Fatal("late receipt", err, len(b.calls))
 				}
 			}
 		})
@@ -224,7 +224,7 @@ func TestCSVRepeatBudget(t *testing.T) {
 		seen := orchestration.ObserveOwner(response, err, now)
 		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Clock: func() time.Time { return now }, Result: orchestration.Result{AttemptID: uuid.New(), Observation: seen, Problem: response.Problem}, Err: err, Number: MaxRetryAttempts, Limit: MaxRetryAttempts, Backoff: 15 * time.Minute, LookBackoff: 5 * time.Second})
 		if status != 0 {
-			if d.Look() || d.Action() != orchestration.Stop {
+			if d.Look() || status == 409 && d.Action() != orchestration.Stop || status != 409 && (d.Action() != orchestration.Wait || d.Due().Before(now.Add(15*time.Minute))) {
 				t.Fatal(status, d)
 			}
 			continue
@@ -409,7 +409,7 @@ func TestCSVWindowBetweenLostReplies(t *testing.T) {
 	end := start.Add(batchBudget)
 	rev.pause(now, window(end))
 	meaning.pause(window(end))
-	if rev.State != "HELD" || meaning.Stop != orchestration.AttemptBudgetCode {
+	if rev.State != CSVPrepared || meaning.Stop != "" || rev.Due.Before(end) || meaning.Due.Before(end) {
 		t.Fatal(rev.State, meaning.Stop)
 	}
 }

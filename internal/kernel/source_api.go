@@ -123,7 +123,10 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		return sourceAPIReadPaused(*readBudget)
 	}
 	if errors.Is(err, orchestration.ErrSourceAPIBudget) {
-		if left := time.Until(intent.NotBefore); left > 0 && intent.NotBefore.Add(in.Timeout).Before(intent.Deadline) {
+		if left := time.Until(intent.NotBefore); left > 0 {
+			if !intent.NotBefore.Add(in.Timeout).Before(intent.Deadline) {
+				intent.Deadline = intent.NotBefore.Add(24 * time.Hour)
+			}
 			return workflowError(nextstep.Object{"code": "ONB_API_SOURCE_UNAVAILABLE", "retryable": true,
 				"retryAfterSeconds": min(3600, int((left+time.Second-1)/time.Second)), "deadline": intent.Deadline.UTC().Format(time.RFC3339Nano)})
 		}
@@ -178,7 +181,7 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 			if err != nil || !decision.Allowed || decision.DecisionRef == "" {
 				return governedCallErrorResult(&orchestration.AuthorizationDeniedError{ReasonCode: decision.DecisionCode, CapabilityID: "ouf.source.api.prepare", PolicyVersion: decision.BundleVersion})
 			}
-			if !time.Now().Add(in.Timeout).Before(intent.Deadline) || time.Now().Before(intent.NotBefore) {
+			if time.Now().Before(intent.NotBefore) {
 				return errorResult("SOURCE_API_RECOVERY_PAUSED", false)
 			}
 			if intent.HasAttempt && !intent.Recoverable {

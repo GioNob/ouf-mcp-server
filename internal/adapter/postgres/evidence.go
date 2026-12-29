@@ -50,12 +50,12 @@ func (s *Store) InsertVerifiedEvidence(ctx context.Context, in evidence.Verified
 	return evidence.Result{EvidenceRef: in.EvidenceRef}, nil
 }
 
-// A reserved lookup, an unavailable owner or an abandoned lease proves
-// nothing. Require an actual negative observation at or beyond the configured
-// hold. Repeat the predicate under lock after acquiring the accounting locks.
+// Only verified inbox evidence can move debt into late compensation.
+// A negative lookup alone must keep polling, however old the attempt.
 const expirableUnknown = `ta.state='UNKNOWN' and ta.unknown_since <= $1
  and ta.recovery_owner is null and ta.recovery_lease_until is null
  and ta.recovery_reason in ('OWNER_OUTCOME_UNKNOWN','RETRY_BUDGET_EXHAUSTED')
+ and exists(select from ouf_mcp.owner_evidence_inbox e where e.attempt_id=ta.attempt_id and e.evidence_state='VERIFIED')
  and ta.recovery_checked_at - ta.unknown_since >= $2::timestamptz - $1::timestamptz`
 
 func (s *Store) ExpireUnknown(ctx context.Context, now, unknownBefore time.Time, limit int) (int, error) {

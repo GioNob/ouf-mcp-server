@@ -103,7 +103,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		j.completeRelation(key, candidates)
 		return nil
 	}
-	if !m.OwnerEnd.IsZero() && !w.now().Before(m.OwnerEnd) {
+	if m.Stage == BatchRequest && !m.OwnerEnd.IsZero() && !w.now().Before(m.OwnerEnd) {
 		return orchestration.ErrAttemptBudget
 	}
 	requestKey := key
@@ -175,9 +175,6 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 	parsed := batchDiscoveryResult(col, m.Stage, result)
 	if parsed.RestartDiscovery {
 		m.FrameRestarts++
-		if attemptBudget(w.now, m.FrameRestarts, j.progress(d).Deadline(d.Start)).Action() == orchestration.Stop {
-			return orchestration.ErrAttemptBudget
-		}
 		m.Stage, m.RequestID, m.CompletedCount, m.OwnerEnd = BatchRequest, "", nil, parsed.OwnerEnd
 		return attemptFailure(maintenanceDecision(result.Observation), nil)
 	}
@@ -185,9 +182,6 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		return ErrConflict
 	}
 	m.Stage, m.RequestID, m.CompletedCount, m.OwnerEnd = parsed.Stage, parsed.Outcome.RequestID, parsed.CompletedCount, parsed.OwnerEnd
-	if m.Stage == BatchStatus && !now.Before(m.OwnerEnd) {
-		return orchestration.ErrAttemptBudget
-	}
 	if m.Stage == BatchCandidates && m.CompletedCount != nil && *m.CompletedCount == 0 {
 		j.completeRelation(key, nil)
 		return nil

@@ -181,7 +181,7 @@ func TestCSVVersionAnswerAfterMandate(t *testing.T) {
 	})
 }
 
-// A long outage ends the opening too. Only the person starts it again.
+// The opening survives an outage. Only expiry of the mandate needs fresh authority.
 func TestCSVVersionRestartAfterOutage(t *testing.T) {
 	vocabularies425(t, func(t *testing.T, profile string) {
 		synctest.Test(t, func(t *testing.T) {
@@ -197,8 +197,8 @@ func TestCSVVersionRestartAfterOutage(t *testing.T) {
 				time.Sleep(time.Until(wait.Due()) + time.Second)
 				wait = nil
 			}
-			next := restarted(t, err, "BUDGET_EXHAUSTED")
-			if _, err = c.call(c.first, ""); restarted(t, err, "BUDGET_EXHAUSTED") != next {
+			next := restarted(t, err, CSVOpeningOver)
+			if _, err = c.call(c.first, ""); restarted(t, err, CSVOpeningOver) != next {
 				t.Fatal("the way back changes")
 			}
 			c.lists = back

@@ -150,8 +150,7 @@ func TestCSVVisibilityMessage(t *testing.T) {
 	}
 }
 
-// The link and the number survive the largest counts and a long origin. A wait
-// ends within its window, and until then the text says that it goes on alone.
+// The link and counts survive a prolonged outage.
 func TestCSVMissingMessages(t *testing.T) {
 	origin := "https://" + strings.Repeat("o", 60) + ".invalid"
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", origin)
@@ -168,7 +167,7 @@ func TestCSVMissingMessages(t *testing.T) {
 		}
 	}
 	v := analysis.CSVVisibility{PublicColumns: &two, VisibilityURL: link}
-	for attempt, action := range map[int]string{0: "POLL", 4: "POLL", 40: "BLOCKED"} {
+	for attempt, action := range map[int]string{0: "POLL", 4: "POLL", 40: "POLL"} {
 		poll := call("POLL", CSVGenerationNotVisible, "urban.object.search", input)
 		next := (Engine{RetryAttempt: attempt}).CSVMissingNext(input, analysis.CSVMissing{Summary: analysis.CSVSummary{CSVVisibility: v}}, poll)
 		msg := next["userMessage"].(string)

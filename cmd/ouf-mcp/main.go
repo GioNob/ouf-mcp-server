@@ -25,6 +25,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/observability"
 	"github.com/GioNob/ouf-mcp-server/internal/operational"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
 )
@@ -235,6 +236,7 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		}
 	}
 	worker := recovery.Service{Store: store, Owner: recoveryClient, Audit: store, WorkerID: "maintenance-" + os.Getenv("HOSTNAME"), Lease: 30 * time.Second, AdmissionGrace: 2 * time.Minute, MaxUnknownHold: maxUnknownHold, Batch: batch}
+	failures := 0
 	for {
 		cycleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		result, cycleErr := store.Maintain(cycleCtx, time.Now())
@@ -242,14 +244,26 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		var debt pg.DebtCacheReconciliationResult
 		if cycleErr == nil {
 			recovered, cycleErr = worker.RunOnce(cycleCtx, time.Now())
-		}
-		if cycleErr == nil {
-			debt, cycleErr = store.ReconcileDebtCaches(cycleCtx, batch)
+			// A refused or delayed owner receipt cannot starve independent debt repair.
+			repairCtx, stopRepair := context.WithTimeout(ctx, 5*time.Second)
+			var repairErr error
+			debt, repairErr = store.ReconcileDebtCaches(repairCtx, batch)
+			stopRepair()
+			cycleErr = errors.Join(cycleErr, repairErr)
 		}
 		cancel()
+		delay := interval
 		if cycleErr != nil {
-			logger.Error("maintenance cycle failed", "error", cycleErr)
+			failures++
+			delay = max(interval, probe.Delay(failures, cycleErr))
+			if failures == 1 {
+				logger.Warn("maintenance checkpoint unavailable")
+			}
 		} else {
+			if failures > 0 {
+				logger.Info("maintenance resumed")
+			}
+			failures = 0
 			logger.Info("maintenance cycle completed", "orphansMarkedUnknown", result.OrphansMarkedUnknown, "expiredSessionsDeleted", result.ExpiredSessionsDeleted, "recoveryClaimed", recovered.Claimed, "reconciled", recovered.Reconciled, "stillUnknown", recovered.StillUnknown, "unresolved", recovered.Unresolved, "debtCachesChecked", debt.Checked, "debtCachesRepaired", debt.Repaired, "debtCacheDelta", debt.Delta)
 		}
 		if once {
@@ -261,7 +275,7 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(interval):
+		case <-time.After(delay):
 		}
 	}
 }
@@ -314,10 +328,10 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		os.Exit(2)
 	}
 	go authCache.Keep(ctx, refreshInterval, func(err error, loaded bool) {
-		if loaded {
-			logger.Error("authorization policy bundle refresh failed; retaining last known good bundle", "error", err)
-		} else {
-			logger.Warn("authorization policy bundle not available yet; every request is refused until it is", "error", err)
+		// Readiness and one gauge per dependency report the ongoing outage.
+		// Never log the body of an IAM failure.
+		if !authCache.OutageOpen() {
+			logger.Debug("IAM bundle unavailable", "cached", loaded)
 		}
 	})
 	gatewayClient, err := serverGateway(tokenSource)
@@ -424,7 +438,14 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	mux.Handle("/api/internal/v1/mcp/operations/incidents", metrics.Instrument("operations_incidents", ownerAPI))
 	mux.Handle("GET /metrics", metrics.Handler(func() string {
 		stat := store.Pool().Stat()
-		return fmt.Sprintf("# TYPE ouf_mcp_db_pool_connections gauge\nouf_mcp_db_pool_connections{state=\"acquired\"} %d\nouf_mcp_db_pool_connections{state=\"idle\"} %d\nouf_mcp_db_pool_connections{state=\"total\"} %d\n# TYPE ouf_mcp_db_pool_empty_acquire_total counter\nouf_mcp_db_pool_empty_acquire_total %d\n# TYPE ouf_mcp_db_pool_acquire_seconds_total counter\nouf_mcp_db_pool_acquire_seconds_total %.6f\n", stat.AcquiredConns(), stat.IdleConns(), stat.TotalConns(), stat.EmptyAcquireCount(), stat.AcquireDuration().Seconds())
+		indicator := func(open bool) int {
+			if open {
+				return 1
+			}
+			return 0
+		}
+		alerts := fmt.Sprintf("# TYPE ouf_mcp_dependency_outage gauge\nouf_mcp_dependency_outage{dependency=\"postgres\"} %d\nouf_mcp_dependency_outage{dependency=\"iam\"} %d\n", indicator(database.outage.Open()), indicator(authCache.OutageOpen()))
+		return alerts + fmt.Sprintf("# TYPE ouf_mcp_db_pool_connections gauge\nouf_mcp_db_pool_connections{state=\"acquired\"} %d\nouf_mcp_db_pool_connections{state=\"idle\"} %d\nouf_mcp_db_pool_connections{state=\"total\"} %d\n# TYPE ouf_mcp_db_pool_empty_acquire_total counter\nouf_mcp_db_pool_empty_acquire_total %d\n# TYPE ouf_mcp_db_pool_acquire_seconds_total counter\nouf_mcp_db_pool_acquire_seconds_total %.6f\n", stat.AcquiredConns(), stat.IdleConns(), stat.TotalConns(), stat.EmptyAcquireCount(), stat.AcquireDuration().Seconds())
 	}))
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {

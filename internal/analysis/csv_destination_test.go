@@ -98,12 +98,12 @@ func TestCSVVersionWait(t *testing.T) {
 	}
 	s.Attempts = MaxRetryAttempts
 	s.pause(now, time.Time{})
-	if s.State != "BLOCKED" {
+	if s.State != "WAITING" || !s.Due.Equal(now.Add(15*time.Minute)) {
 		t.Fatal("attempts")
 	}
 	s = CSVSelection{Attempts: 1, Deadline: now.Add(time.Hour)}
 	s.pause(now, now.Add(2*time.Hour))
-	if s.State != "BLOCKED" {
+	if s.State != "WAITING" || !s.Due.Equal(now.Add(2*time.Hour)) {
 		t.Fatal("deadline")
 	}
 }

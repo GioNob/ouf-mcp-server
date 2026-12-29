@@ -266,12 +266,11 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 
 const csvReviewSlots = 128
 
-// CSVReviewSlot maps a cumulative transport position to the bounded
-// admission namespace of a persisted human recovery. Slot zero is the
-// first dispatch and uses the original namespace.
+// Keep historic recovery namespaces stable. After the last recorded
+// recovery the ordinal keeps increasing within that same namespace.
 func CSVReviewSlot(position, recoveries int) (number, session int, ok bool) {
-	session = position / csvReviewSlots
-	return position%csvReviewSlots + 1, session, position >= 0 && session <= recoveries
+	session = min(position/csvReviewSlots, recoveries)
+	return position - session*csvReviewSlots + 1, session, position >= 0 && recoveries >= 0
 }
 
 type Invocation struct {
@@ -541,16 +540,13 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			!strings.HasPrefix(admissionKey, "csv-link:") || uuid.Validate(strings.TrimPrefix(admissionKey, "csv-link:")) != nil || linkSlot < 1 {
 			return Result{}, ErrUnauthorized
 		}
-		if linkSlot > 128 {
-			return Result{}, ErrAttemptBudget
-		}
 		if linkSlot > 1 {
 			admissionKey = "csv-link-retry:" + strconv.Itoa(linkSlot) + ":" + admissionKey
 		}
 	}
 	if n := in.CSVReviewAttempt; n != 0 {
 		var a struct{ CommandKey string }
-		if n < 1 || n > csvReviewSlots || in.Owner != "semantic" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &a) != nil || a.CommandKey != in.IdempotencyKey || uuid.Validate(a.CommandKey) != nil {
+		if n < 1 || in.Owner != "semantic" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &a) != nil || a.CommandKey != in.IdempotencyKey || uuid.Validate(a.CommandKey) != nil {
 			return Result{}, ErrUnauthorized
 		}
 		if in.CSVReviewRecovery != "" {
@@ -569,7 +565,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			CommandKey string
 			Basis      struct{ Contract string }
 		}
-		if in.CSVProposalAttempt < 1 || in.CSVProposalAttempt > 128 && !(in.CodelistV2 && in.CodelistExchange && manifest.CodelistV2Enabled()) || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || proposal.Basis.Contract != "ouf.row-model.v2" || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
+		if in.CSVProposalAttempt < 1 || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || proposal.Basis.Contract != "ouf.row-model.v2" || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
 			return Result{}, ErrUnauthorized
 		}
 		if in.CSVProposalAttempt > 1 {
@@ -579,12 +575,11 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if n := in.CSVSemanticAttempt; n != 0 {
 		// Slot two retains the pre-existing receipt key. These local keys
 		// never replace the owner key or the canonical fingerprint.
-		column := ColumnAssessmentSlot(ctx) != nil && in.CapabilityID == "ouf.semantic.discovery.assess"
 		charged := n
 		if in.CapabilityID == "ouf.semantic.discovery.assess" {
 			charged -= in.CSVLookSlots
 		}
-		if charged < 1 || charged > 128 && !column || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
+		if charged < 1 || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
 			return Result{}, ErrUnauthorized
 		}
 		if n > 1 {
@@ -606,7 +601,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 		charged := in.CSVCreateAttempt - in.CSVLookSlots
 		// Receipt slots include free looks. Only dispatch needs a charge budget.
-		if in.CSVCreateAttempt < 2 || charged < 1 || !in.LookupOnly && charged > 128 {
+		if in.CSVCreateAttempt < 2 || charged < 1 {
 			return Result{}, ErrUnauthorized
 		}
 		admissionKey = "csv-create-receipt:" + in.IdempotencyKey
@@ -625,7 +620,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			return Result{}, err
 		}
 		*in.SourceAPIIntent = intent
-		if !time.Now().Add(in.Timeout).Before(intent.Deadline) || time.Now().Before(intent.NotBefore) {
+		if time.Now().Before(intent.NotBefore) {
 			return Result{}, ErrSourceAPIBudget
 		}
 		admissionKey = intent.AdmissionKey

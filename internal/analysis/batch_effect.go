@@ -67,9 +67,6 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 			read = prior.AttemptState != "FAILED" || prior.Observation.Status != http.StatusTooManyRequests
 		}
 	}
-	if col.RetryAttempts >= MaxRetryAttempts || (!col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget))) {
-		return hold("RETRY_BUDGET_EXHAUSTED")
-	}
 	args := col.EffectArguments
 	if read {
 		tool = "semantic.proposal.read"
@@ -116,9 +113,6 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 	var window *orchestration.WindowBudgetExhaustedError
 	if errors.As(err, &window) || r.Observation.Status == http.StatusTooManyRequests || (read && ownerDecision(orchestration.ReadOwner, r.Observation, err, w.now()).Action() == orchestration.Wait) {
 		return w.delayEffect(job, r, err, time.Time{})
-	}
-	if !col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget)) {
-		return hold("RETRY_BUDGET_EXHAUSTED")
 	}
 	if !read && job.Stage == BatchAdopt && r.Problem != nil &&
 		r.Problem.Code != ErrKeyReuse.Error() && orchestration.AdoptionRefusal(r.Problem.Status, r.Problem.Code) != "" {

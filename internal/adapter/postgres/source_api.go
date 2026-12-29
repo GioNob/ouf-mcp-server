@@ -106,14 +106,13 @@ func (s *Store) SettleSourceAPIDispatch(ctx context.Context, i orchestration.Ide
 }
 
 func (s *Store) advanceSourceAPIIntent(ctx context.Context, i orchestration.Identity, key, previous string, notBefore time.Time) error {
-	tag, err := s.pool.Exec(ctx, `update ouf_mcp.source_api_intent set generation=generation+1,
+	tag, err := s.pool.Exec(ctx, `update ouf_mcp.source_api_intent set generation=least(generation+1,128),
 		admission_key=$6,not_before=greatest(transaction_timestamp(),$7)
 		where service_principal_id=$1 and principal_id=$2 and tenant_id=$3 and command_key=$4 and admission_key=$5
 		and not_before <= transaction_timestamp()
 		and exists (select from ouf_mcp.tool_attempt a where a.service_principal_id=$1 and a.principal_id=$2
 		 and a.tenant_id=$3 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=$5::uuid::text
-		 and `+sourceAPIRetryable+`)
-		and generation<128 and greatest(transaction_timestamp(),$7) + interval '10 seconds' < deadline`,
+		 and `+sourceAPIRetryable+`)`,
 		i.ServicePrincipalID, i.PrincipalID, i.TenantID, key, previous, uuid.NewString(), notBefore)
 	if err == nil && tag.RowsAffected() != 1 {
 		return orchestration.ErrSourceAPIBudget
@@ -146,19 +145,16 @@ func reserveSourceAPIRead(ctx context.Context, tx pgx.Tx, in orchestration.Admis
 	if err != nil {
 		return nil, err
 	}
-	b.Exhausted = b.Exhausted || b.Attempts >= 128 || !now.Add(in.AttemptTimeout+time.Second).Before(b.Deadline)
 	if busy {
 		return nil, orchestration.ErrSourceAPIBudget
 	}
-	if b.Exhausted {
-		if _, err := tx.Exec(ctx, `update ouf_mcp.source_api_read_budget set exhausted=true`+where+" and not exhausted", scope...); err != nil {
-			return nil, err
-		}
+	if !b.NotBefore.Add(in.AttemptTimeout).Before(b.Deadline) && now.Before(b.NotBefore) {
+		b.Deadline = b.NotBefore.Add(24 * time.Hour)
 	}
 	if b.Exhausted || now.Before(b.NotBefore) {
 		return nil, &b
 	}
-	_, err = tx.Exec(ctx, `update ouf_mcp.source_api_read_budget set attempts=attempts+1,active_attempt=$6`+where, append(scope, in.AttemptID)...)
-	b.Attempts++
+	_, err = tx.Exec(ctx, `update ouf_mcp.source_api_read_budget set attempts=least(attempts+1,128),active_attempt=$6`+where, append(scope, in.AttemptID)...)
+	b.Attempts = min(b.Attempts+1, 128)
 	return &b, err
 }

@@ -241,7 +241,7 @@ func (s *Store) BeginBatchDispatch(ctx context.Context, job analysis.BatchWork, 
 	}
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_batch_column b
-		set retry_attempts=retry_attempts+case when $8='' then 1 else 0 end,
+		set retry_attempts=least(128,retry_attempts+case when $8='' then 1 else 0 end),
 		retry_started_at=case when $8='' then coalesce(retry_started_at,$4) else retry_started_at end,
 		dispatch_fence=case when $6 then b.dispatch_fence else $2 end,reconcile_fence=$2,
 		mandate_arguments_hash=nullif($8::text,''),
@@ -250,7 +250,6 @@ func (s *Store) BeginBatchDispatch(ctx context.Context, job analysis.BatchWork, 
 		transport_fence=case when $8<>'' then $2 else b.transport_fence end
 		where b.analysis_id=$1 and b.fence=$2 and b.ordinal=any($3::int[]) and b.state='RUNNING' and b.due_at>$4
 		and b.work_stage=$5 and b.reconcile_fence is distinct from b.fence and b.dispatch_fence is distinct from b.fence
-		and b.retry_attempts<128 and (b.retry_started_at is null or b.retry_started_at+interval '24 hours'>$4)
 		and not exists(select from ouf_mcp.analysis_batch_route_pause p where p.work_stage=$7 and p.due_at>$4)
 		and ($8='' or (b.choice_key is null and exists(select from ouf_mcp.analysis_batch_mandate m
 			where m.analysis_id=$1 and m.state='ACTIVE' and m.mandate_ref=nullif($9,'')::uuid and m.generation=$10)))
@@ -267,20 +266,30 @@ func (s *Store) BeginBatchDispatch(ctx context.Context, job analysis.BatchWork, 
 	if job.DispatchHash != "" && analysis.FileBatchUnit(job.Profile.UnitRef) {
 		// Commit the dispatch slot with the transport fence. A process loss at
 		// the boundary conservatively consumes the slot, never refunds it.
-		tag, err = tx.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage(analysis_id,provider_dispatches,provider_limit)
-			values($1,1,$3) on conflict(analysis_id) do update
-			set provider_dispatches=analysis_batch_usage.provider_dispatches+1
-			where analysis_batch_usage.provider_dispatches<coalesce(analysis_batch_usage.provider_limit,$3)
-			and exists(select from ouf_mcp.analysis_batch_column where analysis_id=$1 and transport_fence=$2)`,
-			job.AnalysisID, job.Fence, analysis.DefaultBatchProviderDispatches)
-		if err != nil {
+		if err = reserveProvider(ctx, tx, job.AnalysisID); err != nil {
 			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return analysis.ErrBatchDispatchBudget
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// Call only after locking and validating the transport fence. The usage row
+// serializes batch, table and review workers even across process restarts.
+func reserveProvider(ctx context.Context, tx pgx.Tx, id string) error {
+	tag, err := tx.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage as u(analysis_id,provider_dispatches,provider_limit)
+		values($1,1,$2) on conflict(analysis_id) do update
+		set provider_dispatches=u.provider_dispatches+1,
+			provider_after=case when u.provider_dispatches+1>=coalesce(u.provider_limit,$2)
+			then clock_timestamp()+interval '15 minutes' end
+		where u.provider_dispatches<coalesce(u.provider_limit,$2) or u.provider_after<=clock_timestamp()`,
+		id, analysis.DefaultBatchProviderDispatches)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return analysis.ErrBatchDispatchBudget
+	}
+	return nil
 }
 
 // Consume the lease's transport slot and mark the attempt dispatched in the

@@ -154,7 +154,7 @@ func TestPublishedDurableFailuresAndCompatibility(t *testing.T) { // MCP-50T-07
 					t.Fatal(err)
 				}
 				exhausted, err := c.Step(ctx, i, v.ID, task.ID)
-				if err != nil || exhausted.Code != "RETRY_BUDGET_EXHAUSTED" || owner.batches != 1 {
+				if err != nil || exhausted.State != "WAITING" || exhausted.NotBefore.Before(time.Now().Add(14*time.Minute)) || owner.batches != 2 {
 					t.Fatal(exhausted, err)
 				}
 			}

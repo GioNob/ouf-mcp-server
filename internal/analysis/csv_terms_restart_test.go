@@ -918,7 +918,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					if trace.stage == "HELD" && !exhausted && j.Stage == "ADOPT" {
 						j.Attempts = MaxRetryAttempts - 1
 					}
-					if j.Stage == trace.stage {
+					if j.Stage == trace.stage || trace.stage == "HELD" && exhausted {
 						armed = true
 					}
 					if armed && observed < len(trace.events) {
@@ -990,29 +990,8 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						lastFault = round
 						observed++
 					}
-					if rev.State == "HELD" && rev.Terms != nil && rev.Terms.RecoveryKey() != "" && len(rev.Terms.Recoveries) == 0 {
-						if !exhausted || rev.Terms.StoppedAt != "ADOPT" {
-							t.Fatal("unexpected exhaustion")
-						}
-						last := bridge.calls[len(bridge.calls)-1]
-						if last.CapabilityID != "ouf.semantic.discovery.adopt" || bridge.Attempt(uuid.MustParse(last.AttemptID)).Observation.Status != 429 {
-							t.Fatal("no owner refusal")
-						}
-						bridge.Attempt(uuid.MustParse(last.AttemptID)).Observation.Due = time.Now().Add(-time.Second)
-						items[rev.Terms.Missing[rev.Terms.Index].Ordinal].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Minute)
-						idle, e := c.CSVStep(ctx, i, store.draft.Start, nil)
-						if e != nil || idle.State != "HELD" || idle.Terms.Serial != rev.Terms.Serial {
-							t.Fatal("automatic recovery")
-						}
-						retry := rev.Terms.Command
-						retry.CommandKey = rev.Terms.RecoveryKey()
-						changed := retry
-						changed.Reading.Grain = "altro"
-						if _, e := c.CSVStep(ctx, i, store.draft.Start, &changed); e != ErrKeyReuse {
-							t.Fatal("changed budget intent", e)
-						}
-						cmd = &retry
-						continue
+					if trace.stage == "HELD" && exhausted && !armed && (rev.State == "HELD" || time.Until(rev.Due) < 14*time.Minute) {
+						t.Fatal("no automatic continuation at the escalation threshold", rev.State, rev.Due)
 					}
 					if rev.Terms != nil && Digest(rev.Terms.Command.Reading) != Digest(reading) {
 						t.Fatal("lost reading")
@@ -1272,7 +1251,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						if adopts != want || adds != want || submits != want || want > 0 && (!strings.Contains(string(rev.Basis), props[1]) || len(rev.TermHistory) < want) {
 							t.Fatal("wrong effects", adopts, adds, submits, renewals)
 						}
-						if exhausted && (rev.Attempts < MaxRetryAttempts || len(rev.Recoveries) != 1 || rev.Recoveries[0].Actor != i.PrincipalID) {
+						if exhausted && (rev.Attempts < MaxRetryAttempts || len(rev.Recoveries) != 0) {
 							t.Fatal("lost budget history")
 						}
 						return

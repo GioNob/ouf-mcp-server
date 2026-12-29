@@ -37,7 +37,7 @@ func TestClaimRetryBudget(t *testing.T) {
 	if delay := NextClaimRetry(now, MaxRetryAttempts).Sub(now); delay < 15*time.Minute || delay > 18*time.Minute {
 		t.Fatal("database outage ended the wait", delay)
 	}
-	if !NextRecoveryRetry(now, MaxRetryAttempts).IsZero() || NextRecoveryRetry(now, MaxRetryAttempts-1).IsZero() {
+	if !NextRecoveryRetry(now, MaxRetryAttempts).Equal(now.Add(15*time.Minute)) || NextRecoveryRetry(now, MaxRetryAttempts-1).IsZero() {
 		t.Fatal("owner read budget")
 	}
 }

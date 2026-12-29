@@ -136,9 +136,9 @@ func (c Coordinator) batchFinish(task Task, id string, r orchestration.Result, c
 	}
 	switch {
 	case p.Status == 403:
-		f.StopScope = f.State == "HELD" && f.Code != "RETRY_BUDGET_EXHAUSTED"
+		f.StopScope = f.State == "HELD"
 	case p.Status == 502 && p.Code == InvalidOwner:
-		f.Code = InvalidOwner
+		f.State, f.Code = "HELD", InvalidOwner
 	case p.Status == 413 || p.Status == 422:
 		f.Children = SplitBatch(task, p.Status == 422)
 		f.Code = "SEM_BATCH_REQUEST_TOO_LARGE"
@@ -155,8 +155,6 @@ func (c Coordinator) batchFinish(task Task, id string, r orchestration.Result, c
 		for _, i := range b.Intents {
 			f.Children = append(f.Children, task.ResidualTasks(id, i, true)...)
 		}
-	case p.Status == 429 && p.Code != "SEM_BATCH_RATE_LIMITED", p.Status == 503 && p.Code != "SEM_BATCH_UNAVAILABLE":
-		f.State, f.Code, f.NotBefore = "HELD", "OWNER_REQUEST_REJECTED", time.Time{}
 	}
 	return f
 }

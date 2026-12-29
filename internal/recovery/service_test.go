@@ -67,6 +67,19 @@ func TestUnavailableOwnerPreservesUnknown(t *testing.T) {
 	}
 }
 
+type ownerWait struct{ error }
+
+func (ownerWait) RetryAfter() string { return "172800" }
+
+func TestRecoveryKeepsOwnerFloorAcross48Hours(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := &fakeStore{candidate: Candidate{uuid.New(), "backend-1", "udp", "cap", "corr"}}
+	result, err := service(store, fakeOwner{err: ownerWait{errors.New("down")}}).RunOnce(t.Context(), now)
+	if err != nil || result.StillUnknown != 1 || !store.applied[0].NotBefore.Equal(now.Add(48*time.Hour)) {
+		t.Fatal(result, store.applied, err)
+	}
+}
+
 type recoveryQueue struct {
 	fakeStore
 	expired bool

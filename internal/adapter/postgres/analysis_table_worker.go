@@ -201,13 +201,8 @@ func (s *Store) BeginTableDispatch(ctx context.Context, job analysis.TableWork, 
 	if err = tableFence(ctx, tx, job, now, true); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_batch_usage set provider_dispatches=provider_dispatches+1
- where analysis_id=$1 and provider_dispatches<provider_limit`, job.Start.ID)
-	if err != nil {
+	if err = reserveProvider(ctx, tx, job.Start.ID); err != nil {
 		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return analysis.ErrBatchDispatchBudget
 	}
 	ordinals := make([]int, 0, len(job.Columns))
 	for _, col := range job.Columns {

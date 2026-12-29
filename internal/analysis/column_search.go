@@ -224,12 +224,8 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 			delay = batchBackoff(p.Retry.Attempts)
 		}
 		p.Retry.Due = maxTime(due, now.Add(delay))
-		if maintenance {
-			// A successful preflight must not extend a discovery outage.
-			gate := retryBudget(func() time.Time { return p.Retry.Due }, p.Retry.Attempts, p.Retry.Started)
-			if gate.Action() == orchestration.Stop {
-				p.Retry.Stop = gate.Code()
-			}
+		if maintenance && (orchestration.AttemptEvent{Number: p.Retry.Attempts, Limit: MaxRetryAttempts, Deadline: p.Retry.Started.Add(batchBudget)}).Slow(now) {
+			p.Retry.Due = maxTime(p.Retry.Due, now.Add(orchestration.SlowRetry))
 		}
 	}
 	return failed

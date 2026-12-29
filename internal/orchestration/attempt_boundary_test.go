@@ -57,7 +57,7 @@ var attemptNames = func() map[string]bool {
 		TableReadWait TableAttemptWait CSVOpening CSVNext BatchStatusNext
 		readBatchStart batchClaimHead extendBatchRoutePause tableHeadSQL readOwnerDues
 		readProfilePage PlanUnit SummaryAccess readRetryTime DiscoveryContinuation
-		SourceAPIReadBudget SourceAPIIntent retryBudget attemptBudget
+		SourceAPIReadBudget SourceAPIIntent retryBudget attemptBudget Slow providerWait
 		CSVRevision TableDraft BatchMandate BatchWorkResult TableWorkResult
 		AttemptOutcome AdmissionDecision WaitRef SafeError csvTokenWait tokenFor
 		ClaimTableReviewEffect ClaimBatchMandateControl ClaimPendingMandate ClaimTableWork

@@ -361,8 +361,8 @@ func TestCSVLiveConflictKeepsTheFailureLadder(t *testing.T) {
 		d.Due = time.Now()
 	}
 	d.CatalogCheck.Attempts = MaxRetryAttempts
-	if d, err = c.ResumeCSVCatalog(ctx, i, sum, d); err != nil || d.Phase != "BLOCKED" || d.Reason != orchestration.AttemptBudgetCode {
-		t.Fatal("total budget not enforced", d.Phase, d.Reason, err)
+	if d, err = c.ResumeCSVCatalog(ctx, i, sum, d); err != nil || d.Phase == "BLOCKED" || time.Until(d.Due) < 14*time.Minute {
+		t.Fatal("lost slow retry", d.Phase, d.Reason, err)
 	}
 }
 
@@ -577,7 +577,7 @@ func TestCSVLiveOwnerBoundary(t *testing.T) {
 	run(CSVTerms{Stage: "PIN"}, stale, "PIN")
 	run(CSVTerms{Stage: "PIN", AwaitPin: true}, semanticProblem(409, "IDEMPOTENCY_KEY_REUSE"), "HELD")
 	run(CSVTerms{Stage: "PIN", RequireSuccessor: true}, liveResponse(p), "PIN")
-	run(CSVTerms{Stage: "PIN", RequireSuccessor: true, Attempts: MaxRetryAttempts - 1}, stale, "HELD")
+	run(CSVTerms{Stage: "PIN", RequireSuccessor: true, Attempts: MaxRetryAttempts - 1}, stale, "PIN")
 	stale.RetryAfter = "90"
 	if w := run(CSVTerms{Stage: "PIN", RequireSuccessor: true}, stale, "PIN"); w.Attempts != 1 || time.Until(w.Due) < 85*time.Second || !w.RequireSuccessor {
 		t.Fatal("unbounded or shortened hold", w.Attempts, w.Due)

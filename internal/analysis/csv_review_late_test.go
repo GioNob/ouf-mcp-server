@@ -127,8 +127,8 @@ func exerciseLateReview(t *testing.T, terms bool) {
 				}
 				step()
 				if mode == "deadline" {
-					if !held || reads != 0 || len(sends) != 1 {
-						t.Fatal("work after deadline")
+					if held || reads != 1 || len(sends) != 1 {
+						t.Fatal("lost late receipt", held, reads, len(sends))
 					}
 					return
 				}

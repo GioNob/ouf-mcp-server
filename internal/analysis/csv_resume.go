@@ -32,8 +32,8 @@ func (r CSVRevision) resumed(session CSVTermRecovery) CSVRevision {
 
 // RecoveryKey is empty when the stopped work has no safe continuation here.
 func (r CSVRevision) RecoveryKey() string {
-	slots := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Number: r.Dispatches, Limit: MaxRetryAttempts})
-	if r.State != "HELD" || r.StoppedAt == "" || r.Reading == nil || r.DraftRevision == 0 || slots.Action() == orchestration.Stop ||
+	slots := orchestration.AttemptEvent{Number: r.Dispatches, Limit: MaxRetryAttempts}
+	if r.State != "HELD" || r.StoppedAt == "" || r.Reading == nil || r.DraftRevision == 0 || slots.Slow(time.Now()) ||
 		len(r.Reasons) != 1 || r.Reasons[0] != orchestration.AttemptBudgetCode || !CanonicalUUID(r.CommandKey) {
 		return ""
 	}

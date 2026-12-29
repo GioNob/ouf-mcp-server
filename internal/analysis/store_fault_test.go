@@ -96,7 +96,7 @@ func TestStoreFaultWaitOutlivesTheDailyBudget(t *testing.T) {
 	}
 	for _, stop := range []string{unnamedCode, orchestration.AttemptBudgetCode, "CSV_CLASS_NOT_OFFERED"} {
 		r = CSVMeaningRetry{Stop: stop, Attempts: 9, Deadline: now.Add(-time.Hour)}
-		if r.reopen(now, start); (r.Stop == "") != (stop == unnamedCode) {
+		if r.reopen(now, start); (r.Stop == "") != (stop == unnamedCode || stop == orchestration.AttemptBudgetCode) {
 			t.Error(stop, r)
 		}
 	}
@@ -205,25 +205,16 @@ func TestTermsStoppedByAFaultGoOn(t *testing.T) {
 		return r
 	}
 	for _, reason := range []string{unnamedCode, orchestration.AttemptBudgetCode} {
-		store.draft.Terms = &CSVTerms{Stage: "HELD", StoppedAt: "ASSESS", Reason: reason, Started: time.Now().UTC().Add(-30 * time.Hour), Attempts: MaxRetryAttempts, Pin: &p, Command: CSVCommand{CommandKey: uuid.NewString()}}
+		store.draft.Terms = &CSVTerms{Stage: "HELD", StoppedAt: "ASSESS", Reason: reason, Started: time.Now().UTC().Add(-48 * time.Hour), Attempts: MaxRetryAttempts, Pin: &p, Command: CSVCommand{CommandKey: uuid.NewString()}}
 		r := step()
-		if reason != unnamedCode {
-			if r.State != "HELD" {
-				t.Fatal("another cause opened again", r.State)
-			}
-			continue
-		}
 		if r.Terms.Stage != "PIN" || !r.Terms.ServiceWait {
 			t.Fatal(r.Terms.Stage, r.Terms.Reason)
 		}
 		ledger.reserve = sqlFault("57P03")
-		var last time.Duration
 		for range 4 {
 			r = step()
-			if wait := time.Until(r.Due); r.State == "HELD" || !r.Terms.Waiting() || wait <= last {
-				t.Fatal(r.State, r.Terms.Reason, last, wait)
-			} else {
-				last = wait
+			if wait := time.Until(r.Due); r.State == "HELD" || !r.Terms.Waiting() || wait < 14*time.Minute || wait > 15*time.Minute {
+				t.Fatal(r.State, r.Terms.Reason, wait)
 			}
 		}
 		ledger.reserve = nil

@@ -125,7 +125,10 @@ func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observat
 		e.batchPollStart = start
 		deadline := start.Add(window)
 		obs := Object{"deadline": deadline.UTC().Format(time.RFC3339Nano)}
-		if len(observationDue) > 0 && observationDue[0].After(now) && observationDue[0].Before(deadline) {
+		if len(observationDue) > 0 && observationDue[0].After(now) {
+			if !observationDue[0].Before(deadline) {
+				obs["deadline"] = observationDue[0].Add(window).UTC().Format(time.RFC3339Nano)
+			}
 			obs["notBefore"] = observationDue[0].UTC().Format(time.RFC3339Nano)
 		}
 		return e.ownerPoll(reason, read, args, obs,
@@ -332,11 +335,6 @@ func (e Engine) BatchNext(tool string, input, obs Object, failed bool) Object {
 		if tool == "source.analysis.read" && observedFailureClass(code, obs) == FailureRetry && e.Valid != nil && e.Valid(tool, input) {
 			if e.RetryDeadline.IsZero() {
 				e.RetryDeadline = e.clock().Add(24 * time.Hour)
-			}
-			gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: e.clock,
-				Number: e.RetryAttempt, Limit: analysis.MaxRetryAttempts, Deadline: e.RetryDeadline, Timeout: RetryWait(e.RetryAttempt)})
-			if gate.Action() == orchestration.Stop {
-				return ManualBlock(orchestration.AttemptBudgetCode, "Esaurito il tempo o il numero di tentativi di lettura dell’analisi per "+code+". Verifica il punto di ripresa nella THS.", "HUMAN_THS")
 			}
 			return e.ownerPoll(code, tool, input, obs, []string{"SUCCEEDED", "FAILED", "CANCELLED"})
 		}

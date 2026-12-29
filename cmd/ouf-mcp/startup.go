@@ -9,10 +9,14 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/probe"
 )
 
-type dependency struct{ ready atomic.Bool }
+type dependency struct {
+	ready  atomic.Bool
+	outage probe.Outage
+}
 
 func (d *dependency) watch(ctx context.Context, check func(context.Context) error, threshold int) {
 	poll(ctx, check, func(failures int) bool {
+		d.outage.Observe(failures)
 		if failures == 0 {
 			d.ready.Store(true)
 		} else if failures >= threshold {

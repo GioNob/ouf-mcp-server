@@ -34,8 +34,9 @@ func TestCSVLongLoadKeepsCadenceAndBudget(t *testing.T) {
 	if before.CanAdvance(before) {
 		t.Fatal("unchanged checkpoint accepted")
 	}
-	rev.observed(deadline.Add(-10*time.Second), orchestration.Result{}, deadline)
-	if rev.State != "HELD" || len(rev.Reasons) != 1 || !before.CanAdvance(rev) {
-		t.Fatal("deadline ignored", rev.State)
+	late := start.Add(48 * time.Hour)
+	rev.observed(late, orchestration.Result{}, deadline)
+	if rev.State != "RUNNING" || len(rev.Reasons) != 0 || !before.CanAdvance(rev) || !rev.Due.Equal(late.Add(15*time.Minute)) {
+		t.Fatal("observation stopped", rev.State, rev.Due)
 	}
 }

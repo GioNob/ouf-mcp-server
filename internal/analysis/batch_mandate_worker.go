@@ -75,10 +75,7 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 		bound.State = "EXPIRED"
 		return store.CommitBatchMandate(writeCtx, job.AnalysisID, m, bound, now)
 	}
-	if gate := job.admission(w.now, job.ReceiptOnly); gate.Action() == orchestration.Stop {
-		return store.FinishBatchMandateControl(writeCtx, job, gate)
-	}
-	callCtx, stop := context.WithTimeout(ctx, min(batchCallTime, end.Sub(now)))
+	callCtx, stop := context.WithTimeout(ctx, batchCallTime)
 	if m.State == "ACTIVE" && m.Version < 1 {
 		stop()
 		return store.FinishBatchMandateControl(writeCtx, job, ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Code: "ANALYSIS_MANDATE_BINDING_MISMATCH"}, ErrConflict, w.now()))
@@ -95,7 +92,7 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 	} else {
 		view, err = w.Mandates.Expire(callCtx, m.Key(), m.Version)
 		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateExpire, Result: orchestration.Result{Decision: mandateDecision(err)}, Err: err, Clock: w.now}).Action() == orchestration.ReadReceipt &&
-			w.now().UnixMilli() < bound.ExpiresAtMs && attemptBudget(w.now, job.Attempts, end).Action() == orchestration.Proceed {
+			w.now().UnixMilli() < bound.ExpiresAtMs && callCtx.Err() == nil {
 			if receipt, readErr := w.Mandates.Read(callCtx, m.Key()); readErr == nil &&
 				receipt.Ref == m.Ref && receipt.Generation == m.Generation && receipt.AnalysisID == job.AnalysisID &&
 				receipt.Version >= m.Version && receipt.TableDiscoveryVersion == m.tableVersion() &&
@@ -130,35 +127,20 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 	return store.FinishBatchMandateControl(writeCtx, job, decision)
 }
 
-func retryBudget(clock func() time.Time, attempts int, started time.Time) orchestration.Decision {
-	if !started.IsZero() {
-		started = started.Add(batchBudget)
-	}
-	return attemptBudget(clock, attempts, started)
-}
-
-func attemptBudget(clock func() time.Time, attempts int, deadline time.Time) orchestration.Decision {
-	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: clock, Number: attempts, Limit: MaxRetryAttempts, Deadline: deadline})
-}
-
 // NextClaimRetry schedules a read-only queue check. The caller owns any
 // limit on actual owner lookups, independently of this capped delay.
 func NextClaimRetry(now time.Time, failures int) time.Time {
 	return now.Add(batchBackoff(failures))
 }
 
-// NextRecoveryRetry reserves a bounded owner read. MaxUnknownHold belongs
-// to the expiry pass, which also checks for a completed observation.
+// NextRecoveryRetry reserves the next read even after a prolonged outage.
 func NextRecoveryRetry(now time.Time, attempts int) time.Time {
-	if attemptBudget(func() time.Time { return now }, attempts, time.Time{}).Action() == orchestration.Stop {
-		return time.Time{}
-	}
 	return NextClaimRetry(now, attempts)
 }
 
 func batchBackoff(attempts int) time.Duration {
 	delay := [...]time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}[min(max(attempts-1, 0), 4)]
-	return delay + time.Duration(rand.Int64N(int64(delay)/5+1))
+	return min(orchestration.SlowRetry, delay+time.Duration(rand.Int64N(int64(delay)/5+1)))
 }
 
 func ownerDecision(op orchestration.AttemptOperation, obs orchestration.OwnerObservation, err error, now time.Time) orchestration.Decision {
@@ -181,10 +163,6 @@ func (w BatchWorker) checkBatchMandate(ctx context.Context, job BatchWork) ([]Ba
 	}
 	if w.now().UnixMilli() >= signedExpiry {
 		return batchBlock(job, "MANDATE_EXPIRED"), nil, true, nil
-	}
-	col := job.Columns[0]
-	if gate := retryBudget(w.now, col.RetryAttempts, col.RetryStarted); gate.Action() == orchestration.Stop {
-		return batchBlock(job, gate.Code()), nil, true, nil
 	}
 	if !job.CheckMandate {
 		return nil, nil, false, nil

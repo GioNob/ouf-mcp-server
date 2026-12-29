@@ -127,8 +127,7 @@ func TestAttemptBudget(t *testing.T) {
 					r.Observation.Status = 200
 				}
 				d := DecideAttempt(AttemptEvent{Operation: Assess, Result: r, Clock: func() time.Time { return now }, Number: n, Limit: 128, Deadline: now.Add(remaining), Timeout: time.Second})
-				exhausted := n == 128 || remaining <= time.Second
-				if (d.Action() == Stop) != exhausted || (d.Diagnosis() == ErrAttemptBudget) != exhausted {
+				if d.Action() == Stop || d.Diagnosis() == ErrAttemptBudget || d.Action() == Wait && (n == 128 || remaining <= time.Second) && d.Due().Before(now.Add(SlowRetry)) {
 					t.Fatal(state, n, remaining, d)
 				}
 			}
@@ -160,7 +159,7 @@ func TestReceiptRechecksClock(t *testing.T) {
 	now = now.Add(2500 * time.Millisecond)
 	gate.Operation, gate.Err = ProposalReceipt, ErrCapabilityInactive
 	gate.Result.Observation.Code = "UNKNOWN"
-	if d := DecideAttempt(gate); d.Action() != Stop || d.Diagnosis() != ErrAttemptBudget || !d.Uncertain() {
+	if d := DecideAttempt(gate); d.Action() != Retry || d.Diagnosis() != nil || !d.Uncertain() {
 		t.Fatal(d)
 	}
 }

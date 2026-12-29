@@ -17,10 +17,14 @@ import (
 type tableWorkerFixtureStore struct {
 	TableWorkerStore
 	recorded TableWork
+	busy     bool
 }
 
 func (s *tableWorkerFixtureStore) BeginTableDispatch(_ context.Context, job TableWork, _ string, _ time.Time) error {
 	s.recorded = job
+	if s.busy {
+		return ErrBatchDispatchBudget
+	}
 	return nil
 }
 func (s *tableWorkerFixtureStore) TableProfileSummary(context.Context, TableWork) ([]TableWorkItem, error) {
@@ -55,7 +59,7 @@ func TestTableWorkerHoursLongOutageAndRevocation(t *testing.T) {
 	now := time.Now().UTC()
 	first := now
 	id := strings.Repeat("b", 64)
-	signed := BatchMandateView{Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: id, ExpiresAtMs: now.Add(30 * time.Hour).UnixMilli()}
+	signed := BatchMandateView{Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: id, ExpiresAtMs: now.Add(72 * time.Hour).UnixMilli()}
 	m := BatchMandate{StartRef: uuid.NewString(), Ref: signed.Ref, Generation: 1, Version: 1, State: "ACTIVE"}
 	raw, _ := json.Marshal(struct {
 		BatchMandateView
@@ -112,12 +116,20 @@ func TestTableWorkerHoursLongOutageAndRevocation(t *testing.T) {
 		t.Fatal(revoked, err, g.requests)
 	}
 	g.view = signed
-	now = first.Add(24 * time.Hour)
+	now = first.Add(48 * time.Hour)
 	job.Lease = now.Add(BatchLease)
 	exhausted, err := worker.tableWork(t.Context(), store, job, BatchLimits{})
-	if err != nil || exhausted[0].BlockCode != "RETRY_BUDGET_EXHAUSTED" || g.requests != 7 {
+	if err != nil || exhausted[0].BlockCode != "" || exhausted[0].Due.Before(now.Add(3*time.Hour)) || g.requests != 8 {
 		t.Fatal(exhausted, err, g.requests)
 	}
+	now = exhausted[0].Due
+	job.Lease = now.Add(BatchLease)
+	store.busy = true
+	res, err := worker.tableWork(t.Context(), store, job, BatchLimits{})
+	if err != nil || len(res) != 1 || res[0].BlockCode != "" || !res[0].Due.Equal(now.Add(15*time.Minute)) || g.requests != 8 {
+		t.Fatal("provider allowance closed the job", res, err)
+	}
+
 }
 
 func TestTableAssessmentPrecedesResidualAndBindsOrdinal(t *testing.T) {

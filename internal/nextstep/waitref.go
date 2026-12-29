@@ -51,6 +51,7 @@ type WaitRef struct {
 	RevisionParent string        `json:"rp,omitempty"`
 	Summary        *SummaryRetry `json:"sr,omitempty"`
 	Attempt        int           `json:"ra,omitempty"` // Retries of the same step already waited (D-155).
+	LocalRetry     bool          `json:"lr,omitempty"` // The poll has no external expiry.
 }
 
 type Signer struct {
@@ -529,7 +530,12 @@ func (r *WaitRef) RestoreArgs(args Object) bool {
 	return true
 }
 
-func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time, attempt int, summary ...*SummaryRetry) Object {
+type pollOptions struct {
+	summary    *SummaryRetry
+	localRetry bool
+}
+
+func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time, attempt int, options ...pollOptions) Object {
 	read := next["tool"].(string)
 	if read == "ouf.wait" {
 		return ManualBlock("WAIT_OBSERVATION_REQUIRED", "Recupera il riferimento all’osservazione originale.", "OPERATOR")
@@ -540,8 +546,8 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time,
 	deadline, _ := next["deadline"].(string)
 	ref := WaitRef{Since: now.UnixMilli(), Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
 		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs), Attempt: attempt}
-	if len(summary) > 0 {
-		ref.Summary = summary[0]
+	if len(options) > 0 {
+		ref.Summary, ref.LocalRetry = options[0].summary, options[0].localRetry
 	}
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)

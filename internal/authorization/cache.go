@@ -24,7 +24,10 @@ type Cache struct {
 	now          func() time.Time
 	active       atomic.Pointer[cachedSnapshot]
 	maxStaleness time.Duration
+	outage       probe.Outage
 }
+
+func (c *Cache) OutageOpen() bool { return c.outage.Open() }
 
 func NewCache(source BundleSource) *Cache {
 	return &Cache{source: source, now: time.Now, maxStaleness: 300 * time.Second}
@@ -120,6 +123,7 @@ func (c *Cache) Keep(ctx context.Context, interval time.Duration, failed func(er
 			failures++
 			wait = probe.Delay(failures, err)
 		}
+		c.outage.Observe(failures)
 	}
 }
 

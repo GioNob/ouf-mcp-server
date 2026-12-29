@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math/rand/v2"
 	"net/http"
 	"slices"
 	"time"
@@ -580,14 +579,14 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 			f.State, f.Code, f.Body = "HELD", InvalidOwner, nil
 		}
 	}
-	transient := r.Observation.Reason == "OWNER_TIMEOUT" || (r.Problem != nil &&
-		(r.Problem.Status == 429 || r.Problem.Status == 503 || r.Problem.Status == 408 || orchestration.DiscoveryMaintenance(r.Problem.Status, r.Problem.Code) || transientPolicyDenial(r.Problem, bundleVersion)))
+	transient := r.Observation.Reason == "OWNER_TIMEOUT" || orchestration.ExchangeTransient(r.Observation.Status, callErr) ||
+		errors.Is(callErr, orchestration.ErrPolicyUnavailable) ||
+		r.Problem != nil && (orchestration.ExchangeTransient(r.Problem.Status, nil) || orchestration.DiscoveryMaintenance(r.Problem.Status, r.Problem.Code) || transientPolicyDenial(r.Problem, bundleVersion))
 	// The admission ledger refused before anything was sent, or a read lost its record.
 	fault, uncertain := orchestration.StoreFault(callErr)
 	fault = fault && (cap.OperationClass == "READ" || r.AttemptID == uuid.Nil && !uncertain)
-	if cap.OperationClass == "READ" && !r.Replay && r.AttemptID != uuid.Nil && transient || fault {
-		delay := []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}[min(max(task.Attempts-1, 0), 4)]
-		delay += time.Duration(rand.Int64N(int64(delay)/5 + 1))
+	if cap.OperationClass == "READ" && !r.Replay && transient || fault {
+		delay := batchBackoff(task.Attempts)
 		if r.AttemptID != uuid.Nil {
 			f.Calls = 1
 		}
@@ -604,13 +603,14 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 		if r.Observation.Due.After(f.NotBefore) {
 			f.NotBefore = r.Observation.Due
 		}
-		switch {
-		case !valid || r.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE":
+		if !valid || r.Observation.Reason == orchestration.InvalidWindow {
 			f.Code = InvalidOwner
-		case task.Attempts < MaxRetryAttempts && f.NotBefore.Before(task.FirstAttemptAt.Add(24*time.Hour)):
+		} else {
 			f.State, f.Code = "WAITING", "TRANSIENT_OWNER_WAIT"
-		default:
-			f.Code = "RETRY_BUDGET_EXHAUSTED"
+			event := orchestration.AttemptEvent{Number: task.Attempts, Limit: MaxRetryAttempts, Deadline: task.FirstAttemptAt.Add(batchBudget)}
+			if event.Slow(observed) {
+				f.NotBefore = maxTime(f.NotBefore, observed.Add(orchestration.SlowRetry))
+			}
 		}
 	}
 	if task.Tool == BatchTool {

@@ -136,8 +136,8 @@ func TestCSVSearchPublishedBeforeDiscovery(t *testing.T) {
 	if _, err := BuildCSV(d, items, reading, nil); err != nil {
 		t.Fatal("new result cannot be proposed", err)
 	}
-	if state.RemainingSearches(now.Add(24*time.Hour)) != 0 {
-		t.Fatal("expired budget")
+	if state.RemainingSearches(now.Add(48*time.Hour)) != MaxColumnReformulations-state.Reformulations {
+		t.Fatal("outage consumed reformulations")
 	}
 }
 

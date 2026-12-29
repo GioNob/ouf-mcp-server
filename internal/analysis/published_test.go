@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis/unicode151"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -165,10 +166,14 @@ func TestPublishedWholeBatchErrors(t *testing.T) { // MCP-50T-04
 		{403, "SEM_READ_RECEIPT_OR_POLICY_DENIED", "OWNER_AUTHORIZATION_DENIED", 0, true},
 		{404, "ROUTE_NOT_FOUND", "PUBLISHED_BATCH_UNAVAILABLE", 2, false},
 		{404, "OTHER", "OWNER_AUTHORIZATION_DENIED", 0, false},
-		{503, "UNCLASSIFIED", "OWNER_REQUEST_REJECTED", 0, false},
+		{503, "UNCLASSIFIED", "TRANSIENT_OWNER_WAIT", 0, false},
 	} {
 		r := orchestration.Result{Problem: &orchestration.Problem{Status: test.status, Code: test.code}}
-		f := (Coordinator{}).batchFinish(task, plan.ID, r, nil, Finish{State: "HELD", Code: "OWNER_AUTHORIZATION_DENIED"})
+		prior := Finish{State: "HELD", Code: "OWNER_AUTHORIZATION_DENIED"}
+		if test.status == 503 {
+			prior = Finish{State: "WAITING", Code: "TRANSIENT_OWNER_WAIT", NotBefore: time.Now().Add(15 * time.Minute)}
+		}
+		f := (Coordinator{}).batchFinish(task, plan.ID, r, nil, prior)
 		if f.Code != test.expected || len(f.Children) != test.children || f.StopScope != test.stop {
 			t.Fatal(test, f)
 		}

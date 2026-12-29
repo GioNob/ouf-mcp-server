@@ -1070,19 +1070,24 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if next["terminalStates"] == nil {
 		next["terminalStates"] = []string{"SUCCEEDED", "FAILED", "CANCELLED"}
 	}
-	// Transport and publication summary have distinct retry clocks even
-	// when the same search is used to retrieve both.
-	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry && CSVPublicationRead(tool, args) && !admission && next["deadline"] == nil {
-		if e.RetryDeadline.IsZero() {
-			e.RetryDeadline = now.Add(24 * time.Hour)
+	// A new signed observation can outlive a local escalation clock.
+	// Separate owner and authority cutoffs below still win.
+	localRetry := false
+	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry && !admission && (CSVPublicationRead(tool, args) || tool == "source.analysis.read") {
+		localRetry = end.IsZero() && deadlineValid
+		until := e.RetryDeadline
+		if until.IsZero() {
+			until = now.Add(24 * time.Hour)
 		}
-		if !e.readBudget(e.RetryAttempt) || !due.Before(e.RetryDeadline) {
-			if e.Summary != nil {
-				return CSVSummaryExpired()
-			}
-			return CSVReadExpired()
+		if !due.Before(until) {
+			until = due.Add(24 * time.Hour)
 		}
-		next["deadline"] = e.RetryDeadline.UTC().Format(time.RFC3339Nano)
+		if e.Summary != nil && !due.Before(e.Summary.Until) {
+			summary := *e.Summary
+			summary.Until = until
+			e.Summary = &summary
+		}
+		next["deadline"] = until.UTC().Format(time.RFC3339Nano)
 	}
 	explicitPoll := action == "POLL" && !admission && next["deadline"] != nil
 	if explicitPoll {
@@ -1108,7 +1113,23 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry {
 		attempt = e.RetryAttempt
 	}
-	return e.Signer.issuePoll(e.Binding, next, obs, start, due, attempt, e.Summary)
+	return e.Signer.issuePoll(e.Binding, next, obs, start, due, attempt, pollOptions{summary: e.Summary, localRetry: localRetry})
+}
+
+// ResumeLocalRead issues a fresh observation after the caller passes access
+// checks again. It cannot renew a mandate, a human choice or an owner deadline.
+func (e Engine) ResumeLocalRead(ref WaitRef) Object {
+	if !ref.LocalRetry || len(ref.Terminal) == 0 || ref.Decision != "" || ref.InputID != "" ||
+		(ref.Read != "source.analysis.read" && !CSVPublicationRead(ref.Read, ref.Args)) ||
+		e.Valid == nil || !e.Valid(ref.Read, ref.Args) {
+		return nil
+	}
+	if class, _, _ := ClassifyFailure(ref.Reason); class != FailureRetry {
+		return nil
+	}
+	e.RetryAttempt, e.Summary = ref.Attempt, ref.Summary
+	e.RetryDeadline, e.WaitStarted = time.Time{}, time.Time{}
+	return e.ownerPoll(ref.Reason, ref.Read, ref.Args, Object{"notBefore": ref.NotBefore}, ref.Terminal)
 }
 
 func (e Engine) machineDeadline(obs Object) (time.Time, bool) {

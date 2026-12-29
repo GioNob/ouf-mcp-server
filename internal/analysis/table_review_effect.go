@@ -91,9 +91,6 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	}
 	now := w.now()
 	stopAt := minTime(expiry, job.Until)
-	if !job.Effect.Started.IsZero() {
-		stopAt = minTime(stopAt, job.Effect.Started.Add(batchBudget))
-	}
 	cutoff := minTime(stopAt, time.UnixMilli(job.Draft.Start.Mandate.BoundView().ExpiresAtMs))
 	prior := job.Effect
 	finish := func(d orchestration.Decision) (bool, error) {
@@ -106,9 +103,6 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	}
 	fail := func(cause error) (bool, error) {
 		return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, Err: cause}))
-	}
-	if gate := retryBudget(w.now, job.Effect.Attempts, job.Effect.Started); gate.Action() == orchestration.Stop {
-		return finish(gate)
 	}
 	if now.UnixMilli() >= job.Draft.Start.Mandate.BoundView().ExpiresAtMs {
 		return fail(errors.New("MANDATE_EXPIRED"))
@@ -129,6 +123,10 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	}
 	if err = VerifyTableMandate(call, job.Draft.Start); err != nil {
 		if checkpointErr := store.BeginTableReviewEffect(ctx, job, now); checkpointErr != nil {
+			if errors.Is(checkpointErr, ErrBatchDispatchBudget) {
+				job.Effect = prior
+				return finishTablePause(finish, &job, w.providerWait(), w.now())
+			}
 			return true, checkpointErr
 		}
 		// An unavailable authority is retryable only with a classified owner response.
@@ -152,12 +150,13 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	}
 	if err = store.BeginTableReviewEffect(call, job, now); err != nil {
 		if errors.Is(err, ErrBatchDispatchBudget) {
-			return fail(err)
+			job.Effect = prior
+			return finishTablePause(finish, &job, w.providerWait(), w.now())
 		}
 		return true, err
 	}
-	if gate := attemptBudget(w.now, 0, cutoff); gate.Action() == orchestration.Stop {
-		return finish(gate)
+	if !w.now().Before(cutoff) {
+		return finishTablePause(finish, &job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now}), w.now())
 	}
 	if mutating && job.Draft.Start.CSV != nil {
 		w.csvReviewAttempt = prior.ReviewSlot
@@ -171,8 +170,8 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		if err != nil {
 			return fail(errors.New(TableErrorCode(err)))
 		}
-		if gate := attemptBudget(w.now, 0, cutoff); gate.Action() == orchestration.Stop {
-			return finish(gate)
+		if !w.now().Before(cutoff) {
+			return finishTablePause(finish, &job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now}), w.now())
 		}
 		job.Effect.Confirmed = decision.State() == orchestration.Succeeded
 		job.Effect.ReviewSlot = max(job.Effect.ReviewSlot, result.CSVSemanticAttempt)
@@ -182,9 +181,6 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		prior.Sent = true
 	}
 	at := w.now()
-	if gate := retryBudget(w.now, 0, job.Effect.Started); gate.Action() == orchestration.Stop {
-		return finish(gate)
-	}
 	if !decision.Valid() {
 		op := orchestration.ReadOwner
 		if mutating {
@@ -244,6 +240,7 @@ func finishTablePause(finish func(orchestration.Decision) (bool, error), job *Ta
 	started := job.Effect.Started
 	if started.IsZero() {
 		started = now
+		job.Effect.Started = now
 	}
 	e := &job.Effect
 	due := now.Add(firstLook)

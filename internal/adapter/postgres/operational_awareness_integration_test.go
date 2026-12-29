@@ -10,9 +10,73 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
+
+func TestTargetIncident48HoursTenantHeadAndRecovery(t *testing.T) {
+	ctx, store, scope, _, id, _, _, _ := csvDraftFixture(t, true, true)
+	since := time.Now().UTC().Add(-48 * time.Hour)
+	check := func(tenant string, want int) {
+		t.Helper()
+		raw, err := store.SystemStatus(ctx, orchestration.Identity{TenantID: tenant})
+		var status selfStatus
+		if err != nil || json.Unmarshal(raw, &status) != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, item := range status.Incidents {
+			if item.DetailCode == "CSV_TARGET_WAIT" {
+				count++
+			}
+		}
+		if count != want || want > 0 && (!status.ActionRequired || status.Status != "DEGRADED") || status.SecurityIncidentCount != 0 {
+			t.Fatal(string(raw))
+		}
+	}
+	for n := 1; n <= 2; n++ {
+		if _, err := store.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint)
+  values($1,$2,$3,jsonb_build_object('State','RUNNING','TargetWaitSince',$4::timestamptz,'TargetIncident',true))`, id, n, uuid.New(), since); err != nil {
+			t.Fatal(err)
+		}
+		check(scope.Tenant, 1)
+		check(uuid.NewString(), 0)
+	}
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.csv_row_revision set checkpoint='{}' where analysis_id=$1 and revision=2`, id); err != nil {
+		t.Fatal(err)
+	}
+	check(scope.Tenant, 0)
+}
+
+func TestProviderSlowSlotSurvivesRestart(t *testing.T) {
+	ctx, store, _, _, id, _, _, _ := csvDraftFixture(t, true, true)
+	if _, err := store.pool.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage(analysis_id,provider_limit)
+		values($1,1) on conflict(analysis_id) do update set provider_limit=1,provider_dispatches=0,provider_after=null`, id); err != nil {
+		t.Fatal(err)
+	}
+	try := func(want error) {
+		t.Helper()
+		tx, err := store.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if got := reserveProvider(ctx, tx, id); got != want {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if err = tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	try(nil)
+	try(analysis.ErrBatchDispatchBudget)
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_usage set provider_after=clock_timestamp()-interval '48 hours' where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	try(nil)
+	try(analysis.ErrBatchDispatchBudget)
+}
 
 func TestSystemStatusIsTenantScopedAndSafe(t *testing.T) {
 	dsn := os.Getenv("MCP_TEST_DATABASE_URL")

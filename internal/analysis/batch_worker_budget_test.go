@@ -26,9 +26,10 @@ func TestBatchBudgetExpiresDuringAuthorityCheck(t *testing.T) {
 	job := BatchWork{Stage: BatchPublished, Columns: []BatchWorkColumn{
 		{Ordinal: 0, RetryStarted: now.Add(-batchBudget + time.Second), RetryAttempts: 1},
 		{Ordinal: 1, RetryStarted: now, RetryAttempts: 1},
+		{Ordinal: 2, RetryStarted: now, RetryAttempts: 127},
 	}}
 	result, _, err := worker.execute(t.Context(), orchestration.Identity{ActorType: "HUMAN", Delegation: "fixture", ServicePrincipalID: "s", PrincipalID: "p", TenantID: "t"}, "", job, BatchLimits{})
-	if err != nil || len(result) != 2 || result[0].Outcome.Reason != "RETRY_BUDGET_EXHAUSTED" || result[1].Outcome.Reason != "ANALYSIS_AUTHORITY_UNAVAILABLE" {
-		t.Fatalf("incorrect durable stop causes: %+v, %v", result, err)
+	if err != nil || len(result) != 3 || result[2].RetryAttempts != 128 || !result[2].Due.Equal(now.Add(15*time.Minute)) || result[0].State != "PENDING" || result[1].State != "PENDING" || result[0].Due.Before(now.Add(15*time.Minute)) || !result[1].Due.Before(result[0].Due) {
+		t.Fatalf("incorrect independent retry clocks: %+v, %v", result, err)
 	}
 }

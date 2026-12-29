@@ -221,9 +221,6 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 		if intent.AdmissionKey == "" {
 			return p, cmd, 0, ErrConflict
 		}
-		if !time.Now().Add(10 * time.Second).Before(intent.Deadline) {
-			return p, cmd, 0, orchestration.ErrSourceAPIBudget
-		}
 	}
 	if time.Now().Before(intent.NotBefore) {
 		return p, cmd, 0, &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline, NotBefore: intent.NotBefore}

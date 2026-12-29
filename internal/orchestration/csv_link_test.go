@@ -108,14 +108,14 @@ func TestCSVLinkResume(t *testing.T) {
 				var failures CSVLinkFailures
 				r, err := s.Call(failures.Context(t.Context()), in)
 				d := DecideAttempt(AttemptEvent{Operation: CSVSearch, Result: r, Err: err})
-				if d.Action() != Wait || d.Due().After(time.Now().Add(time.Minute)) {
+				if d.Action() != Wait || tc.header == "999999" && time.Until(d.Due()) < 999998*time.Second || tc.header != "999999" && d.Due().After(time.Now().Add(time.Minute)) {
 					t.Fatal(d, err)
 				}
 				if tc.header == "15" && time.Until(d.Due()) < 14*time.Second {
 					t.Fatal("owner floor lost")
 				}
 				stop := DecideAttempt(AttemptEvent{Operation: Schedule, Result: Result{Decision: d}, Number: 128, Limit: 128})
-				if stop.Action() != Stop || stop.Code() != AttemptBudgetCode {
+				if stop.Action() != Wait || time.Until(stop.Due()) < SlowRetry || stop.Due().Before(d.Due()) {
 					t.Fatal(stop)
 				}
 				failures.Record(r, d)
@@ -171,7 +171,7 @@ func TestCSVSearchBoundaries(t *testing.T) {
 			t.Fatal(d, failures)
 		}
 		next := DecideAttempt(AttemptEvent{Operation: Schedule, Result: Result{Decision: d}, Backoff: 15 * time.Second, Deadline: time.Now().Add(10 * time.Second)})
-		if next.Code() != AttemptBudgetCode || next.Action() != Stop {
+		if next.Action() != Wait || time.Until(next.Due()) < 14*time.Second {
 			t.Fatal(next)
 		}
 	}

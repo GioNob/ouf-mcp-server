@@ -91,6 +91,25 @@ func TestKeepWaitsForTheFirstBundle(t *testing.T) {
 	})
 }
 
+func TestIAMReturnsAfter48Hours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cache := NewCache(&lateSource{until: time.Now().Add(48 * time.Hour)})
+		go cache.Keep(ctx, 30*time.Second, func(error, bool) {})
+		time.Sleep(48*time.Hour - time.Second)
+		synctest.Wait()
+		if cache.Ready() || !cache.OutageOpen() {
+			t.Fatal("missing IAM outage")
+		}
+		time.Sleep(16 * time.Minute)
+		synctest.Wait()
+		if !cache.Ready() || cache.OutageOpen() {
+			t.Fatal("IAM did not recover")
+		}
+	})
+}
+
 type lateSource struct {
 	mu    sync.Mutex
 	until time.Time
@@ -103,7 +122,8 @@ func (s *lateSource) FetchActive(context.Context) (ActivePolicyBundle, error) {
 	if time.Now().Before(until) {
 		return ActivePolicyBundle{}, errors.New("bad gateway")
 	}
-	return validBundle(time.Now()), nil
+	// Repeated reads of one bundle version have the same publication time.
+	return validBundle(until), nil
 }
 
 func TestCacheEvaluatesExactBundleAndDecisionRef(t *testing.T) {

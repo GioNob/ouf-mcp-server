@@ -184,12 +184,12 @@ func (b *SourceAPIReadBudget) Schedule(now time.Time, timeout time.Duration, p *
 		b.Exhausted = true
 		return
 	}
-	if timing.Deadline != nil && timing.Deadline.Before(b.Deadline) {
-		b.Deadline = *timing.Deadline
-	}
 	base := [...]int{5, 15, 60, 300, 900}
 	seconds := base[min(max(b.Attempts, 1), len(base))-1]
-	delay := max(PollIntervalSeconds, seconds+rand.IntN(seconds/5+1))
+	delay := max(PollIntervalSeconds, min(900, seconds+rand.IntN(seconds/5+1)))
+	if (AttemptEvent{Number: b.Attempts, Limit: 128, Deadline: b.Deadline, Timeout: timeout}).Slow(now) {
+		delay = 900
+	}
 	if timing.RetryAfter != nil {
 		if *timing.RetryAfter < 0 {
 			b.Exhausted = true
@@ -205,10 +205,14 @@ func (b *SourceAPIReadBudget) Schedule(now time.Time, timeout time.Duration, p *
 			delay = max(delay, int((at.Sub(now)+time.Second-1)/time.Second))
 		} // A malformed delay says nothing: keep our own pace.
 	}
-	if delay > 86400 {
-		b.Exhausted = true
-		return
+	b.NotBefore = now.Add(time.Duration(min(delay, int((1<<63-1)/time.Second))) * time.Second)
+	b.Exhausted = timing.Retryable != nil && !*timing.Retryable || timing.Deadline != nil && !b.NotBefore.Add(timeout).Before(*timing.Deadline)
+	// The stored escalation clock never moves. Give this signed read enough
+	// time to observe the checkpoint after a long Retry-After.
+	if !b.NotBefore.Add(timeout).Before(b.Deadline) {
+		b.Deadline = b.NotBefore.Add(24 * time.Hour)
 	}
-	b.NotBefore = now.Add(time.Duration(delay) * time.Second)
-	b.Exhausted = b.Attempts >= 128 || timing.Retryable != nil && !*timing.Retryable || !b.NotBefore.Add(timeout).Before(b.Deadline)
+	if timing.Deadline != nil && timing.Deadline.Before(b.Deadline) {
+		b.Deadline = *timing.Deadline
+	}
 }

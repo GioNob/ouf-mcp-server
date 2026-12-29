@@ -68,6 +68,9 @@ func registerOwnerProducer(fn any, cases ...ownerProducerCase) {
 }
 
 func init() {
+	registerOwnerProducer(Engine.ResumeLocalRead, ownerProducerCase{target: "source.analysis.read", poll: true, reason: "TRANSIENT_OWNER_WAIT", run: func(e Engine) Object {
+		return e.ResumeLocalRead(WaitRef{LocalRetry: true, Read: "source.analysis.read", Args: Object{"analysisId": "file", "view": "ROW_MODEL"}, Reason: "TRANSIENT_OWNER_WAIT", NotBefore: e.clock().UTC().Format(time.RFC3339Nano), Terminal: []string{"SUCCEEDED", "FAILED"}})
+	}})
 	registerOwnerProducer(Engine.CSVDeclared,
 		ownerProducerCase{target: "source.onboarding.read", run: func(e Engine) Object {
 			raw, err := os.ReadFile("../testdata/chatbot/csv-open.json")

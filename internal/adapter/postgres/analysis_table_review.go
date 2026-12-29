@@ -165,13 +165,8 @@ func (s *Store) BeginTableReviewEffect(ctx context.Context, job analysis.TableRe
 	if err = tableReviewFence(ctx, tx, job, now, true); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_batch_usage set provider_dispatches=provider_dispatches+1
- where analysis_id=$1 and provider_dispatches<provider_limit`, job.Draft.AnalysisID)
-	if err != nil {
+	if err = reserveProvider(ctx, tx, job.Draft.AnalysisID); err != nil {
 		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return analysis.ErrBatchDispatchBudget
 	}
 	if job.Ordinal >= 0 {
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set effect=$3 where analysis_id=$1 and ordinal=$2`,

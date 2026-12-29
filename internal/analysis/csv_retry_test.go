@@ -16,7 +16,7 @@ func TestCSVOpeningRetainsScheduledClock(t *testing.T) {
 	}
 }
 
-func TestCSVWaitFiniteOnRestart(t *testing.T) {
+func TestCSVWaitSurvivesRestart(t *testing.T) {
 	start := time.Now().UTC()
 	rev := CSVRevision{State: CSVUncertain, Started: start}
 	due := start.Add(3 * time.Hour)
@@ -30,13 +30,13 @@ func TestCSVWaitFiniteOnRestart(t *testing.T) {
 	if json.Unmarshal(raw, &resumed) != nil || resumed.Attempts != 1 || !resumed.Due.Equal(due) {
 		t.Fatal("lost budget")
 	}
-	resumed.pause(start.Add(24*time.Hour), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
-	if resumed.State != "HELD" {
-		t.Fatal("unbounded wait")
+	resumed.pause(start.Add(48*time.Hour), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
+	if resumed.State != CSVUncertain || resumed.Due.Before(start.Add(48*time.Hour+15*time.Minute)) {
+		t.Fatal("lost late retry")
 	}
 	rev.Attempts = MaxRetryAttempts - 1
 	rev.pause(start, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
-	if rev.State != "HELD" {
+	if rev.State != CSVUncertain || rev.Due.Before(start.Add(15*time.Minute)) {
 		t.Fatal("attempt overflow")
 	}
 }

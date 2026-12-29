@@ -151,12 +151,12 @@ func TestCSVColumnMandateBackoffAndBudget(t *testing.T) {
 	job.Columns = job.Columns[:1]
 	for _, state := range []TableWorkState{
 		{Stage: BatchPublished, Started: now, Attempts: MaxRetryAttempts - 1},
-		{Stage: BatchPublished, Started: now.Add(-batchBudget + time.Second), Attempts: 1},
+		{Stage: BatchPublished, Started: now.Add(-48 * time.Hour), Attempts: 1},
 	} {
 		job.Columns[0].State = state
 		out, err := w.tableWork(ctx, new(tableWorkerFixtureStore), job, BatchLimits{})
-		if err != nil || len(out) != 1 || out[0].BlockCode != "RETRY_BUDGET_EXHAUSTED" {
-			t.Fatal("cumulative budget not enforced", out, err)
+		if err != nil || len(out) != 1 || out[0].BlockCode != "" || !out[0].Due.Equal(now.Add(15*time.Minute)) {
+			t.Fatal("slow retry lost", out, err)
 		}
 	}
 }
@@ -446,9 +446,10 @@ func TestCSVWorkerPendingReceipt(t *testing.T) {
 		t.Fatal("mismatched receipt", err, st.last)
 	}
 	old := job
-	old.Started = now.Add(-batchBudget)
-	if err := w.runMandateControl(ctx, st, old); err != nil || g.reads != 2 || len(g.proofs) != 0 || st.last.Code() != "RETRY_BUDGET_EXHAUSTED" {
-		t.Fatal("expired budget", err, st.last)
+	old.Started = now.Add(-48 * time.Hour)
+	g.view = view
+	if err := w.runMandateControl(ctx, st, old); err != nil || g.reads != 3 || len(g.proofs) != 0 || !st.committed {
+		t.Fatal("late receipt", err, st.last)
 	}
 }
 
@@ -596,7 +597,7 @@ func TestCSVReceiptInterruptedLastSlot(t *testing.T) {
 					g.err = nil
 				}
 				err := (BatchWorker{Mandates: g, Now: func() time.Time { return now }}).runMandateControl(ctx, st, job)
-				if g.reads != 1 || (point == "after checkpoint" && (err != nil || st.last.Action() != orchestration.Stop)) ||
+				if g.reads != 1 || (point == "after checkpoint" && (err != nil || st.last.Action() != orchestration.Wait)) ||
 					(point != "after checkpoint" && !errors.Is(err, context.Canceled)) {
 					t.Fatalf("last reservation: reads=%d decision=%v err=%v", g.reads, st.last, err)
 				}
@@ -604,10 +605,11 @@ func TestCSVReceiptInterruptedLastSlot(t *testing.T) {
 			if !st.last.Valid() {
 				st.crash = ""
 				reads := g.reads
-				restart := BatchWorker{Mandates: g, Now: func() time.Time { return now.Add(BatchLease) }}
+				restart := BatchWorker{Mandates: g, Now: func() time.Time { return now.Add(48 * time.Hour) }}
+				g.err = &BatchMandateError{ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Status: 503}, nil, restart.now())}
 				err := restart.runMandateControl(ctx, st, claim())
-				if err != nil || g.reads != reads || st.last.Diagnosis() != orchestration.ErrAttemptBudget {
-					t.Fatalf("restart reused lost reservation: reads=%d err=%v", g.reads, err)
+				if err != nil || g.reads != reads+1 || st.last.Action() != orchestration.Wait || st.last.Due().Before(restart.now().Add(15*time.Minute)) {
+					t.Fatalf("restart lost receipt: reads=%d err=%v", g.reads, err)
 				}
 			}
 		})

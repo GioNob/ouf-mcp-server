@@ -20,6 +20,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 )
 
@@ -156,7 +157,7 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 		}
 		var wait *csvTokenWait
 		if errors.As(e, &wait) {
-			return recovery.OwnerEvidence{}, wait
+			return recovery.OwnerEvidence{}, probe.Failure{Err: wait, Hint: wait.retryAfter}
 		}
 		return recovery.OwnerEvidence{}, recoveryTransport(e)
 	}
@@ -175,11 +176,17 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 		return recovery.OwnerEvidence{}, recovery.ErrRouteUnavailable
 	}
 	if res.StatusCode/100 != 2 {
-		return recovery.OwnerEvidence{}, errors.New("owner recovery query rejected")
+		return recovery.OwnerEvidence{}, probe.Failed(errors.New("owner recovery query rejected"), res.Header)
 	}
 	var out recovery.OwnerEvidence
 	e = readAnswer(res.Body, &out)
-	return out, recoveryTransport(e)
+	if e != nil {
+		return out, probe.Failed(recoveryTransport(e), res.Header)
+	}
+	if out.Outcome == "UNKNOWN" && len(res.Header.Values("Retry-After")) == 1 {
+		out.NotBefore, _ = orchestration.OwnerDue(nil, time.Now(), time.Time{}, res.Header.Get("Retry-After"))
+	}
+	return out, nil
 }
 
 func (c *GatewayClient) EnableCodelistGateway(raw string) error {

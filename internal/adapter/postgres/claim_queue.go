@@ -59,16 +59,13 @@ func guardClaim(ctx context.Context, tx pgx.Tx, id string, now time.Time, queue 
 	var scan pgx.ScanArgError
 	var sql interface{ SQLState() string }
 	switch {
-	case errors.Is(err, orchestration.ErrAttemptBudget):
-		reason = orchestration.AttemptBudgetCode
-	case transient:
-		// This clock measures contention before dispatch. Roll the window
-		// without resetting the backoff or charging any owner's budget.
-		if !now.Before(started.Add(24 * time.Hour)) {
-			started = now
-		}
+	case errors.Is(err, orchestration.ErrAttemptBudget), transient:
+		// Preserve the first failure through escalation and restarts.
 		failures = min(failures+1, analysis.MaxRetryAttempts)
 		due = analysis.NextClaimRetry(now, failures)
+		if (orchestration.AttemptEvent{Deadline: started.Add(24 * time.Hour)}).Slow(now) {
+			due = now.Add(orchestration.SlowRetry)
+		}
 		reason = orchestration.StoreUnavailable
 	case errors.Is(err, analysis.ErrProfile), errors.Is(err, analysis.ErrScope):
 		reason = analysis.TableErrorCode(err)

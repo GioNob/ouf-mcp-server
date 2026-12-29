@@ -156,14 +156,9 @@ func TestCSVLiveTimeoutWithoutEffect(t *testing.T) {
 			if stage == "RESUBMIT" {
 				id = uuid.NewString()
 			}
-			// A fully used transport namespace needs a durable renewal.
-			// The owner identity still cannot change across that boundary.
+			// A later transport slot still carries the original command.
 			if stage == "RESUBMIT" {
 				j.Slot = MaxRetryAttempts
-				if err := j.semantic(ctx, w, i, sum, d, items); !errors.Is(err, ErrConflict) || len(b.calls) != 2 {
-					t.Fatal("sent beyond admission cap", err)
-				}
-				j.Recoveries = []CSVTermRecovery{{DecisionRef: uuid.NewString(), PriorAttempts: MaxRetryAttempts, Limit: MaxRetryAttempts}}
 			}
 			b.reply = liveResponse(reviewPage(d.AnalysisID, id, "UNDER_REVIEW", "", time.Now().Add(time.Hour), rows, "", 0, 100, "", 0))
 			if err := j.semantic(ctx, w, i, sum, d, items); err != nil || len(b.calls) != 3 {
@@ -551,8 +546,8 @@ func TestCSVLiveRefusedCorrectionStale(t *testing.T) {
 	}
 }
 
-// Generate both exhaustion boundaries at every automatic checkpoint. No
-// owner dispatch is permitted between exhaustion and explicit confirmation.
+// Crossing either threshold preserves every checkpoint through restart.
+// No dispatch is allowed ahead of the persisted due time.
 func TestCSVLiveFiniteCheckpoints(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	d, items, snap, i, ctx := interactiveCSV(t)
@@ -565,22 +560,19 @@ func TestCSVLiveFiniteCheckpoints(t *testing.T) {
 			j := newCSVTerms(cmd, d.Start.CSV.Pin, time.Now().UTC(), MaxRetryAttempts)
 			if limit == "deadline" {
 				j.Attempts = 1
-				j.Started = j.Started.Add(-batchBudget)
+				j.Started = j.Started.Add(-48 * time.Hour)
 			}
 			j.Stage, j.Serial, j.Due = stage, 1, time.Now().Add(time.Minute)
 			j.Effect = TableReviewEffect{Sent: true, CommandKey: uuid.NewString()}
 			store := &liveStore{draft: d, items: items}
 			store.draft.Terms = j
 			c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
-			held, err := c.CSVStep(ctx, i, store.draft.Start, nil)
-			if err != nil || held.State != "HELD" || held.Terms.RecoveryKey() == "" || len(b.calls) != 0 {
-				t.Fatal(stage, limit, "no executable recovery", err, held.State)
-			}
-			store.restart(t)
-			cmd.CommandKey = held.Terms.RecoveryKey()
-			resumed, err := c.CSVStep(ctx, i, store.draft.Start, &cmd)
-			if err != nil || resumed.Terms == nil || resumed.Terms.Stage != "PIN" || resumed.Terms.Effect.CommandKey != j.Effect.CommandKey || !resumed.Terms.Effect.Sent || resumed.Attempts != j.Attempts || len(resumed.Recoveries) != 1 || len(b.calls) != 0 {
-				t.Fatal(stage, limit, "lost checkpoint", err)
+			for range 2 {
+				wait, err := c.CSVStep(ctx, i, store.draft.Start, nil)
+				if err != nil || wait.State == "HELD" || wait.Terms == nil || wait.Terms.RecoveryKey() != "" || !wait.Due.Equal(j.Due) || wait.Terms.Effect.CommandKey != j.Effect.CommandKey || !wait.Terms.Effect.Sent || wait.Attempts != j.Attempts || len(wait.Recoveries) != 0 || len(b.calls) != 0 {
+					t.Fatal(stage, limit, "lost checkpoint or early dispatch", err, wait.State, wait.Due)
+				}
+				store.restart(t)
 			}
 		}
 	}

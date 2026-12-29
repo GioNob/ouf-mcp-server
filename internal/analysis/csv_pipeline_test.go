@@ -239,7 +239,7 @@ func TestD179Pause(t *testing.T) {
 		p.Retry.Attempts = MaxRetryAttempts - 1
 		p.Retry.pause(decision)
 		p = restartPipeline(t, p)
-		if p.Retry.Stop == "" || p.Retry.Attempts != MaxRetryAttempts {
+		if p.Retry.Stop != "" || p.Retry.Due.Before(floor) || p.Retry.Attempts != MaxRetryAttempts {
 			t.Fatal(stage, p.Retry)
 		}
 	}

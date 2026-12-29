@@ -83,13 +83,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		return columnHandoff(job), nil
 	}
 	for _, col := range job.Columns {
-		if gate := retryBudget(w.now, col.State.Attempts, col.State.Started); gate.Action() == orchestration.Stop {
-			return tableBlocked(job, gate.Code()), nil
-		}
-		if !col.State.Started.IsZero() {
-			end = minTime(end, col.State.Started.Add(batchBudget))
-		}
-		if !col.State.OwnerEnd.IsZero() {
+		if col.State.Stage != BatchStatus && col.State.Stage != BatchCandidates && !col.State.OwnerEnd.IsZero() {
 			if !now.Before(col.State.OwnerEnd) {
 				return tableBlocked(job, "DISCOVERY_WAIT_EXPIRED"), nil
 			}
@@ -257,6 +251,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	if col.State.ReplyDigest != "" && (!safe || col.State.ReplyDigest != hash) {
 		return tableBlocked(job, InvalidOwner), nil
 	}
+	beforeDispatch := slices.Clone(job.Columns)
 	for n := range job.Columns {
 		state := &job.Columns[n].State
 		if csv != nil && tool == TableAssess {
@@ -278,12 +273,20 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	col = job.Columns[0]
 	if err = store.BeginTableDispatch(callCtx, job, hash, now); err != nil {
 		if errors.Is(err, ErrBatchDispatchBudget) {
-			return tableBlocked(job, err.Error()), nil
+			wait := w.providerWait()
+			results := make([]TableWorkResult, 0, len(beforeDispatch))
+			for _, item := range beforeDispatch {
+				if item.State.Started.IsZero() {
+					item.State.Started = now
+				}
+				results = append(results, TableWorkResult{Ordinal: item.Ordinal, State: item.State, Due: wait.Due()})
+			}
+			return results, nil
 		}
 		return nil, err
 	}
-	if gate := attemptBudget(w.now, 0, minTime(end, col.State.Started.Add(batchBudget))); gate.Action() == orchestration.Stop {
-		return tableBlocked(job, gate.Code()), nil
+	if !w.now().Before(end) {
+		return tableBlocked(job, "MANDATE_EXPIRED"), nil
 	}
 	// The private Gateway revalidates the signed mandate and work fence for
 	// every attempt. Discovery creates also carry a stable owner dedup key.
@@ -292,8 +295,8 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		AttemptID: job.Fence, CorrelationID: uuid.NewString()}, limit)
 	observed := w.now()
 	obs := orchestration.ObserveOwner(response, callErr, observed)
-	if gate := attemptBudget(w.now, 0, minTime(end, col.State.Started.Add(batchBudget))); gate.Action() == orchestration.Stop {
-		return tableBlocked(job, gate.Code()), nil
+	if !w.now().Before(end) {
+		return tableBlocked(job, "MANDATE_EXPIRED"), nil
 	}
 	op := orchestration.Mandate
 	if col.State.AssessmentPending {

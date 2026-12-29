@@ -76,15 +76,6 @@ func (j CSVTerms) progress(d TableDraft) CSVRevision {
 	return r
 }
 
-func (j CSVTerms) budget(d TableDraft) orchestration.Decision {
-	r := j.progress(d)
-	limit := MaxRetryAttempts
-	if j.ServiceWait {
-		limit = 0
-	}
-	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Number: r.sessionAttempts(), Limit: limit, Deadline: r.Deadline(d.Start), Timeout: 3 * time.Second})
-}
-
 // Slots are cumulative for one frozen command. Use a distinct local
 // namespace only when a confirmed renewal is needed to cross the cap.
 // Later renewals cannot change the identity of an existing admission.
@@ -177,10 +168,10 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		j.Stage, j.StoppedAt, j.Reason = j.StoppedAt, "", ""
 		return c.csvTermsFailure(checkpoint, i, sum, d, j, attemptFailure(maintenanceDecision(orchestration.OwnerObservation{At: time.Now(), Due: j.Due}), nil))
 	}
-	if j.Stage == "HELD" && j.Reason == unnamedCode {
-		// A previous version stopped here on a fault that nobody had named.
+	if j.Stage == "HELD" && (j.Reason == unnamedCode || j.Reason == orchestration.AttemptBudgetCode && j.StoppedAt != "") {
+		// Recheck the catalog and any prior receipt under the same command.
 		j.transitionTerms(reconcileTerms)
-		j.ServiceWait, j.ConsecutiveFailures, j.Due = true, 0, time.Time{}
+		j.ServiceWait = true
 		return persist()
 	}
 	effect := j.transitionTerms(resumeTerms)
@@ -192,12 +183,6 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		return c.csvTermsFailure(checkpoint, i, sum, d, j, err)
 	}
 	end := j.progress(d).Deadline(s)
-	gate := j.budget(d)
-	if gate.Action() == orchestration.Stop {
-		j.transitionTerms(stopTerms)
-		j.Reason = gate.Code()
-		return persist()
-	}
 	if effect == finishCatalog {
 		j.endLinkSearch()
 		return persist()
@@ -371,9 +356,6 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 					j = before
 					j.discardPage()
 					j.Due = j.Effect.receiptDue(now, j.Effect.ResendAt, orchestration.Decision{})
-					if !j.Due.Before(end) {
-						return fail(orchestration.ErrAttemptBudget)
-					}
 				} else {
 					j.Effect.Looks, j.Effect.ResendAt = 0, time.Time{}
 				}

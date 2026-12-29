@@ -18,9 +18,9 @@ func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
 		r.ServiceWait = r.ServiceWait || serviceFault(decision)
 		delay = batchBackoff(r.Attempts)
 	}
-	limit, deadline := MaxRetryAttempts, r.Deadline
-	if r.ServiceWait && decision.Code() != orchestration.DiscoveryFrameWait {
-		limit, deadline = 0, time.Time{}
+	limit, deadline := MaxRetryAttempts, r.Started.Add(batchBudget)
+	if r.Started.IsZero() {
+		deadline = time.Time{}
 	}
 	next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: decision}, Backoff: delay, Number: r.Attempts, Limit: limit, Deadline: deadline})
 	r.Due = next.Due()
@@ -54,20 +54,17 @@ func serviceFault(d orchestration.Decision) bool {
 	return d.Action() == orchestration.Wait && d.Code() == orchestration.StoreUnavailable
 }
 
-// reopen starts again what a previous version stopped on a fault that nobody
-// had named, and gives a new day to a search that a service of ours held up.
-// Every other cause stays closed.
+// Resume older temporary holds without extending the signed mandate.
 func (r *CSVMeaningRetry) reopen(now time.Time, s BatchStart) {
-	if r.Stop == orchestration.DiscoveryFrameWait {
+	if r.Stop == orchestration.DiscoveryFrameWait || r.Stop == orchestration.AttemptBudgetCode {
 		r.Stop = ""
-		if gate := attemptBudget(func() time.Time { return now }, r.Attempts, r.Deadline); gate.Action() == orchestration.Stop {
-			r.Stop = gate.Code()
-		}
-		return
 	}
 	end := time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
-	if r.OwnCheck() && !now.Before(r.Due.Add(ownCheckPause)) && now.Before(end) || r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && !now.Before(r.Deadline) && now.Before(end) {
-		*r = CSVMeaningRetry{Started: now, Deadline: minTime(now.Add(batchBudget), end), ServiceWait: true}
+	if r.OwnCheck() && !now.Before(r.Due.Add(ownCheckPause)) && now.Before(end) || r.Stop == unnamedCode {
+		*r = CSVMeaningRetry{Started: now, Deadline: end, ServiceWait: true}
+	}
+	if r.Stop == "" && now.Before(end) {
+		r.Deadline = end
 	}
 }
 

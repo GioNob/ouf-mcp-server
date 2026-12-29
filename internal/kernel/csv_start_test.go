@@ -913,7 +913,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 										synctest.Test(t, func(t *testing.T) {
 											store.head.Revision = 2
 											store.head.Due = time.Time{}
-											store.head.Started = time.Now().Add(-24*time.Hour + 12*time.Second)
+											store.head.Started = time.Now().Add(-48 * time.Hour)
 											slow := *service
 											calls := 0
 											slow.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
@@ -923,14 +923,17 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 													return batchDecisionOwnerReply(map[string]any{"status": "UNKNOWN", "requestHash": store.head.RequestHash})
 												}
 												if r.RowOperation == orchestration.RowPropose {
-													t.Fatal("proposal sent past budget")
+													if calls != 1 || r.IdempotencyKey != store.head.CommandKey {
+														t.Fatal("proposal changed or skipped receipt")
+													}
+													return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503}}, nil
 												}
 												return service.Gateway.Execute(bound, r, time.Second)
 											})
 											resume := coordinator
 											resume.Service = &slow
 											held, e := resume.CSVStep(bound, identity, start, nil)
-											if e != nil || calls != 1 || held.State != "HELD" || !held.Due.IsZero() || held.Dispatches != rev.Dispatches || !slices.Equal(held.Reasons, []string{"RETRY_BUDGET_EXHAUSTED"}) {
+											if e != nil || calls != 1 || held.State == "HELD" || held.Due.Before(time.Now()) {
 												t.Fatalf("calls=%d state=%s reasons=%v err=%v", calls, held.State, held.Reasons, e)
 											}
 										})

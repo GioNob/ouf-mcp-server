@@ -99,14 +99,9 @@ func (r CSVRevision) sessionAttempts() int {
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
-	if !r.Comparing() && (r.MeaningTargets != nil || r.RefreshedBy != "" || !r.ownWork() || r.ServiceWait || s.CSV != nil && s.CSV.Pin.CodelistV2() && r.hasV2Proposal()) {
-		// A decision in THS or a load can take days. Only the mandate ends it.
-		return time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
-	}
-	if n := len(r.Recoveries); n > 0 {
-		return minTime(r.Recoveries[n-1].Deadline, time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
-	}
-	return minTime(r.Started.Add(batchBudget), time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
+	// Only the signed authority constrains execution. Slow retries retain
+	// their original start and their original owner key.
+	return time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
 }
 
 // WatchUntil is the time given to one follow-up of a practice whose analysis
@@ -137,7 +132,7 @@ func (r *CSVRevision) climb(now time.Time, decision orchestration.Decision) {
 	r.pauseAfter(now, decision, r.ConsecutiveFailures)
 }
 
-// The ladder follows consecutive failures. Number keeps enforcing the total budget.
+// Consecutive failures select the delay. The cumulative clock survives restart.
 func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision, failures int) {
 	kind := decision.CSVWait()
 	if kind != orchestration.CSVFailure {
@@ -166,20 +161,22 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 		}
 		r.TargetIncident = !now.Before(r.TargetWaitSince.Add(24 * time.Hour))
 	}
-	if r.ServiceWait || r.MeaningTargets != nil || r.RefreshedBy != "" {
-		limit, deadline = 0, time.Time{}
+	if r.ServiceWait && !r.Started.IsZero() {
+		deadline = r.Started.Add(batchBudget)
 	}
-	if r.hasV2Proposal() {
+	if !r.TargetWaitSince.IsZero() {
+		deadline = r.TargetWaitSince.Add(batchBudget)
+	} else if r.hasV2Proposal() {
 		// D-155 turns the old ceiling into an escalation threshold.
 		// checkDeadline still enforces the active mandate.
-		threshold := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: func() time.Time { return now }, Number: failures, Limit: limit, Deadline: r.Started.Add(batchBudget)})
-		if r.VocabularyIncident.IsZero() && threshold.Action() == orchestration.Stop {
+		threshold := orchestration.AttemptEvent{Number: failures, Limit: MaxRetryAttempts, Deadline: r.Started.Add(batchBudget)}
+		if r.VocabularyIncident.IsZero() && threshold.Slow(now) {
 			r.VocabularyIncident = now
 		}
 		if failures > 0 && !r.VocabularyIncident.IsZero() {
 			failures = MaxRetryAttempts
 		}
-		limit, deadline = 0, time.Time{}
+		deadline = r.Started.Add(batchBudget)
 	}
 	delay := firstLook
 	if failures > 0 {
@@ -219,9 +216,8 @@ func (r *CSVRevision) checkDeadline(s BatchStart) {
 	if r.Due.IsZero() {
 		return
 	}
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: r.Due, Deadline: r.Deadline(s)})
-	if d.Action() == orchestration.Stop {
-		r.stop(d.Code())
+	if s.Mandate.BoundView().ExpiresAtMs <= 0 {
+		r.stop("ANALYSIS_MANDATE_UNAVAILABLE")
 	}
 }
 
@@ -1261,9 +1257,6 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if work.transitionTerms(resumeTerms) != prepareCSV {
 			return c.csvTermsStep(ctx, i, sum, d, items, work, prev)
 		}
-		if gate := work.budget(d); gate.Action() == orchestration.Stop {
-			return c.csvTermsFailure(ctx, i, sum, d, work, gate.Diagnosis())
-		}
 		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: j.Due}).Action() == orchestration.Wait {
 			return j.progress(d), nil
 		}
@@ -1477,9 +1470,6 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		return zero, err
 	}
-	if gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Deadline: prev.Deadline(s), Timeout: 3 * time.Second}); gate.Action() == orchestration.Stop {
-		return wait(gate)
-	}
 	if prev.State == CSVPrepared || prev.State == CSVUncertain {
 		return c.deliverCSV(ctx, i, sum, d, items, *prev, save)
 	}
@@ -1672,10 +1662,6 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return inProgress(result)
 		}
 		if rev.Comparison == "READY" && prepared && prev.Revision == rev.Revision && prev.OwnerVersion == rev.OwnerVersion {
-			if budget := attemptBudget(time.Now, rev.Releases+1, rev.Deadline(s)); budget.Action() == orchestration.Stop {
-				rev.stop(budget.Code())
-				return rev, save(rev)
-			}
 			rev.Releases++
 		}
 		if rev.State == "VERIFYING" || rev.humanRevision() && rev.State == "PASS" {

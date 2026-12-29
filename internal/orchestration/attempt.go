@@ -246,7 +246,6 @@ func DecideAttempt(e AttemptEvent) Decision {
 		}
 	}
 	if e.Operation == CSVSearch || e.Operation == ColumnSearch {
-		column := e.Operation == ColumnSearch
 		// Pipeline reads and idempotent link discovery share the mandate
 		// control flow. A broken delay is not a refusal of the request.
 		e.Operation = Mandate
@@ -255,7 +254,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 		lost := o.Status < 400 && (TransientTransport(e.Err) || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown))
 		if (transient || lost) && e.Result.Decision.CSVWait() == CSVFailure && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
 			e.Result.Decision = Decision{}
-			if o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid || !column && !o.Due.Before(now.Add(24*time.Hour)) {
+			if o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid {
 				o.Due = time.Time{}
 			}
 			if o.Reason != CredentialWait && o.Reason != "OWNER_TIMEOUT" {
@@ -349,8 +348,10 @@ func DecideAttempt(e AttemptEvent) Decision {
 		if o.Reason == "" || o.Reason == "OWNER_OBSERVATION" {
 			o.Reason = "TRANSIENT_OWNER_WAIT"
 		}
-		if e.exhausted(o.Due) {
-			d.action, d.diagnosis = Stop, ErrAttemptBudget
+		// D-155: the threshold only changes cadence. Never shorten an
+		// owner floor or turn an uncertain delivery into permission to send.
+		if e.exhausted(now) {
+			o.Due = maxTime(o.Due, now.Add(SlowRetry))
 		}
 	}
 	if d.action == Stop {
@@ -370,6 +371,11 @@ func DecideAttempt(e AttemptEvent) Decision {
 	d.observation = o
 	return d
 }
+
+const SlowRetry = 15 * time.Minute
+
+// Slow reports escalation without consuming or renewing any authority.
+func (e AttemptEvent) Slow(now time.Time) bool { return e.exhausted(now) }
 
 func (e AttemptEvent) exhausted(next time.Time) bool {
 	return e.Limit > 0 && e.Number >= e.Limit || !e.Deadline.IsZero() && !next.Add(e.Timeout).Before(e.Deadline)
@@ -438,16 +444,8 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		// A missing slot (including the first) and a full chain ending
 		// without effect both permit a fresh assessment. A success or
 		// uncertain admission stops the walk at its receipt instead.
-		if termsLookup && action == Retry && !d.uncertain && (endOfChain || e.Limit > 0 && e.Number == e.Limit) {
+		if termsLookup && action == Retry && !d.uncertain && endOfChain {
 			return Decision{state: NotSent, action: Correct}
-		}
-		next := now
-		if d.observation.Due.After(next) {
-			next = d.observation.Due
-		}
-		if e.exhausted(next) {
-			d.action, d.diagnosis = Stop, ErrAttemptBudget
-			return d
 		}
 		d.action = action
 		return d

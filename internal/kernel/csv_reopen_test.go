@@ -484,14 +484,14 @@ func TestCSVLoadedButReserved(t *testing.T) {
 		{"closed while changing", "VISIBLE", "VISIBLE", opened, 1, 0, false, 409, time.Minute, "READ_VERIFIED", "consultabili", "Nessuna colonna è pubblica", time.Minute, time.Hour},
 		{"still loading", "DELIVERED", "DELIVERED", reserved, 1, untold, false, 404, time.Minute, "READ_VERIFIED", "consultabili", "stanno cambiando", time.Minute, time.Hour},
 		{"practice unreadable", "VISIBLE", busy, reserved, 1, untold, false, 404, time.Minute, "READ_VERIFIED", "consultabili", "stanno cambiando", time.Minute, time.Hour},
-		{"public but never readable", "VISIBLE", "VISIBLE", opened, 1, 1, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "riprovare quando vuoi", "Una colonna è pubblica", time.Hour, 2 * time.Hour},
-		{"public without a number", "VISIBLE", "VISIBLE", opened, 1, untold, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "riprovare quando vuoi", "stanno cambiando", time.Hour, 2 * time.Hour},
+		{"public after a long outage", "VISIBLE", "VISIBLE", opened, 1, 1, false, 404, 75 * time.Minute, "READ_VERIFIED", "consultabili", "Una colonna è pubblica", time.Hour, 2 * time.Hour},
+		{"public without a number", "VISIBLE", "VISIBLE", opened, 1, untold, false, 404, 75 * time.Minute, "READ_VERIFIED", "consultabili", "stanno cambiando", time.Hour, 2 * time.Hour},
 		{"loading for long", "DELIVERED", "DELIVERED", opened, 1, untold, false, 404, 0, "ANALYSIS_NEXT_PAGE", "", "stanno cambiando", time.Hour, 2 * time.Hour},
 		{"held", "DELIVERED", "HELD", opened, 1, untold, false, 404, 0, "ANALYSIS_NEXT_PAGE", "Il caricamento è sospeso e il lavoro è conservato. Rileggo la pratica", "", 0, 0},
 		{"held during a change", "DELIVERED", "HELD", opened, 1, untold, false, 409, 0, "ANALYSIS_NEXT_PAGE", "Il caricamento è sospeso e il lavoro è conservato. Rileggo la pratica", "", 0, 0},
-		{"nobody answers", "VISIBLE", busy, opened, 1, untold, false, 409, 0, "CSV_GENERATION_CHANGED", "riprovare quando vuoi", "stanno cambiando", time.Hour, 2 * time.Hour},
+		{"nobody answers", "VISIBLE", busy, opened, 1, untold, false, 409, 75 * time.Minute, "READ_VERIFIED", "consultabili", "stanno cambiando", time.Hour, 2 * time.Hour},
 	} {
-		run := func(t *testing.T, background bool) {
+		run := func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				table := newJourney(t, "tutti", 1)
 				store, pin := table.store, table.store.start.CSV.Pin
@@ -515,7 +515,7 @@ func TestCSVLoadedButReserved(t *testing.T) {
 						return orchestration.GatewayResponse{Status: c.status, Problem: &orchestration.Problem{Status: c.status, Code: "PRIVATE"}}, nil
 					case r.CapabilityID != "ouf.managed-source.onboarding.read":
 						t.Fatal("unexpected call", r.CapabilityID)
-					case c.owner == busy:
+					case c.owner == busy && (c.heal == 0 || time.Since(start) < c.heal):
 						return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE"}}, nil
 					case c.owner == other:
 						return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: "PRIVATE"}}, nil
@@ -529,6 +529,9 @@ func TestCSVLoadedButReserved(t *testing.T) {
 						reply := practiceReply(table, basis, "HELD", c.revision)
 						reply["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": c.owner, "userMessage": "PRIVATE"}
 						return batchDecisionOwnerReply(reply)
+					}
+					if c.owner == busy {
+						return batchDecisionOwnerReply(practiceReply(table, basis, "VISIBLE", c.revision))
 					}
 					return batchDecisionOwnerReply(practiceReply(table, basis, c.owner, c.revision))
 				})
@@ -571,17 +574,7 @@ func TestCSVLoadedButReserved(t *testing.T) {
 					t.Fatal("later text", later)
 				}
 				msg, _ := next["userMessage"].(string)
-				if background {
-					zone, err := nextstep.DisplayZone()
-					if err != nil {
-						t.Fatal(err)
-					}
-					prefix := "Dalle " + start.In(zone).Format("15:04 del 02/01") + " non ci sono novità."
-					if spent := time.Since(start); spent != 10*time.Minute || next["reasonCode"] != nextstep.BackgroundWait || next["action"] != "BLOCKED" || next["actor"] != "AGENT" ||
-						!strings.HasPrefix(msg, prefix) || !strings.Contains(msg, "come va?") || utf8.RuneCountInString(msg) > 400 {
-						t.Fatal(spent, next)
-					}
-				} else if spent := time.Since(start); next["reasonCode"] != c.code || !strings.Contains(msg, c.text) || utf8.RuneCountInString(msg) > 400 || spent < c.least || spent > c.most {
+				if spent := time.Since(start); next["reasonCode"] != c.code || !strings.Contains(msg, c.text) || utf8.RuneCountInString(msg) > 400 || spent < c.least || spent > c.most {
 					t.Fatal(spent, next)
 				} else if c.code == "ANALYSIS_NEXT_PAGE" {
 					// The practice follows its own load: the search does not close it.
@@ -602,13 +595,13 @@ func TestCSVLoadedButReserved(t *testing.T) {
 		long := c.most > time.Hour || c.name == "practice unreadable"
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("OUF_WAIT_NO_PROGRESS_SECONDS", "600")
-			run(t, long)
+			run(t)
 		})
 		if long {
 			// Keep checking eventual recovery and owner deadlines beyond the default turn.
 			t.Run(c.name+"/extended", func(t *testing.T) {
 				t.Setenv("OUF_WAIT_NO_PROGRESS_SECONDS", "10800")
-				run(t, false)
+				run(t)
 			})
 		}
 	}

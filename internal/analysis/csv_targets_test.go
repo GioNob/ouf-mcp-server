@@ -138,7 +138,7 @@ func TestTargetRestartAndNewOwnerVersion(t *testing.T) {
 		t.Fatal("retried before due")
 	}
 	o.store.rev.Due = time.Now().Add(-time.Second)
-	o.store.rev.TargetWaitSince = time.Now().Add(-25 * time.Hour)
+	o.store.rev.TargetWaitSince = time.Now().Add(-48 * time.Hour)
 	o.store.rev.ConsecutiveFailures = MaxRetryAttempts
 	o.down = 1
 	step()

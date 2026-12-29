@@ -245,29 +245,27 @@ func TestCSVSummaryCutoff(t *testing.T) {
 	if ref = pollTarget(t, e, e.CSVPracticeNext(args, read(12*time.Minute), state, nil)); ref.NotBefore < first.Add(12*time.Minute-time.Second).UTC().Format(time.RFC3339Nano) {
 		t.Error("asked again before the time the owner gave", ref.NotBefore)
 	}
-	done := e.CSVPracticeNext(args, read(2*time.Hour), state, nil)
-	msg, _ := done["userMessage"].(string)
-	if done["action"] != "DONE" || !strings.HasPrefix(msg, "I dati sono pubblicati in ouf. Non ho ancora il riepilogo di internet. Per averlo, chiedimi più tardi") || !strings.Contains(msg, "91 caricate, 3 ferme, 1 copia") || !strings.HasSuffix(msg, page) || runes(msg) > 400 {
-		t.Error(done)
+	continued := pollTarget(t, e, e.CSVPracticeNext(args, read(2*time.Hour), state, nil))
+	if at, _ := time.Parse(time.RFC3339Nano, continued.NotBefore); at.Before(first.Add(2 * time.Hour)) {
+		t.Fatal(at)
 	}
-	// Our own pauses use the window and end inside it.
-	at, reads := first, 0
+	at := first
 	e.Summary, e.Now = nil, func() time.Time { return at }
-	for next := (Object)(nil); ; reads++ {
-		if next = e.CSVPracticeNext(args, args, state, nil); next["action"] == "DONE" {
-			break
+	for range 200 {
+		ref = pollTarget(t, e, e.CSVPracticeNext(args, args, state, nil))
+		due, _ := time.Parse(time.RFC3339Nano, ref.NotBefore)
+		if !due.After(at) || due.Sub(at) > RetryLongestWait {
+			t.Fatal(ref)
 		}
-		ref = pollTarget(t, e, next)
-		at, _ = time.Parse(time.RFC3339Nano, ref.NotBefore)
-		e.Summary = ref.Summary
+		at, e.Summary = due, ref.Summary
 	}
-	if spent := at.Sub(first); spent < 10*time.Minute || spent > 15*time.Minute || reads < 4 {
-		t.Error("window", spent, reads)
+	if at.Sub(first) < 48*time.Hour {
+		t.Fatal(at)
 	}
 	e.Now = nil
 	e.Summary = ref.Summary
 	e.Summary.Failures = analysis.MaxRetryAttempts
-	if got := e.CSVPracticeNext(args, args, analysis.CSVPracticeState{AwaitSummary: true}, nil); got["action"] != "DONE" {
+	if got := e.CSVPracticeNext(args, args, analysis.CSVPracticeState{AwaitSummary: true}, nil); got["action"] != "POLL" {
 		t.Fatal(got)
 	}
 }

@@ -161,9 +161,9 @@ func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence st
 
 func (s *Store) ReserveBatchMandateReceipt(ctx context.Context, job analysis.BatchMandateControl) error {
 	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
-		set control_attempts=control_attempts+1
+		set control_attempts=least(control_attempts+1,128)
 		where analysis_id=$1 and control_fence=$2 and state='PENDING' and control_due>clock_timestamp()
-		and control_attempts=$3 and control_attempts<128 and control_started+interval '24 hours'>clock_timestamp()`,
+		and control_attempts=least($3::int,128)`,
 		job.AnalysisID, job.Fence, job.Attempts)
 	if err == nil && tag.RowsAffected() != 1 {
 		return analysis.ErrFenced
@@ -177,10 +177,10 @@ func (s *Store) FinishBatchMandateControl(ctx context.Context, job analysis.Batc
 	}
 	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
 		set control_due=$4,control_fence=null,reason_code=$5,
-			control_attempts=case when $6 then control_attempts-1 else control_attempts end,
+			control_attempts=case when $6 and $7<=128 then control_attempts-1 else control_attempts end,
 		state=case when $4::timestamptz is null and state='PENDING' then 'HELD' else state end
 		where analysis_id=$1 and control_fence=$2 and state=$3
-			and (not $6 or (state='PENDING' and control_attempts=$7 and control_attempts>0))`,
+			and (not $6 or (state='PENDING' and control_attempts=least($7::int,128) and control_attempts>0))`,
 		job.AnalysisID, job.Fence, job.Mandate.State, batchTimestamp(d.Due()), d.Code(), job.RefundReceipt(d), job.Attempts)
 	if err == nil && tag.RowsAffected() != 1 {
 		return analysis.ErrFenced
@@ -195,7 +195,7 @@ func (s *Store) RecordBatchMandateAttempt(ctx context.Context, job analysis.Batc
 	}
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_batch_column
-		set retry_attempts=retry_attempts+1,retry_started_at=coalesce(retry_started_at,$4)
+		set retry_attempts=least(retry_attempts+1,128),retry_started_at=coalesce(retry_started_at,$4)
 		where analysis_id=$1 and ordinal=any($3::int[]) and state='RUNNING'
 		and fence=$2 and transport_fence=$2 and due_at>greatest($5,clock_timestamp()) and retry_attempts=$6`,
 		job.AnalysisID, job.Fence, ordinals, started, now, job.Columns[0].RetryAttempts)
@@ -222,8 +222,7 @@ func (s *Store) RecordBatchMandatePause(ctx context.Context, job analysis.BatchW
 
 func (s *Store) RecordBatchMandateObservation(ctx context.Context, job analysis.BatchWork, due, now time.Time) error {
 	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_column
-		set mandate_not_before=greatest(mandate_not_before,least($3::timestamptz,retry_started_at+interval '24 hours',
-			case when owner_deadline>=$4 then owner_deadline end))
+		set mandate_not_before=greatest(mandate_not_before,$3::timestamptz)
 		where analysis_id=$1 and fence=$2 and transport_fence=$2 and state='RUNNING' and due_at>greatest($4,clock_timestamp())`,
 		job.AnalysisID, job.Fence, due, now)
 	return err

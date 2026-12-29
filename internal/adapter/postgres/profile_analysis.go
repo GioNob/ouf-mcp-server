@@ -442,6 +442,12 @@ func (s *Store) ClaimAnalysisTask(ctx context.Context, scope analysis.Scope, id,
 			return t, err
 		}
 	}
+	// Older releases held safe reads solely because their local clock ran out.
+	read := t.Tool == analysis.BatchTool || t.Tool == "semantic.search" || t.Tool == "semantic.get" ||
+		t.Tool == "semantic.discovery.status" || t.Tool == "semantic.discovery.candidates"
+	if read && t.State == "HELD" && (t.Code == orchestration.AttemptBudgetCode || t.Code == "PREVIOUS_OUTCOME_REQUIRES_RECONCILIATION") {
+		t.State = "WAITING"
+	}
 	if t.State == "SUCCEEDED" || t.State == "HELD" {
 		return t, tx.Commit(ctx)
 	}
@@ -470,6 +476,14 @@ func (s *Store) ClaimAnalysisTask(ctx context.Context, scope analysis.Scope, id,
 			t.State = "HELD"
 			t.Code = "PREVIOUS_OUTCOME_REQUIRES_RECONCILIATION"
 			t.Fence = uuid.NewString()
+			if read {
+				t.State, t.Code = "WAITING", orchestration.StoreUnavailable
+				t.Fence, t.LeaseUntil = "", time.Time{}
+				t.NotBefore = analysis.NextClaimRetry(now, t.Attempts)
+				if !t.FirstAttemptAt.IsZero() && (orchestration.AttemptEvent{Deadline: t.FirstAttemptAt.Add(24 * time.Hour)}).Slow(now) {
+					t.NotBefore = now.Add(orchestration.SlowRetry)
+				}
+			}
 			if e = saveAnalysisTask(ctx, tx, id, t); e != nil {
 				return t, e
 			}
@@ -514,17 +528,6 @@ func (s *Store) ClaimAnalysisTask(ctx context.Context, scope analysis.Scope, id,
 		}
 	}
 	if now.Before(t.NotBefore) {
-		return t, tx.Commit(ctx)
-	}
-	if t.Attempts >= analysis.MaxRetryAttempts || (!t.FirstAttemptAt.IsZero() && now.Add(time.Duration(t.MaxTimeMS)*time.Millisecond).Sub(t.FirstAttemptAt) >= 24*time.Hour) {
-		t.State = "HELD"
-		t.Code = "RETRY_BUDGET_EXHAUSTED"
-		if e = saveAnalysisTask(ctx, tx, id, t); e != nil {
-			return t, e
-		}
-		if e = finishSummary(ctx, tx, id, t, now, orchestration.OwnerObservation{}); e != nil {
-			return t, e
-		}
 		return t, tx.Commit(ctx)
 	}
 	var retained int64

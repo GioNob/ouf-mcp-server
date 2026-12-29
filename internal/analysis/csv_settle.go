@@ -65,16 +65,25 @@ func (r CSVRevision) unexplained(s BatchStart, d orchestration.Decision) bool {
 	return false
 }
 
-// reopens finds a proposal that a previous version closed on an unexplained
-// refusal. What was closed after settling is never opened again.
+// The previous worker could close an unchanged proposal on a local limit.
+// Preserve the open admission, owner key and any outstanding receipt.
 func (r CSVRevision) reopens() bool {
+	if r.State == "HELD" && r.Reading != nil && CanonicalUUID(r.CommandKey) &&
+		slices.Equal(r.Reasons, []string{orchestration.AttemptBudgetCode}) {
+		return r.StoppedAt == CSVUncertain || r.StoppedAt == CSVPrepared || r.StoppedAt == "VERIFYING"
+	}
 	return r.State == "HELD" && r.StoppedAt == CSVUncertain && r.Reading != nil && !r.ServiceWait && !r.DispatchOpen && CanonicalUUID(r.CommandKey) &&
 		(slices.Equal(r.Reasons, []string{ErrConflict.Error()}) || slices.Equal(r.Reasons, []string{unnamedCode}))
 }
 
 func (r CSVRevision) reopened() CSVRevision {
-	r.State, r.Delivery, r.Reasons = CSVUncertain, DeliveryUncertain, nil
-	r.StoppedAt, r.StoppedReasons, r.Due, r.ConsecutiveFailures = "", nil, time.Time{}, 0
+	if slices.Equal(r.Reasons, []string{orchestration.AttemptBudgetCode}) {
+		r.State, r.Reasons = r.StoppedAt, r.StoppedReasons
+	} else {
+		r.State, r.Delivery, r.Reasons = CSVUncertain, DeliveryUncertain, nil
+		r.Due, r.ConsecutiveFailures = time.Time{}, 0
+	}
+	r.StoppedAt, r.StoppedReasons = "", nil
 	r.ServiceWait = true
 	r.Serial++
 	return r

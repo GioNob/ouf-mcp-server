@@ -235,11 +235,11 @@ func TestCSVStoppedProposalResumes(t *testing.T) {
 	waiting.State = "IN_REVIEW"
 	waiting.checkDeadline(base.Start)
 	rev.checkDeadline(base.Start)
-	if waiting.State != "IN_REVIEW" || rev.State != "HELD" {
+	if waiting.State != "IN_REVIEW" || rev.State != "VERIFYING" {
 		t.Fatal("wrong deadline", waiting.State, rev.State)
 	}
 	waiting.Reading = nil
-	if waiting.checkDeadline(base.Start); waiting.State != "HELD" || waiting.StoppedAt != "" {
+	if waiting.checkDeadline(base.Start); waiting.State != "IN_REVIEW" || waiting.StoppedAt != "" {
 		t.Fatal("changed with missing terms off", waiting.State)
 	}
 }

@@ -204,16 +204,16 @@ func TestTableClaimTransientBackoffAndResume(t *testing.T) {
 		}
 		now = due
 	}
-	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_failures=128,claim_started=$2 where analysis_id=$1`, id, now.Add(-25*time.Hour)); err != nil {
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_failures=128,claim_started=$2 where analysis_id=$1`, id, now.Add(-48*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	window := now
+	window := now.Add(-48 * time.Hour)
 	for range 2 {
 		if job, err := store.ClaimTableWork(ctx, sum, now, 1); err != nil || job.Fence != "" {
 			t.Fatal("saturated claim", err)
 		}
 		var due time.Time
-		if err := store.pool.QueryRow(ctx, `select claim_after from ouf_mcp.analysis_batch_mandate where analysis_id=$1 and claim_reason=$2 and claim_started=$3 and claim_failures=128`, id, orchestration.StoreUnavailable, window).Scan(&due); err != nil || due.Sub(now) < 15*time.Minute || due.Sub(now) > 18*time.Minute {
+		if err := store.pool.QueryRow(ctx, `select claim_after from ouf_mcp.analysis_batch_mandate where analysis_id=$1 and claim_reason=$2 and claim_started=$3 and claim_failures=128`, id, orchestration.StoreUnavailable, window).Scan(&due); err != nil || due.Sub(now) != 15*time.Minute {
 			t.Fatal("lost backoff", err)
 		}
 		now = due
@@ -327,7 +327,7 @@ func TestRecoveryReadsAfterDowntime(t *testing.T) {
 	}{
 		{"success", 24 * time.Hour, "SUCCEEDED", "SUCCEEDED"},
 		{"longer", 48 * time.Hour, "UNKNOWN", "UNKNOWN"},
-		{"shorter", time.Hour, "UNKNOWN", "UNRESOLVED"},
+		{"shorter", time.Hour, "UNKNOWN", "UNKNOWN"},
 		{"offline", time.Hour, "unavailable", "UNKNOWN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -349,7 +349,7 @@ func TestRecoveryReadsAfterDowntime(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err = store.pool.Exec(ctx, `update ouf_mcp.tool_attempt set unknown_since=$2,recovery_attempts=0,
-				recovery_after=null,recovery_reason='',recovery_owner=null,recovery_lease_until=null where attempt_id=$1`, a.AttemptID, now.Add(-25*time.Hour)); err != nil {
+				recovery_after=null,recovery_reason='',recovery_owner=null,recovery_lease_until=null where attempt_id=$1`, a.AttemptID, now.Add(-48*time.Hour)); err != nil {
 				t.Fatal(err)
 			}
 			if n, err := store.ExpireUnknown(ctx, now, now.Add(-tc.hold), 1); err != nil || n != 0 {

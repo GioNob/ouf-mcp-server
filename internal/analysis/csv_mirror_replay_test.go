@@ -196,7 +196,7 @@ func TestCSVTermsLocalRetryBudget(t *testing.T) {
 	j.Due = time.Time{}
 	retry := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Replay: true, AttemptState: "SUCCEEDED"}})
 	r, err = c.csvTermsFailure(ctx, i, "sum", store.draft, j, &BatchMandateError{retry})
-	if err != nil || r.State != "HELD" || r.Terms.Reason != orchestration.AttemptBudgetCode || r.Attempts != MaxRetryAttempts || r.ConsecutiveFailures != 3 || r.Terms.Mirror.Gap != 1 {
+	if err != nil || r.State != "CSV_TERMS" || r.Due.Before(now.Add(15*time.Minute)) || r.Attempts != MaxRetryAttempts || r.ConsecutiveFailures != 3 || r.Terms.Mirror.Gap != 1 {
 		t.Fatal(err, r.State, r.Attempts, r.ConsecutiveFailures, r.Reasons)
 	}
 }

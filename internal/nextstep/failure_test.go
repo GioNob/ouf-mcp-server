@@ -7,11 +7,34 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
-	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // Voce 111 (D-155): a refused step reaches the operator only for a fault
 // that a person must repair, and then the fault is described.
+func TestLateAuthorizedRead48Hours(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e := signedEngine(t, Engine{Now: func() time.Time { return now }, RetryAttempt: 129, Valid: func(string, Object) bool { return true }})
+	args := Object{"analysisId": strings.Repeat("a", 64), "view": "ROW_MODEL"}
+	issue := func(obs Object) WaitRef {
+		return pollTarget(t, e, e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.analysis.read", args, obs, []string{"SUCCEEDED", "FAILED"}))
+	}
+	local := issue(Object{})
+	bound := issue(Object{"expiresAt": now.Add(time.Hour).Format(time.RFC3339Nano)})
+	now = now.Add(48 * time.Hour)
+	if e.ResumeLocalRead(bound) != nil {
+		t.Fatal("owner cutoff extended")
+	}
+	ref := pollTarget(t, e, e.ResumeLocalRead(local))
+	due, _ := time.Parse(time.RFC3339Nano, ref.NotBefore)
+	if !due.Equal(now.Add(15*time.Minute)) || ref.Attempt != 129 || argumentDigest(args) != argumentDigest(ref.Args) {
+		t.Fatal(ref)
+	}
+	local.Read = "source.analysis.decide"
+	if e.ResumeLocalRead(local) != nil {
+		t.Fatal("command replay")
+	}
+}
+
 func TestFailureTableRoutesEveryRefusal(t *testing.T) {
 	m, err := manifest.Load()
 	if err != nil {
@@ -57,16 +80,19 @@ func TestFailureTableRoutesEveryRefusal(t *testing.T) {
 			if retry.Read != c.ToolName || argumentDigest(retry.Args) != argumentDigest(args) || retry.Reason != code || retry.Attempt != 2 || due.Before(now.Add(RetryWait(2))) {
 				t.Fatal("lost batch read or retry floor", retry)
 			}
-			stop := engine(analysis.MaxRetryAttempts).BatchNext(c.ToolName, args, obs, true)
-			if stop["reasonCode"] != orchestration.AttemptBudgetCode || stop["action"] != "BLOCKED" || !strings.Contains(stop["userMessage"].(string), code) {
-				t.Fatal("missing exhaustion diagnosis", stop)
+			slow := engine(analysis.MaxRetryAttempts)
+			slow.RetryDeadline = now.Add(-24 * time.Hour)
+			continued := pollTarget(t, slow, slow.BatchNext(c.ToolName, args, obs, true))
+			at, _ := time.Parse(time.RFC3339Nano, continued.NotBefore)
+			if at.Before(now.Add(RetryLongestWait)) || continued.Attempt != analysis.MaxRetryAttempts || argumentDigest(continued.Args) != argumentDigest(args) {
+				t.Fatal(continued)
 			}
 			if e.BatchNext("source.analysis.decide", args, obs, true)["action"] == "POLL" {
 				t.Fatal("command replay")
 			}
 			e.RetryDeadline = now.Add(time.Second)
-			if e.BatchNext(c.ToolName, args, obs, true)["reasonCode"] != orchestration.AttemptBudgetCode {
-				t.Fatal("extended the signed cutoff")
+			if e.BatchNext(c.ToolName, args, obs, true)["action"] != "POLL" {
+				t.Fatal("lost retry")
 			}
 			ref := pollTarget(t, engine(0), next)
 			if ref.Read != "source.analysis.read" || ref.Args["view"] != "STATUS" || ref.Reason != code {

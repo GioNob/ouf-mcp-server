@@ -62,13 +62,7 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 				return read
 			}
 		}
-		code, _ := next["reasonCode"].(string)
-		var options []manualOption
-		if e.Valid != nil && e.Valid("urban.object.search", input) {
-			options = append(options, manualOption{tool: "urban.object.search", args: input, reason: code, message: "Riprova la lettura degli stessi dati."})
-		}
-		next = Block(code, "", ask, options...)
-		parts = []piece{says(rankDo, "Da circa un’ora non riesco a leggere questi dati."), says(rankMore, saved), says(rankDo, ask)}
+		parts = []piece{says(rankDo, "Non riesco ancora a leggere questi dati. Riprovo da solo."), says(rankMore, saved)}
 	case !loading && e.RetryAttempt >= csvChangingAttempts:
 		parts = []piece{says(rankDo, "Adesso non riesco a leggere questi dati. Riprovo da solo."), says(rankMore, saved), says(rankDo, ask)}
 	}

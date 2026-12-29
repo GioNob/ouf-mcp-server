@@ -320,7 +320,10 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		s.waits.signer.ContinuePoll(binding, next, ref, window.observed)
 		updated, _ := args["waitRef"].(string)
 		follow, openErr := s.waits.signer.Open(updated, binding)
-		if openErr == nil && follow.Since != 0 && s.waits.idle > 0 && !time.Now().Before(time.UnixMilli(follow.Since).Add(s.waits.idle)) {
+		// Silence during a scheduled retry is expected, even when the owner
+		// asks for more time than the chat's no-progress window.
+		retryClass, _, _ := nextstep.ClassifyFailure(follow.Reason)
+		if openErr == nil && retryClass != nextstep.FailureRetry && !follow.LocalRetry && follow.Since != 0 && s.waits.idle > 0 && !time.Now().Before(time.UnixMilli(follow.Since).Add(s.waits.idle)) {
 			resume, _ := args["resumeArguments"].(nextstep.Object)
 			class := s.tools[follow.Read].capability.OperationClass
 			readable := class == "READ" && follow.RestoreArgs(resume)
@@ -415,6 +418,12 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 	}
 	requestCtx := ctx
 	expired := func(last nextstep.Object) *mcp.CallToolResult {
+		if ref.LocalRetry {
+			if next := s.engine(requestCtx).ResumeLocalRead(ref); next != nil {
+				window.interrupted = true
+				return waitResult(false, last, next)
+			}
+		}
 		if ref.Summary != nil {
 			return waitResult(true, last, nextstep.CSVSummaryExpired())
 		}
@@ -502,7 +511,9 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 		if passing, _ := orchestration.StoreFault(err); !passing || !time.Now().Before(exp) {
 			return stop(code)
 		}
-		return waitResult(false, last, w.signer.Postpone(binding, ref, localCheck(), exp))
+		ref.Attempt++
+		due := nextstep.LocalCheckAt(time.Now(), time.Now().Add(nextstep.RetryWait(ref.Attempt-1)), exp)
+		return waitResult(false, last, w.signer.Postpone(binding, ref, due, exp))
 	}
 	windowRefusal := func(result *mcp.CallToolResult) *mcp.CallToolResult {
 		body := ownerObject(result)
@@ -756,16 +767,9 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 						return stop("WAIT_RESOURCE_CHANGED")
 					}
 					if orchestration.ExchangeTransient(status, nil) && body["retryable"] != false || status == 0 && body["retryable"] == true {
-						gate := orchestration.DecideAttempt(orchestration.AttemptEvent{
-							Operation: orchestration.Budget, Clock: time.Now, Number: ref.Attempt + 1,
-							Limit: analysis.MaxRetryAttempts, Deadline: exp,
-						})
-						if gate.Action() == orchestration.Stop {
-							return stop(orchestration.AttemptBudgetCode)
-						}
 						now := time.Now()
 						delay := nextstep.RetryWait(ref.Attempt)
-						local := nextstep.LocalCheckAt(now, now.Add(delay+rand.N(delay/5)), exp)
+						local := nextstep.LocalCheckAt(now, now.Add(min(nextstep.RetryLongestWait, delay+rand.N(delay/5))), exp)
 						due, ok := orchestration.OwnerDue(body, now, local, "")
 						if !ok {
 							return stop("RETRY_WINDOW_UNAVAILABLE")

@@ -219,16 +219,16 @@ func TestSourceAPITransientReadBudget(t *testing.T) {
 		}
 	}
 	checkBlocked(false)
-	for _, change := range []string{
-		"attempts=128,not_before=clock_timestamp()",
-		"exhausted=false,attempts=2,deadline=clock_timestamp()+interval '1 second'",
-		"exhausted=false,attempts=2,deadline=clock_timestamp()-interval '1 second'",
-		"exhausted=true,deadline=clock_timestamp()+interval '2 hours'",
-	} {
-		if _, err := other.pool.Exec(ctx, "update ouf_mcp.source_api_read_budget set "+change+" where tenant_id=$1", req.Identity.TenantID); err != nil {
-			t.Fatal(err)
-		}
-		checkBlocked(true)
+	if _, err := other.pool.Exec(ctx, "update ouf_mcp.source_api_read_budget set exhausted=true where tenant_id=$1", req.Identity.TenantID); err != nil {
+		t.Fatal(err)
+	}
+	checkBlocked(true)
+	if _, err := other.pool.Exec(ctx, "update ouf_mcp.source_api_read_budget set exhausted=false,attempts=128,deadline=clock_timestamp()-interval '24 hours',not_before=clock_timestamp() where tenant_id=$1", req.Identity.TenantID); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := other.Reserve(ctx, req)
+	if err != nil || resumed.SourceAPIRead == nil || resumed.SourceAPIRead.Attempts < 128 {
+		t.Fatal("late admission", err)
 	}
 }
 
@@ -267,9 +267,6 @@ func TestSourceAPIReadResumesAfterEvidenceRecovery(t *testing.T) {
 	if _, err := other.pool.Exec(ctx, "update ouf_mcp.tool_attempt set unknown_since=transaction_timestamp()-interval '2 days' where attempt_id=$1", admission.AttemptID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.ExpireUnknown(ctx, afterLease, afterLease.Add(-36*time.Hour), 100); err != nil {
-		t.Fatal(err)
-	}
 	ingested, err := (evidence.Service{Store: other}).Ingest(ctx, evidence.TrustedIdentity{
 		Authenticated: true, ServicePrincipalID: "fixture-owner", BackendOwner: req.Owner,
 	}, evidence.Input{
@@ -278,6 +275,9 @@ func TestSourceAPIReadResumesAfterEvidenceRecovery(t *testing.T) {
 		ActualDistinctObjects: 1, ObjectHashes: []string{"v1:hmac-sha256:" + strings.Repeat("a", 64)},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.ExpireUnknown(ctx, afterLease, afterLease.Add(-36*time.Hour), 100); err != nil {
 		t.Fatal(err)
 	}
 	comp := evidence.CompensationService{Store: other}

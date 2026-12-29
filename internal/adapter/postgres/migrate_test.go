@@ -64,6 +64,8 @@ func TestMigrationHistory(t *testing.T) {
 		"c4cda7ffaee5fef5a61b465328f0c9040ed064fed1c07e3a827912e48b116896",
 		// 039: separate claim and recovery clocks.
 		"05580d81f8d2da55ced7499c2dcda1eadc973488ad93d6fd693fe898cb92b695",
+		// 040: share a slow provider slot across transport fences.
+		"9fe8556bdc313fa29b5f32e5b78af959e01e18e9d0cf9da559a5dac698e54407",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

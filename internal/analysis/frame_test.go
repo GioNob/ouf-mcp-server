@@ -20,13 +20,13 @@ func TestFrameMaintenance(t *testing.T) {
 	}
 	r.Stop, r.Attempts = code, MaxRetryAttempts
 	r.reopen(now, BatchStart{})
-	if r.Stop != orchestration.AttemptBudgetCode {
+	if r.Stop != "" {
 		t.Fatal(r)
 	}
 	obs := orchestration.ObserveOwner(orchestration.GatewayResponse{Problem: &orchestration.Problem{Status: 409, Code: code, RetryAfter: "90"}}, nil, now)
 	p := CSVPipeline{Retry: CSVMeaningRetry{Started: now, Attempts: MaxRetryAttempts - 1}}
 	p.columnFailures(now, []error{attemptFailure(ownerDecision(orchestration.Mandate, obs, nil, now), nil)})
-	if p.Retry.Stop != orchestration.AttemptBudgetCode {
+	if p.Retry.Stop != "" || p.Retry.Due.Before(now.Add(15*time.Minute)) {
 		t.Fatal(p.Retry)
 	}
 	for _, op := range []orchestration.AttemptOperation{orchestration.Mandate, orchestration.ReadOwner, orchestration.CSVSearch, orchestration.ColumnSearch} {

@@ -214,10 +214,10 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	defer func() { _ = tx.Rollback(ctx) }()
 	if in.CapabilityID == "ouf.source.api.prepare" {
 		var current bool
-		err := tx.QueryRow(ctx, `select not_before<=clock_timestamp() and clock_timestamp()+$5::interval<deadline
+		err := tx.QueryRow(ctx, `select not_before<=clock_timestamp()
 			from ouf_mcp.source_api_intent where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
 			and admission_key=$4 for update`, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID,
-			in.IdempotencyKey, (in.AttemptTimeout + time.Second).String()).Scan(&current)
+			in.IdempotencyKey).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !current {
 			return orchestration.AdmissionDecision{}, orchestration.ErrSourceAPIBudget
 		}
@@ -600,11 +600,11 @@ const markRunningSQL = `update ouf_mcp.tool_attempt set state='RUNNING',dispatch
 	where attempt_id=$1 and state='ADMITTED' and dispatch_state='NOT_DISPATCHED' and lock_version=$4
 	and (capability_id not in ('ouf.source.api.read','ouf.source.api.bindings.read','ouf.source.api.collections.read')
 	 or exists (select from ouf_mcp.source_api_read_budget b where b.active_attempt=tool_attempt.attempt_id
-	 and not b.exhausted and b.not_before<=clock_timestamp() and clock_timestamp()+$3::interval<b.deadline))
+	 and not b.exhausted and b.not_before<=clock_timestamp()))
 	and (capability_id <> 'ouf.source.api.prepare' or exists (select from ouf_mcp.source_api_intent i
 	 where i.service_principal_id=tool_attempt.service_principal_id and i.principal_id=tool_attempt.principal_id
 	 and i.tenant_id=tool_attempt.tenant_id and i.admission_key::text=tool_attempt.idempotency_key
-	 and i.not_before<=clock_timestamp() and clock_timestamp()+$3::interval<=i.deadline))
+	 and i.not_before<=clock_timestamp()))
 	returning attempt_id,state,dispatch_state,request_hash,lock_version`
 
 func (s *Store) MarkRunning(ctx context.Context, id uuid.UUID, backendRequestID string, lease time.Duration, expected int64) (Attempt, error) {
@@ -778,12 +778,12 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 			return nil, err
 		}
 	}
-	// Only ExpireUnknown applies MaxUnknownHold. Even an old UNKNOWN may
-	// need its final read, including after a lost lease or a full batch.
+	// An unavailable owner cannot settle the attempt. Reserve another
+	// receipt lookup, including holds left by an older worker.
 	rows, err = tx.Query(ctx, `select ta.attempt_id,coalesce(ta.backend_request_id,''),ac.owner,ta.capability_id,ta.correlation_id,
-		ta.recovery_attempts from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		ta.recovery_attempts,ta.unknown_since from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
 		where ta.state='UNKNOWN' and (ta.recovery_lease_until is null or ta.recovery_lease_until<$1)
-		and (ta.recovery_reason='' or ta.recovery_after<=$1) and ta.recovery_attempts<128
+		and (ta.recovery_reason in ('','RETRY_BUDGET_EXHAUSTED') or ta.recovery_after<=$1)
 		order by greatest(ta.unknown_since,ta.recovery_after,ta.recovery_lease_until),ta.attempt_id for update of ta skip locked limit $2`, now, limit)
 	if err != nil {
 		return nil, err
@@ -794,7 +794,8 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 	for rows.Next() {
 		var c recovery.Candidate
 		var attempts int
-		if err = rows.Scan(&c.AttemptID, &c.BackendRequestID, &c.Owner, &c.CapabilityID, &c.CorrelationID, &attempts); err != nil {
+		var since time.Time
+		if err = rows.Scan(&c.AttemptID, &c.BackendRequestID, &c.Owner, &c.CapabilityID, &c.CorrelationID, &attempts, &since); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -803,6 +804,9 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 			continue
 		}
 		out = append(out, c)
+		if !now.Before(since.Add(24 * time.Hour)) {
+			attempts = analysis.MaxRetryAttempts
+		}
 		retries = append(retries, analysis.NextRecoveryRetry(now, attempts+1))
 	}
 	rows.Close()
@@ -819,8 +823,8 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 	for n, c := range out {
 		// Reserve the next clock before the lookup, including worker loss.
 		tag, e := tx.Exec(ctx, `update ouf_mcp.tool_attempt set recovery_owner=$2,recovery_lease_until=$3,
-			recovery_attempts=recovery_attempts+1,recovery_after=$4,
-			recovery_reason=case when $4::timestamptz is null then 'RETRY_BUDGET_EXHAUSTED' else 'RECOVERY_LOOKUP_PENDING' end
+			recovery_attempts=least(recovery_attempts+1,128),recovery_after=$4,
+			recovery_reason='RECOVERY_LOOKUP_PENDING'
 			where attempt_id=$1 and state='UNKNOWN'`, c.AttemptID, worker, now.Add(lease), batchTimestamp(retries[n]))
 		if e != nil {
 			return nil, e
@@ -891,8 +895,8 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 		}
 		err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set recovery_owner=null,recovery_lease_until=null,
 			recovery_checked_at=case when $3='OWNER_OUTCOME_UNKNOWN' then clock_timestamp() end,
-			recovery_reason=case when recovery_after is null then recovery_reason else $3 end
-			where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker, reason)
+			recovery_reason=$3,recovery_after=greatest(recovery_after,$4::timestamptz)
+			where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker, reason, batchTimestamp(evidence.NotBefore))
 		if err != nil {
 			return err
 		}

@@ -202,7 +202,4 @@ func (s CSVSelection) question(id, cursor string) *CSVQuestion {
 func (s *CSVSelection) pause(now, due time.Time) {
 	s.Due = maxTime(now.Add(batchBackoff(s.Attempts)), due)
 	s.State = "WAITING"
-	if attemptBudget(func() time.Time { return s.Due }, s.Attempts, s.Deadline).Action() != orchestration.Proceed {
-		s.State, s.Code = "BLOCKED", "BUDGET_EXHAUSTED"
-	}
 }

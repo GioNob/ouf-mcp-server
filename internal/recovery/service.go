@@ -23,6 +23,7 @@ type OwnerEvidence struct {
 	Outcome                            string // SUCCEEDED, FAILED, NOT_DISPATCHED, UNKNOWN
 	OutcomeCode, ResultRef             string
 	ActualToolCalls, ActualResultBytes int64
+	NotBefore                          time.Time `json:"-"`
 }
 type Store interface {
 	MarkStaleAndClaim(context.Context, time.Time, time.Time, string, time.Duration, int) ([]Candidate, error)
@@ -82,6 +83,10 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 		case orchestration.Wait:
 			if queryErr != nil {
 				evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNKNOWN", OutcomeCode: "OWNER_QUERY_UNAVAILABLE"}
+				var hint interface{ RetryAfter() string }
+				if errors.As(queryErr, &hint) {
+					evidence.NotBefore, _ = orchestration.OwnerDue(nil, now, time.Time{}, hint.RetryAfter())
+				}
 			}
 		}
 		if evidence.BackendRequestID != candidate.BackendRequestID {

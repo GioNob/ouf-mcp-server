@@ -250,6 +250,17 @@ func TestDurableLifecycle(t *testing.T) {
 	if _, err = store.Pool().Exec(ctx, `update ouf_mcp.tool_attempt set unknown_since=transaction_timestamp()-interval '2 days' where attempt_id=$1`, debtAttempt.AttemptID); err != nil {
 		t.Fatal(err)
 	}
+	if count, expireErr := store.ExpireUnknown(ctx, time.Now(), time.Now().Add(-24*time.Hour), 10); expireErr != nil || count != 0 {
+		t.Fatalf("no evidence count=%d err=%v", count, expireErr)
+	}
+	ingress := evidence.Service{Store: store}
+	identity := evidence.TrustedIdentity{Authenticated: true, ServicePrincipalID: "udp-owner-workload", BackendOwner: "udp"}
+	hashes := []string{"v1:hmac-sha256:" + strings.Repeat("a", 64), "v1:hmac-sha256:" + strings.Repeat("b", 64)}
+	evidenceInput := evidence.Input{ClaimedOwner: "udp", BackendRequestID: backendDebt, Kind: "OWNER_RESULT", TerminalState: "SUCCEEDED", OutcomeCode: "SUCCEEDED", ResultRef: "result://udp/debt", ActualDistinctObjects: 2, ObjectHashes: hashes}
+	ingested, err := ingress.Ingest(ctx, identity, evidenceInput)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if count, expireErr := store.ExpireUnknown(ctx, time.Now(), time.Now().Add(-24*time.Hour), 10); expireErr != nil || count != 1 {
 		t.Fatalf("maxUnknownHold count=%d err=%v", count, expireErr)
 	}
@@ -260,14 +271,6 @@ func TestDurableLifecycle(t *testing.T) {
 	}
 	if debtState != "UNRESOLVED" || debtAmount != 2 || debtCache != 2 {
 		t.Fatalf("unresolved debt state=%s amount=%d cache=%d", debtState, debtAmount, debtCache)
-	}
-	ingress := evidence.Service{Store: store}
-	identity := evidence.TrustedIdentity{Authenticated: true, ServicePrincipalID: "udp-owner-workload", BackendOwner: "udp"}
-	hashes := []string{"v1:hmac-sha256:" + strings.Repeat("a", 64), "v1:hmac-sha256:" + strings.Repeat("b", 64)}
-	evidenceInput := evidence.Input{ClaimedOwner: "udp", BackendRequestID: backendDebt, Kind: "OWNER_RESULT", TerminalState: "SUCCEEDED", OutcomeCode: "SUCCEEDED", ResultRef: "result://udp/debt", ActualDistinctObjects: 2, ObjectHashes: hashes}
-	ingested, err := ingress.Ingest(ctx, identity, evidenceInput)
-	if err != nil {
-		t.Fatal(err)
 	}
 	replayedEvidence, err := ingress.Ingest(ctx, identity, evidenceInput)
 	if err != nil || !replayedEvidence.Replay || replayedEvidence.EvidenceRef != ingested.EvidenceRef {
@@ -339,13 +342,13 @@ func TestDurableLifecycle(t *testing.T) {
 	if _, err = store.Pool().Exec(ctx, `update ouf_mcp.tool_attempt set unknown_since=transaction_timestamp()-interval '2 days' where attempt_id=$1`, violationAttempt.AttemptID); err != nil {
 		t.Fatal(err)
 	}
-	if count, expireErr := store.ExpireUnknown(ctx, time.Now(), time.Now().Add(-24*time.Hour), 10); expireErr != nil || count != 1 {
-		t.Fatalf("violation expiry count=%d err=%v", count, expireErr)
-	}
 	badInput := evidence.Input{ClaimedOwner: "udp", BackendRequestID: backendViolation, Kind: "OWNER_RESULT", TerminalState: "SUCCEEDED", OutcomeCode: "SUCCEEDED", ResultRef: "result://udp/invalid", ActualDistinctObjects: 1, ObjectHashes: []string{"v9:hmac-sha256:" + strings.Repeat("c", 64)}}
 	badEvidence, err := ingress.Ingest(ctx, identity, badInput)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if count, expireErr := store.ExpireUnknown(ctx, time.Now(), time.Now().Add(-24*time.Hour), 10); expireErr != nil || count != 1 {
+		t.Fatalf("violation expiry count=%d err=%v", count, expireErr)
 	}
 	violated, err := (evidence.CompensationService{Store: store}).Apply(ctx, violationAttempt.AttemptID, badEvidence.EvidenceRef, 0)
 	if err != nil || violated.Disposition != "COMMITTED_DOMAIN_VIOLATION" || violated.OutcomeCode != "CRYPTO_VIOLATION" {
