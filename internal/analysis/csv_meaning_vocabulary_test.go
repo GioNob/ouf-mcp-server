@@ -217,6 +217,11 @@ func TestInterruptedVocabularyIsAskedAgain(t *testing.T) {
 // The owner refuses the first proposal, then accepts the next one. In between
 // it may be unavailable: that is a wait, never a different proposal.
 func TestVocabularyRefusalDelivery(t *testing.T) {
+	for _, public := range []bool{false, true} {
+		t.Run(map[bool]string{true: "returned", false: "legacy"}[public], func(t *testing.T) { checkVocabularyDelivery(t, public) })
+	}
+}
+func checkVocabularyDelivery(t *testing.T, public bool) {
 	r := vocabularyRun(t, 3)
 	name := r.store.items[3].Name
 	bridge := r.c.Service.Gateway.(*tableAdoptionBridge)
@@ -238,6 +243,17 @@ func TestVocabularyRefusalDelivery(t *testing.T) {
 		}
 		if leaf["reader"] == "VALUE_MAP_V2" {
 			body := `{"code":"CODELIST_ABSTAIN","next":{"action":"BLOCKED","actor":"AGENT","alternatives":[],"contract":"ouf.next-step.v1","reasonCode":"CODELIST_ABSTAIN","userMessage":"Rivedi la proposta e richiedi una nuova verifica."},"codelistSummaries":[` + abstained(name, "INCOMPATIBLE") + `]}`
+			if public {
+				// Onboarding dfae6b6b ChatbotContractTest:631, RowModelApi:469-477.
+				// Bind its public summary and resume to this run's column and practice.
+				doc := previewObject(example934(t, "csv-vocabulary-abstain"))
+				p := r.store.draft.Start.CSV.Pin
+				doc["practiceRef"], doc["onboardingVersionId"], doc["sourceId"], doc["profileHash"] = p.PracticeRef, p.PracticeRef, p.SourceID, p.ProfileHash
+				doc["resume"].(csvObject)["arguments"] = csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}
+				doc["codelistSummaries"].([]any)[0].(csvObject)["field"] = name
+				doc["version"] = previewObject(req.Arguments)["expectedVersion"]
+				body = string(wire255(doc))
+			}
 			return orchestration.GatewayResponse{Status: 422, Body: json.RawMessage(body), Problem: &orchestration.Problem{Status: 422, Code: "CODELIST_ABSTAIN"}}, nil
 		}
 		return send(req)
@@ -261,6 +277,9 @@ func TestVocabularyRefusalDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(CSVRefused)
+	if public && (r.store.rev.Continuation == nil || r.store.rev.Continuation.Next.Actor != "AGENT" || r.store.rev.CodelistSummaries[0].Public.Reason != "INCOMPATIBLE") {
+		t.Fatal("lost public refusal")
+	}
 	if len(readers) != 2 || readers[0] != "VALUE_MAP_V2" || readers[1] != "VALUE_MAP_V2" || !slices.Equal(r.store.rev.UnrecognizedVocabulary(), []string{name}) {
 		t.Fatal("wait or refusal", readers, r.store.rev.UnrecognizedVocabulary())
 	}

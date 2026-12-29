@@ -745,7 +745,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision Due`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*28 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*9 OwnerObservation*5 State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*29 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*10 OwnerObservation*5 State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.

@@ -105,7 +105,7 @@ func csvVersionReason(code string) string {
 	case "CSV_BASE_CHANGED":
 		msg = "L’elenco è cambiato dopo l’apertura della pratica. Riparti dal file e scegli di nuovo quale elenco aggiornare."
 	case "CSV_AUTHORITY":
-		msg = "Non posso aggiornare questo elenco. Verifica di avere ancora il permesso di farlo."
+		msg = ownerPermissionMessage
 	case "CSV_EXPIRED", "CSV_COMPARISON", "CSV_UNCERTAIN", "CSV_REPLACEMENT_CONFIRMATION":
 		msg = "Il confronto va verificato di nuovo. Apri la pagina protetta e controlla le differenze prima di decidere."
 	case "CSV_ALL_ROWS_QUARANTINED":

@@ -331,7 +331,7 @@ func RightsStop(code string) bool {
 	case ErrEpochChanged.Error(), "POLICY_EPOCH_CHANGED", "POLICY_CHANGED", "RIGHTS_CHANGED", "CURRENT_RIGHTS_DENIED", "AUTHORIZATION_DENIED", orchestration.ErrUnauthorized.Error():
 		return true
 	}
-	return PermissionHold(code)
+	return orchestration.OwnerDenial(code) || PermissionHold(code)
 }
 
 // ReopenRights resumes the searches that such a stop had closed.

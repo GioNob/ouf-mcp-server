@@ -302,12 +302,21 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 			return g.assess(r.Arguments, r.TableContext), nil
 		}
 		open := previewObject(r.Arguments)
+		// Onboarding RowCsvPractice:659-684, ChatbotContractTest:698.
+		if _, ok := closedFields(r.Arguments, "assetId", "contract", "unitProfileRef", "commandKey", "batchId", "analysisId", "readerProofsContract", "expectedRevision"); !ok || len(open) != 8 {
+			t.Fatal("typed OPEN fields")
+		}
 		if open["expectedRevision"] != json.Number("1") || open["readerProofsContract"] != contract {
 			t.Fatal("OPEN", open["readerProofsContract"])
 		}
 		d.Start.ID = open["batchId"].(string)
-		reply := response255(v, "OPEN")
+		// ChatbotContractTest:698, with the selectors of this typed run.
+		reply := previewObject(example934(t, "csv-open"))
 		reply["sourceId"], reply["onboardingVersionId"], reply["profileHash"] = pin["sourceId"], pin["practiceRef"], pin["profileHash"]
+		reply["practiceRef"] = pin["practiceRef"]
+		for _, step := range []string{"next", "resume"} {
+			reply[step].(csvObject)["arguments"] = csvObject{"sourceId": pin["sourceId"], "onboardingVersionId": pin["practiceRef"]}
+		}
 		return liveResponse(reply), nil
 	}
 	d.Start.Epoch = decisionEpoch(bridge.decision)
@@ -400,6 +409,17 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 	}
 	t.Run("MeaningReviewTypedEvidence", func(t *testing.T) { checkMeaningReaders(t, d, items, reading) })
 	proposal := rev.proposal(d.Start)
+	t.Run("without exchange or versioning", func(t *testing.T) {
+		t.Setenv(manifest.CodelistSetting, "false")
+		t.Setenv(manifest.CodelistV3Setting, "false")
+		if manifest.CodelistEnabled() || manifest.CSVVersionEnabled() {
+			t.Fatal("unexpected exchange")
+		}
+		ordinary := rev.proposal(d.Start)
+		if ordinary["expectedRevision"] != int64(1) || Digest(ordinary) != Digest(proposal) {
+			t.Fatal("different typed command")
+		}
+	})
 	if proposal["expectedRevision"] != int64(1) || proposal["batchId"] != d.AnalysisID {
 		t.Fatal("selectors")
 	}

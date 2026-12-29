@@ -41,8 +41,14 @@ func TestCSVContinuationCheckpoints(t *testing.T) {
 		request, _ := mutationHash("PROPOSE", proposal)
 		r := reload(CSVRevision{State: CSVUncertain, Delivery: DeliveryUncertain, Revision: 1, OwnerVersion: 1, RequestHash: request, CommandKey: proposal["commandKey"].(string), BasisHash: hash, Basis: wire255(proposal["basis"])})
 		freezeOffers934(t, &r, proposal)
+		// Onboarding dfae6b6b ChatbotContractTest:728-733, RowModelApi:308-318.
+		// Replay all eight fields, including the original reader revision zero.
+		if got := previewObject(wire255(r.proposal(start))); len(got) != 8 || Digest(got) != Digest(proposal) {
+			t.Fatal("typed proposal differs from the owner's command")
+		}
+		// RowModelApi:359-375, ChatbotContractTest:754-757.
 		q := r.reconcileQuery(start)
-		if q["practiceRef"] != b.Pin.PracticeRef || q["commandKey"] != proposal["commandKey"] || q["requestHash"] != fixture("reconcile")["requestHash"] {
+		if len(q) != 6 || q["operation"] != "PROPOSE" || q["batchId"] != proposal["batchId"] || q["analysisId"] != proposal["analysisId"] || q["practiceRef"] != b.Pin.PracticeRef || q["commandKey"] != proposal["commandKey"] || q["requestHash"] != fixture("reconcile")["requestHash"] {
 			t.Fatal("different command")
 		}
 		if err := r.reconcile(start, example934(t, "csv-reconcile-unknown")); err != ErrUnavailable || r.State != CSVUncertain {
@@ -128,6 +134,7 @@ func TestCSVContinuationCheckpoints(t *testing.T) {
 	t.Run("all rows", func(t *testing.T) {
 		d, items, snapshot, i, ctx := interactiveCSV(t)
 		i.Scopes = append(i.Scopes, csvRead)
+		// Onboarding ChatbotContractTest:435, CsvContinuation:61-68.
 		o := fixture("quarantine-total")
 		pin := b.Pin
 		pin.ProfileHash = o["profileHash"].(string)
@@ -155,7 +162,7 @@ func TestCSVContinuationCheckpoints(t *testing.T) {
 			t.Fatal("lost refusal differs", err)
 		}
 		r = reload(r)
-		if !r.waitingRows() || r.KeyReturn == nil || r.Closed() {
+		if !r.waitingRows() || r.KeyReturn == nil || r.Closed() || r.ReasonsURL != o["reviewUrl"] || r.Continuation.Next.Actor != "HUMAN_THS" {
 			t.Fatal("lost waiting state")
 		}
 		store := &liveStore{draft: d, items: items, rev: &r}

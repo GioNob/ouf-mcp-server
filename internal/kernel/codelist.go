@@ -890,6 +890,9 @@ func chatProblemCode(value any) string {
 	if manifest.CSVVersionEnabled() && (orchestration.CSVVersionCode(code) || code == "BUDGET_EXHAUSTED" || code == analysis.CSVOpeningOver || code == analysis.CSVOpeningResumed) {
 		return code
 	}
+	if code != "CSV_AUTHORITY" && orchestration.ExactDenial(code) {
+		return code
+	}
 	if _, ok := chatRuleCodes[code]; ok {
 		return code
 	}

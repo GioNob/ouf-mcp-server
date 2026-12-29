@@ -115,6 +115,66 @@ func state(want string) func(CSVRevision) bool {
 	return func(r CSVRevision) bool { return r.State == want }
 }
 
+// RowModelApi:446-447. The permission stop survives another read. After
+// a verified policy change the owner receipt must precede any resend.
+func TestRowDeniedStopsUntilRightsChange(t *testing.T) {
+	o := newPracticeOwner(t)
+	o.propose = append(o.propose, o.refuse(403, "ROW_DENIED"))
+	for range 40 {
+		_, err := o.step(t)
+		if len(o.keys) > 0 {
+			if err != nil && !errors.Is(err, orchestration.ErrUnauthorized) {
+				t.Fatal(err)
+			}
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := o.run.store.rev
+	if h == nil {
+		t.Fatal("proposal not saved")
+	}
+	if h.State != "HELD" || !slices.Equal(h.Reasons, []string{"ROW_DENIED"}) || h.RecoveryKey() != "" || h.Waiting() {
+		t.Fatal("missing authorization stop", h.State, h.Reasons)
+	}
+	o.step(t)
+	if len(o.keys) != 1 || o.reads != 0 {
+		t.Fatal("retried without new rights")
+	}
+	next, ok := h.ReopenRights()
+	if !ok || next.CommandKey != h.CommandKey || next.RequestHash != h.RequestHash || next.Attempts != h.Attempts {
+		t.Fatal("lost original intent")
+	}
+	o.run.store.rev = &next
+	o.step(t)
+	if o.reads != 1 || len(o.keys) != 1 {
+		t.Fatal("did not reconcile first", o.reads, o.keys)
+	}
+	o.until(t, state("VERIFYING"))
+	if len(o.keys) != 2 || o.keys[0] != o.keys[1] {
+		t.Fatal("changed key")
+	}
+}
+
+func TestRowDeniedDuringReconciliation(t *testing.T) {
+	o := newPracticeOwner(t)
+	o.propose = append(o.propose, o.refuse(409, ""))
+	o.until(t, func(r CSVRevision) bool { return r.ServiceWait })
+	o.receipt = o.refuse(403, "ROW_DENIED")
+	if _, err := o.step(t); !errors.Is(err, orchestration.ErrUnauthorized) {
+		t.Fatal(err)
+	}
+	reads := o.reads
+	o.receipt = nil
+	o.step(t)
+	h := o.run.store.rev
+	if h.State != "HELD" || h.StoppedAt != CSVUncertain || o.reads != reads || len(o.keys) != 1 {
+		t.Fatal("unattested resume", h.State, h.Reasons, o.reads)
+	}
+}
+
 func TestQuarantineReasonsCheckpoint(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	for _, link := range []string{"https://other.invalid/page", "https://user@review.invalid/page", "http://review.invalid/page"} {

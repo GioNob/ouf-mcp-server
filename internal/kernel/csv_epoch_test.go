@@ -412,6 +412,32 @@ func TestPolicyStopsReopen(t *testing.T) {
 			}
 		})
 	})
+	t.Run("owner denial", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			table := newEpochTable(t, "tutti", 1)
+			table.practice(t, "HELD", analysis.DeliveryPrepared, "", 1, 0)
+			h := table.store.head
+			h.CommandKey, h.StoppedAt, h.Reasons = uuid.NewString(), analysis.CSVUncertain, []string{"ROW_DENIED"}
+			table.session = table.connect(t)
+			defer table.session.Close()
+			args := nextstep.Object{"analysisId": table.id, "view": "ROW_MODEL"}
+			next, _ := table.call(t, "source.analysis.read", args)
+			if next["action"] != "BLOCKED" || !strings.Contains(fmt.Sprint(next["userMessage"]), "amministratore") {
+				t.Fatal(epochSay(next))
+			}
+			table.auth.version = 2
+			table.auth.denied["ouf.managed-source.onboarding.review.prepare"] = true
+			table.call(t, "source.analysis.read", args)
+			if table.store.head.State != "HELD" {
+				t.Fatal("rights still denied")
+			}
+			delete(table.auth.denied, "ouf.managed-source.onboarding.review.prepare")
+			table.call(t, "source.analysis.read", nextstep.Object{"analysisId": table.id, "view": "STATUS"})
+			if got := table.store.head; got.State != analysis.CSVUncertain || got.CommandKey != h.CommandKey || !got.ServiceWait {
+				t.Fatal("not reopened", got.State)
+			}
+		})
+	})
 	t.Run("proposal", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			table := newEpochTable(t, "tutti", 1)

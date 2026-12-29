@@ -16,7 +16,7 @@ import (
 func TestCSVContinuationRestart(t *testing.T) {
 	enableCodelist255(t)
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
-	for _, scenario := range []string{"total", "partial", "anomalies", "replaced", "wrong receipt", "wrong selector", "wrong link"} {
+	for _, scenario := range []string{"total", "partial", "csv-open", "csv-propose", "csv-reconcile", "anomalies", "replaced", "wrong receipt", "wrong selector", "wrong link"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				pending := chatbotJSON(t, "csv-visible-anomalies")
@@ -27,8 +27,24 @@ func TestCSVContinuationRestart(t *testing.T) {
 					after = chatbotJSON(t, "csv-read")
 					// The draft example belongs to a different file.
 					after["profileHash"] = pending["profileHash"]
-				case "partial":
+				case "partial", "csv-open", "csv-propose", "csv-reconcile":
 					pending = chatbotJSON(t, "csv-quarantine-partial")
+					// Onboarding ChatbotContractTest:698,753-757. Follow the
+					// returned read selector through a real MCP session, with
+					// the review and publication rebound to the typed file.
+					if scenario != "partial" {
+						receipt := chatbotJSON(t, scenario)
+						raw, _ := json.Marshal(receipt)
+						c, ok := orchestration.ReadCSVContinuation(raw)
+						if !ok || c == nil || !c.IsPracticeRead(c.Next) {
+							t.Fatal("missing continuation")
+						}
+						pending["profileHash"] = c.ProfileHash
+						pending["basisHash"] = chatbotJSON(t, "csv-reconcile")["basisHash"]
+						if c.ReceiptRef != "" && c.ReceiptRef != pending["receiptRef"] {
+							t.Fatal("different receipt")
+						}
+					}
 					deadline := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 					n := pending["next"].(nextstep.Object)
 					pending["expiresAt"], n["deadline"], n["human"].(nextstep.Object)["expiresAt"] = deadline, deadline, deadline
@@ -84,6 +100,14 @@ func TestCSVContinuationRestart(t *testing.T) {
 						t.Fatal("private content")
 					}
 					return ownerObject(res)
+				}
+				if strings.HasPrefix(scenario, "csv-") {
+					receipt := chatbotJSON(t, scenario)
+					resume := receipt["resume"].(nextstep.Object)
+					if resume["tool"] != "source.onboarding.read" || analysis.Digest(resume["arguments"]) != analysis.Digest(selector) {
+						t.Fatal("wrong resume")
+					}
+					selector = resume["arguments"].(nextstep.Object)
 				}
 				first := call("source.onboarding.read", selector)
 				n := first["next"].(nextstep.Object)

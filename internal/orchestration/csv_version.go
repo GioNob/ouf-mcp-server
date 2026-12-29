@@ -72,6 +72,13 @@ func CSVVersionResponse(r GatewayResponse) GatewayResponse {
 	if r.CredentialWait {
 		return r
 	}
+	// A versioned opening can pass here twice (HTTP and admission).
+	if r.Status == 403 && (r.Problem == nil || r.Problem.Code == "") {
+		var problem struct{ Code string }
+		if !strictjson.Valid(r.Body) || json.Unmarshal(r.Body, &problem) != nil || problem.Code == "" {
+			r.Status = 503
+		}
+	}
 	if invalidDocument(r, CSVVersionInvalid) {
 		r.Status = 422
 	}

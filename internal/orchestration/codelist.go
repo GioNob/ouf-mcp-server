@@ -47,7 +47,7 @@ func vocabularyAvailability(r GatewayResponse) GatewayResponse {
 			status = r.Problem.Status
 		}
 		code := r.Problem.Code
-		if SafeDenialReason(code, "") != "" || code == "REVOKED" || code == "MANDATE_REVOKED" || code == "MANDATE_EXPIRED" {
+		if SafeDenialReason(code, "") != "" || code == "REVOKED" {
 			return r
 		}
 	}

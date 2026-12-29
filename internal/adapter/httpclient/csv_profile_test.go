@@ -214,7 +214,10 @@ func TestBatchSafeFailureWire(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		code   string
-	}{{422, "SEM_BATCH_RESULT_TOO_LARGE"}, {409, "SEM_BATCH_REQUEST_FAILED"}, {422, "SEM_BATCH_REQUEST_FAILED"}, {503, "SEM_BATCH_REQUEST_FAILED"}} {
+	}{
+		// Semantic d98fedc8 PublishedBatchApi:165.
+		{403, "SEM_READ_RECEIPT_OR_POLICY_DENIED"},
+		{422, "SEM_BATCH_RESULT_TOO_LARGE"}, {409, "SEM_BATCH_REQUEST_FAILED"}, {422, "SEM_BATCH_REQUEST_FAILED"}, {503, "SEM_BATCH_REQUEST_FAILED"}} {
 		c, _ := NewGateway("https://gateway.invalid/internal/capabilities/v1/execute", "fixture")
 		c.Client.Transport = csvTransport(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(`{"code":"` + tc.code + `","reason":"PRIVATE"}`))}, nil

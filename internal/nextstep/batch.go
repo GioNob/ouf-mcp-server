@@ -25,7 +25,12 @@ const (
 	ReviewBatchPublished        = "SEMANTIC_REVIEW_BATCH_PUBLISHED"
 )
 
+const ownerPermissionMessage = "Il servizio ha negato l’accesso. Chiedi all’amministratore dei permessi di verificare la tua autorizzazione. Puoi riprendere solo quando sarà di nuovo valida."
+
 func BatchBlock(code string) Object {
+	if orchestration.OwnerDenial(code) {
+		return ManualBlock(code, ownerPermissionMessage, "HUMAN_THS")
+	}
 	message := "L’analisi non può proseguire. L’operatore può verificare la disponibilità del servizio."
 	switch code {
 	case "SERVICE_CREDENTIAL_REJECTED":
@@ -66,7 +71,10 @@ func (e Engine) batchFailure(obs Object) Object {
 		capability, _ := obs["requiredCapability"].(string)
 		return PermissionDenied(capability, code)
 	}
-	if code == "AUTHORIZATION_DENIED" || analysis.PermissionHold(code) || code == analysis.ErrEpochChanged.Error() {
+	if orchestration.OwnerDenial(code) {
+		return BatchBlock(code)
+	}
+	if analysis.PermissionHold(code) || code == analysis.ErrEpochChanged.Error() {
 		return ManualBlock(code, "Verifica l’autorità corrente nella THS.", "HUMAN_THS")
 	}
 	return BatchBlock(code)

@@ -2287,6 +2287,16 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return persist()
 	}
 	failure := func(err error, obs orchestration.OwnerObservation) (CSVRevision, error) {
+		// A refused pin or receipt is not evidence that the command failed.
+		// Keep its delivery state until a newly authorized read settles it.
+		var denied *orchestration.AuthorizationDeniedError
+		if errors.As(err, &denied) && denied.Owner && orchestration.OwnerDenial(denied.ReasonCode) {
+			rev.stop(denied.ReasonCode)
+			if _, e := persist(); e != nil {
+				return CSVRevision{}, e
+			}
+			return rev, err
+		}
 		decision := ownerDecision(orchestration.Mandate, obs, err, time.Now())
 		if decision.Action() == orchestration.Wait {
 			return pause(decision)
@@ -2566,7 +2576,11 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		if decision.Uncertain() && head.DispatchOpen && result.AttemptState != "" && liveCSV(s.CSV) {
 			// The slot is of an earlier step and its lease is over. The answer
 			// may be at the owner, whatever this ledger still says.
-			if found, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin); e == nil && rev.reconcile(s, found.Body) == nil {
+			found, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
+			if errors.Is(e, orchestration.ErrUnauthorized) {
+				return failure(e, found.Observation)
+			}
+			if e == nil && rev.reconcile(s, found.Body) == nil {
 				rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
 				return refused()
 			}

@@ -606,6 +606,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		}
 		if in.CodelistV2 && (out.Status == 401 || out.Status == 403 || out.Status == 404) {
 			p := decodeOwnerProblem(out.Body, out.Status)
+			if int64(len(out.Body)) > limit || !analysis.ValidEvidenceJSON(out.Body) {
+				p.Code = ""
+			}
 			out.Body = nil
 			out.Problem = &orchestration.Problem{Status: out.Status, Code: p.Code, RetryAfter: out.RetryAfter}
 			return out, nil
@@ -650,7 +653,11 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 					code = ""
 				}
 			default:
-				code = ""
+				if res.StatusCode != http.StatusForbidden || !analysis.ValidEvidenceJSON(out.Body) {
+					code = ""
+				} else {
+					code = orchestration.SafeDenialReason(code, "")
+				}
 			}
 			p = orchestration.Problem{Code: code, PolicyVersion: p.PolicyVersion}
 			out.Body = nil

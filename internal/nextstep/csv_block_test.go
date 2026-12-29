@@ -7,8 +7,20 @@ import (
 	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
+
+func TestCSVPermissionStop(t *testing.T) {
+	for _, code := range []string{"ROW_DENIED", "AUTHORIZATION_DENIED", "SEM_READ_RECEIPT_OR_POLICY_DENIED", "UDP_AUTHORIZATION_DENIED"} {
+		r := analysis.CSVRevision{State: "HELD", Reasons: []string{code}, Continuation: &orchestration.CSVContinuation{Next: orchestration.CSVDirective{Action: "POLL"}}}
+		_, n := (Engine{}).CSVNext("", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+		msg, _ := n["userMessage"].(string)
+		if n["action"] != "BLOCKED" || n["actor"] != "HUMAN_THS" || n["tool"] != nil || !strings.Contains(msg, "amministratore") || !strings.Contains(msg, "permess") || r.RecoveryKey() != "" {
+			t.Error(code, n)
+		}
+	}
+}
 
 func TestCSVExecutionMessage(t *testing.T) {
 	for code, want := range map[string]string{"DUPLICATE": "Questo file è già pubblicato.", "CSV_NEW_STOP": "THS", "RSSMRA80A01H501U": "THS", "VOCABULARY": "vocabolario", "DUPLICATE_WITHDRAWN": "ritirata"} {

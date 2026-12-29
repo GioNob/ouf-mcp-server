@@ -482,6 +482,10 @@ func (s *workflowServer) analysisReadFailureNext(ctx context.Context, code, id s
 }
 
 func analysisReadError(err error) *mcp.CallToolResult {
+	var denied *orchestration.AuthorizationDeniedError
+	if errors.As(err, &denied) && denied.Owner && orchestration.OwnerDenial(denied.ReasonCode) {
+		return ownerDenialResult(&orchestration.Problem{Status: 403, Code: denied.ReasonCode}, denied.CapabilityID)
+	}
 	if errors.Is(err, orchestration.ErrUnauthorized) {
 		return governedCallErrorResult(err)
 	}

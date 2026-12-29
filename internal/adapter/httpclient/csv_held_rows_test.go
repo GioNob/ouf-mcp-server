@@ -27,8 +27,11 @@ func TestAllRowsQuarantinedKeepsItsLink(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	const card = `{"code":"CSV_ALL_ROWS_QUARANTINED","reviewUrl":"https://review.invalid/trusted-human/onboarding/?practice=12345678-1234-4234-8234-123456789abc"}`
 	for name, c := range map[string]struct{ body, want string }{
-		"copies":         {strings.Replace(card, "CSV_ALL_ROWS_QUARANTINED", "IDENTICAL_ROWS", 1), strings.TrimSuffix(strings.Replace(card, "CSV_ALL_ROWS_QUARANTINED", "IDENTICAL_ROWS", 1), "}") + `,"keyReturn":{"page":true}}`},
-		"link":           {card, card},
+		"copies": {strings.Replace(card, "CSV_ALL_ROWS_QUARANTINED", "IDENTICAL_ROWS", 1), strings.TrimSuffix(strings.Replace(card, "CSV_ALL_ROWS_QUARANTINED", "IDENTICAL_ROWS", 1), "}") + `,"keyReturn":{"page":true}}`},
+		"link":   {card, card},
+		// Onboarding RowModelApi:447, projected by CodelistChatProjection:88.
+		"denied":         {`{"code":"ROW_DENIED","workflowState":"ERROR","reasonCode":"OWNER_ERROR","allowedActions":["NONE"]}`, ""},
+		"technical":      {"", ""},
 		"empty400":       {"", ""},
 		"empty413":       {"", ""},
 		"question":       {`{"code":"KEY_UNIQUENESS_OR_MINIMALITY","rowOutcome":{"contract":"ouf.csv-row-outcome.v1","rows":5,"entered":1,"held":4,"identicalCopies":0,"notRecords":0,"excluded":0,"questionCount":1,"questions":[{"code":"KEY_UNIQUENESS_OR_MINIMALITY","answeredIn":"CHAT","key":["a"],"alternative":"b","rows":4,"groups":2,"confirmed":null,"yes":{"effect":"SAME_PROPOSAL","entered":1},"no":{"effect":"ALTERNATIVE_KEY","entered":5},"cellValue":"SENTINEL"}]}}`, `{"code":"KEY_UNIQUENESS_OR_MINIMALITY","keyReturn":{"keys":[{"key":"a","entered":1,"rows":5,"better":"b","betterRows":5}]}}`},
@@ -44,6 +47,9 @@ func TestAllRowsQuarantinedKeepsItsLink(t *testing.T) {
 				gateway, _ := NewGateway("https://gw.invalid/execute", "synthetic")
 				transport := csvTransport(func(*http.Request) (*http.Response, error) {
 					status := 422
+					if name == "denied" || name == "technical" {
+						status = 403
+					}
 					if name == "empty400" {
 						status = 400
 					}
@@ -64,6 +70,13 @@ func TestAllRowsQuarantinedKeepsItsLink(t *testing.T) {
 					ManifestChecksum: "fixture", Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: time.Second, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 2048}}
 				service := orchestration.Service{Auth: credentialAuth{}, Admission: &attemptledger.Ledger{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
 				result, err := service.Call(t.Context(), in)
+				if name == "denied" || name == "technical" {
+					d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Propose, Result: result, Err: err})
+					if name == "denied" && (d.Action() != orchestration.Stop || !d.Denied() || result.Observation.Code != "ROW_DENIED") || name == "technical" && (d.Action() != orchestration.Wait || result.Observation.Code != "SOURCE_UNAVAILABLE") {
+						t.Fatal(name, result.Observation, d.Action(), err)
+					}
+					return
+				}
 				if c.want == "limit" {
 					if err == nil || len(result.Body) != 0 {
 						t.Fatal(err, string(result.Body))

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -19,6 +20,20 @@ func TestChatbotDecisions(t *testing.T) {
 			t.Fatal(e)
 		}
 		return b
+	}
+	// Onboarding ChatbotContractTest:631, CodelistChatProjection:117-120.
+	var refusal struct{ CodelistSummaries []json.RawMessage }
+	if json.Unmarshal(fixture("csv-vocabulary-abstain"), &refusal) != nil || len(refusal.CodelistSummaries) != 1 {
+		t.Fatal("summary")
+	}
+	s, ok := codelistv2.ParsePublic(refusal.CodelistSummaries[0])
+	if !ok {
+		t.Fatal("invalid vocabulary")
+	}
+	rev := analysis.CSVRevision{State: analysis.CSVRefused, MeaningOffers: &analysis.CSVMeaningOffers{}, MeaningReview: &analysis.CSVMeaningProgress{Total: 2}, CodelistSummaries: []analysis.CodelistSummary{{Public: s, Field: s.Field, Contract: s.Contract, Status: s.Status}}}
+	station, next := csvTestEngine(t).CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, rev, time.Now().Add(time.Hour))
+	if station != "PROPOSE" || !strings.Contains(next["userMessage"].(string), "non riconosce i valori della colonna f1") {
+		t.Fatal(next)
 	}
 	var pin analysis.CSVPin
 	json.Unmarshal(fixture("csv-pin"), &pin)

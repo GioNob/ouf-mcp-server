@@ -39,6 +39,7 @@ var (
 // authority, a retry instruction, or a container for principal/credential data.
 // Error and Unwrap preserve existing errors.Is and generic-tool contracts.
 type AuthorizationDeniedError struct {
+	Owner         bool
 	ReasonCode    string
 	PolicyVersion int64
 	CapabilityID  string
@@ -47,12 +48,50 @@ type AuthorizationDeniedError struct {
 func (e *AuthorizationDeniedError) Error() string { return ErrUnauthorized.Error() }
 func (e *AuthorizationDeniedError) Unwrap() error { return ErrUnauthorized }
 
-func SafeDenialReason(code, fallback string) string {
+// Owner problem codes on the managed file, row, vocabulary and published
+// data routes. A status alone (notably Semantic RowModelApi:331,339) is
+// not evidence of a permission decision.
+func OwnerDenial(code string) bool {
 	switch code {
-	case "DELEGATION_REQUIRED", "TENANT_MISMATCH", "CAPABILITY_NOT_DECLARED",
+	case "ROW_DENIED", "CSV_AUTHORITY", "AUTHORIZATION_DENIED", "PERMISSION_DENIED",
+		"CURRENT_RIGHTS_DENIED", "OPERATION_DENIED", "PRINCIPAL_INACTIVE",
+		"ONB_ACTOR_TYPE_DENIED", "ONB_AUTHORIZATION_DENIED", "ONB_CAPABILITY_DENIED",
+		"ONB_FILE_OWNER_DENIED", "ONB_FILE_OWNER_SCOPE_UNPROVEN", "ONB_MANAGED_FILE_RECEIPT_INVALID",
+		"ONB_REVIEW_AUTHORIZATION_DENIED", "ONB_REVIEW_HUMAN_DELEGATION_REQUIRED", "ONB_REVIEW_OWNER_SCOPE_UNPROVEN",
+		"ONB_REVISION_AUTHORIZATION_DENIED", "ONB_REVISION_RECEIPT_INVALID", "ONB_REVISION_SOURCE_SCOPE_UNPROVEN",
+		"ONB_API_AUTHORIZATION_DENIED", "ONB_API_SCOPE_UNPROVEN", "ONB_SOURCE_API_RECEIPT_INVALID",
+		"ONB_COMPATIBILITY_AUTHORIZATION_DENIED", "ONB_INGESTION_CONFIGURATION_DENIED",
+		"ONB_RUNTIME_PUBLICATION_DENIED", "ONB_SEMANTIC_PROPOSAL_DENIED", "SOURCE_ADMISSION_DENIED",
+		"SEM_READ_RECEIPT_OR_POLICY_DENIED", "SEM_DISCOVERY_RECEIPT_OR_POLICY_DENIED", "SEM_DISCOVERY_OPERATIONS_SCOPE_DENIED",
+		"UDP_AUTHORIZATION_DENIED", "UDP_ACQUISITION_NOT_AUTHORIZED", "UDP_OBJECT_NOT_AUTHORIZED",
+		"UDP_RESOURCE_NOT_AUTHORIZED", "UDP_GEOMETRY_NOT_AUTHORIZED", "UDP_GEOMETRY_PROFILE_LABEL_DENIED",
+		"UDP_PROPERTY_PROFILE_LABEL_DENIED", "UDP_PUBLICATION_ACCESS_DENIED", "UDP_RUNTIME_INTAKE_DENIED",
+		"UDP_VERIFIED_RECEIPT_REQUIRED", "INVALID_UDP_SEARCH_RECEIPT_OR_POLICY":
+		return true
+	}
+	return false
+}
+
+// ExactDenial is also safe in chat history, where the original route
+// is no longer available to validate a Semantic code prefix.
+func ExactDenial(code string) bool {
+	switch code {
+	// AnalysisMandate.java:58-62. Preserve binding and revocation stops
+	// separately: a new policy cannot renew an expired or revoked mandate.
+	case "GATEWAY_WORKLOAD_DENIED", "MANDATE_BINDING_MISMATCH", "HUMAN_PROOF_REQUIRED",
+		"HUMAN_PROOF_INVALID", "REAUTHENTICATION_REQUIRED", "RIGHTS_CHANGED", "POLICY_EPOCH_CHANGED",
+		"POLICY_CHANGED", "MANDATE_REVOKED", "MANDATE_EXPIRED", "REVOCATION_DENIED",
+		"DELEGATION_REQUIRED", "TENANT_MISMATCH", "CAPABILITY_NOT_DECLARED",
 		"ACTOR_NOT_ALLOWED", "SCOPE_MISSING", "DATA_LABEL_REQUIRED", "HUMAN_REQUIRED",
 		"EXPLICIT_DENY", "NO_APPLICABLE_GRANT", "SEM_READ_RECEIPT_INVALID", "SEM_DISCOVERY_RECEIPT_INVALID",
 		"SEM_READ_POLICY_DENIED", "SEM_DISCOVERY_POLICY_DENIED", "STALE_POLICY_BUNDLE", "NO_POLICY_BUNDLE":
+		return true
+	}
+	return OwnerDenial(code)
+}
+
+func SafeDenialReason(code, fallback string) string {
+	if ExactDenial(code) {
 		return code
 	}
 	for _, prefix := range []string{"SEM_REVIEW_BATCH_", "SEM_PROPOSAL_"} {
@@ -713,7 +752,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	// Only the original typed refusal can attest non-delivery. Normalization
 	// maps even an ambiguous upstream failure to SOURCE_UNAVAILABLE.
 	originalProblem := response.Problem
-	if in.CodelistV2 && in.CodelistExchange && callErr == nil {
+	csvRoute := in.CodelistExchange || in.CSVReceiptRead || in.Owner == "onboarding" && (in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.create" || in.CapabilityID == "ouf.managed-source.onboarding.read")
+	technicalForbidden := response.Status == 403 && (response.Problem == nil || response.Problem.Code == "")
+	if callErr == nil && (in.CodelistV2 && in.CodelistExchange || csvRoute && technicalForbidden) {
 		response = vocabularyAvailability(response)
 	}
 	if CSVVersionRequest(in.RowOperation, in.CapabilityID, in.Arguments) {

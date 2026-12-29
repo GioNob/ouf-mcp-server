@@ -537,6 +537,10 @@ func SafeError(err error) string {
 
 // diagnosis is empty for an error that no rule names.
 func diagnosis(err error) string {
+	var denial *orchestration.AuthorizationDeniedError
+	if errors.As(err, &denial) && denial.Owner && orchestration.OwnerDenial(denial.ReasonCode) {
+		return denial.ReasonCode
+	}
 	var key *CSVKeyPropertyError
 	if errors.As(err, &key) {
 		return key.Error()

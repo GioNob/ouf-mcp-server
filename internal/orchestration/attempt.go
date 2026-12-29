@@ -691,6 +691,9 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		}
 		if o.Status == 403 && refusal == nil {
 			refusal = ErrAnalysisScope
+			if OwnerDenial(o.Code) {
+				refusal = &AuthorizationDeniedError{Owner: true, ReasonCode: o.Code}
+			}
 		}
 	}
 	if DiscoveryMaintenance(o.Status, o.Code) && o.Reason == "TRANSIENT_OWNER_WAIT" {
