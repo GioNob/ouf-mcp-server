@@ -63,7 +63,7 @@ func TestCSVVersionPostgresSelectionFence(t *testing.T) {
 	}
 	b = read()
 	d := analysis.CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle"}
-	question := analysis.CSVSelection{Revision: 2, State: "DESTINATION_REQUIRED", Lists: []analysis.CSVList{{Name: "Primo", Destination: d}}}
+	question := analysis.CSVSelection{Revision: 2, State: "DESTINATION_REQUIRED", Lists: []analysis.CSVList{{Destination: d}}}
 	if err = store.SaveCSVSelection(ctx, scope, b, question); err != nil {
 		t.Fatal(err)
 	}
