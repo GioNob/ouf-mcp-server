@@ -444,7 +444,7 @@ func newOpening425(t *testing.T, profile string) *opening425 {
 		case r.CapabilityID == csvRead:
 			return liveResponse(openedPractice(pin)), nil
 		}
-		page := csvObject{"origin": csvObject{"assetId": asset}, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash, "unitRef": "table:0", "view": "UNIT", "status": "READY", "offset": 0, "columnCount": 3, "hasMore": false}
+		page := csvObject{"origin": csvObject{"assetId": asset}, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash, "unitRef": "table:0", "headerConfirmed": true, "view": "UNIT", "status": "READY", "offset": 0, "columnCount": 3, "hasMore": false}
 		cols := []any{}
 		for n, name := range header {
 			cols = append(cols, csvObject{"ordinal": n, "name": name})

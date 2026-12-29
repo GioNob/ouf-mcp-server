@@ -185,7 +185,9 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 				if index < 0 {
 					return nil, fmt.Errorf("missing governed handoff emission")
 				}
-				registerPickerUploadTool(server, snapshot.Capabilities[index], service)
+				picker := *service
+				picker.PickerURL = pickerURL
+				registerPickerUploadTool(server, snapshot.Capabilities[index], &picker)
 				registerPickerHandoffStatusTool(server, capability, service)
 			} else if service != nil && originProbe {
 				registerHostOriginProbe(server, capability.InputSchema)
@@ -784,6 +786,9 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 	}
 	in.CSVReceiptRead = csvRows || csvLinks
 	in.BindFileReview = bind
+	if isSourceRevisionCapability(c.CapabilityID) {
+		in.ProjectRevision = func(body []byte) ([]byte, error) { return projectAPITransition(c.ToolName, args, body) }
+	}
 	result, err := service.Call(ctx, in)
 	// Restart only a scoped UDP read. A resumed wait already spent its immediate retry.
 	if err == nil && !result.Replay && (csvRows || csvLinks) && !internalRead && !machineRead && result.Problem != nil && (result.Problem.Status == 404 || result.Problem.Status == 409) && result.Problem.RetryAfter == "" && ctx.Err() == nil {
@@ -857,7 +862,7 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		if c.CapabilityID == orchestration.HandoffIssueCapability && (result.Problem.Status == http.StatusNotFound || result.Problem.Status == http.StatusMethodNotAllowed) {
 			return errorResult("HANDOFF_DEADLINE_REQUIRED", false), nil, nil
 		}
-		if c.CapabilityID == "ouf.onboarding.revision.prepare" && result.Problem.Status == http.StatusUnprocessableEntity && result.Problem.Code == "ONB_REVISION_CSV_INCOMPATIBLE" {
+		if isSourceRevisionCapability(c.CapabilityID) && result.Problem.Status == http.StatusUnprocessableEntity && result.Problem.Code == "ONB_REVISION_CSV_INCOMPATIBLE" {
 			return revisionCSVError(result.Body), nil, nil
 		}
 		problem := result.Problem
@@ -881,7 +886,7 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		return ownerProblemAt(problem, result.Body, result.Observation.At), nil, nil
 	}
 	if c.ToolName == "source.file.preview" {
-		body, err := projectUnitPreview(args, result.Body)
+		body, err := formatSchemaPreview(args, result.Body, false)
 		if err != nil {
 			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
 		}
@@ -889,14 +894,8 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 			return analysisReadError(err), nil, nil
 		}
 		result.Body = body
-	} else if c.ToolName == "source.file.profile" || c.ToolName == "source.file.upload" || c.ToolName == "source.file.upload.status" {
-		body, err := projectFileProfile(result.Body)
-		if err != nil {
-			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
-		}
-		result.Body = body
 	}
-	if isSourceAPITransitionTool(c.ToolName) {
+	if isSourceAPITransitionTool(c.ToolName) && !isSourceRevisionCapability(c.CapabilityID) {
 		var err error
 		result.Body, err = projectAPITransition(c.ToolName, args, result.Body)
 		if err != nil {
@@ -1323,32 +1322,13 @@ func errorResult(code string, retryable bool) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}, IsError: true}
 }
 
-// Project only schema differences from the owner, in the reported order.
+// The file boundary has already reduced the diagnostic to codes, references and types.
 func revisionCSVError(body []byte) *mcp.CallToolResult {
-	var problem struct {
-		Code        string `json:"code"`
-		Diagnostics []struct {
-			Code     string          `json:"code"`
-			Column   *string         `json:"column"`
-			Expected json.RawMessage `json:"expected"`
-			Actual   json.RawMessage `json:"actual"`
-		} `json:"diagnostics"`
-	}
+	var problem struct{ Diagnostics []json.RawMessage }
 	if json.Unmarshal(body, &problem) != nil || len(problem.Diagnostics) == 0 {
 		return errorResult("SOURCE_REVISION_DIAGNOSTICS_INVALID", false)
 	}
-	for _, d := range problem.Diagnostics {
-		if d.Code == "" {
-			return errorResult("SOURCE_REVISION_DIAGNOSTICS_INVALID", false)
-		}
-		for _, value := range []json.RawMessage{d.Expected, d.Actual} {
-			if len(value) > 0 && (value[0] == '{' || value[0] == '[') {
-				return errorResult("SOURCE_REVISION_DIAGNOSTICS_INVALID", false)
-			}
-		}
-	}
-	filtered, _ := json.Marshal(problem)
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(filtered)}}, IsError: true}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}, IsError: true}
 }
 
 func registerUnavailableTool(server *workflowServer, c manifest.Capability) {

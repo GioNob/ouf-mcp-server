@@ -19,11 +19,11 @@ func TestCSVVersionPageSelector(t *testing.T) {
 	s := CSVSelection{Hint: &c.Destination}
 	s.offer([]CSVList{a, b, c})
 	q := s.question("work", "")
-	if s.Selected != nil || len(q.Options) != 4 || q.Options[0].Name != c.Name || !q.Options[3].More {
+	if s.Selected != nil || len(q.Options) != 4 || q.Options[0].Number != 1 || q.Options[0].Token != s.token("work", c.Destination) || !q.Options[3].More {
 		t.Fatal(q)
 	}
 	more := q.Options[3].Token
-	if s.choose("work", more) || s.question("work", more).Options[0].Name != a.Name {
+	if s.choose("work", more) || s.question("work", more).Options[0].Number != 3 || s.question("work", more).Options[0].Token != s.token("work", a.Destination) {
 		t.Fatal("pagination")
 	}
 	if !s.choose("work", q.Options[0].Token) || *s.Selected != c.Destination {
@@ -36,9 +36,8 @@ func TestCSVVersionPageSelector(t *testing.T) {
 	if !s.Changed || s.Selected != nil || s.choose("work", q.Options[0].Token) {
 		t.Fatal("unverified page")
 	}
-	a.Name = a.Destination.SourceID
-	if lists, err := readCSVLists(wire255([]CSVList{a})); err != nil || strings.Contains(lists[0].Name, a.Destination.SourceID[4:]) {
-		t.Fatal("technical label", err)
+	if strings.Contains(string(wire255(q)), a.Destination.SourceID) {
+		t.Fatal("technical label")
 	}
 }
 func TestCSVVersionRevokedWhilePaused(t *testing.T) {

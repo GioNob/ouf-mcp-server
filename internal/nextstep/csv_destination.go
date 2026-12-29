@@ -30,15 +30,8 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 			msg = "L’elenco non è più disponibile. Vuoi creare un elenco distinto?"
 		}
 	}
-	if len(q.LegacyNames) > 0 {
-		names := csvColumnNames(shortNames(q.LegacyNames, 48), 3)
-		msg = "Non puoi aggiornare questi elenchi perché sono stati pubblicati prima dell’introduzione delle versioni: " + names + ". " + msg
-		if len(q.LegacyNames) == 1 {
-			msg = "Non puoi aggiornare " + names + " perché è stato pubblicato prima dell’introduzione delle versioni. " + msg
-		}
-	}
-	if q.SameName {
-		msg += " Alcuni elenchi hanno lo stesso nome: guarda le righe e la data di aggiornamento."
+	if q.LegacyLists {
+		msg = "Gli elenchi pubblicati prima dell’introduzione delle versioni non si possono aggiornare. " + msg
 	}
 	var choices []Object
 	for _, o := range q.Options {
@@ -46,35 +39,13 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 		delete(args, "destination")
 		args["csvChoice"] = o.Token
 		label := "Crea un elenco distinto"
-		if o.Name != "" {
-			label = "Aggiorna «" + o.Name + "»"
-			if o.SameName {
-				rows := "nessuna riga"
-				if o.Rows > 0 {
-					rows = countedRows(o.Rows, "riga", "righe")
-				}
-				label += ", " + rows + ", aggiornato il " + display(o.Since, displaytime.CSVMinute)
-			}
+		if o.Number > 0 {
+			label = "Aggiorna elenco " + strconv.Itoa(o.Number) + ", aggiornato il " + display(o.Since, displaytime.CSVMinute)
 		}
 		if o.More {
 			label = "Mostra altri elenchi"
 		}
 		choices = append(choices, Object{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.plan", "arguments": args, "reasonCode": q.State, "userMessage": label})
-	}
-	// Older saved questions may predate the current display zone or the
-	// numbering rule. Compare the final text, including any message fitting.
-	FitMessages(Object{"alternatives": choices})
-	seen := map[string]int{}
-	for _, choice := range choices {
-		label := choice["userMessage"].(string)
-		seen[label]++
-		if seen[label] > 1 {
-			q.Numbered = true
-			choice["userMessage"] = clip("("+strconv.Itoa(seen[label])+") "+label, messageMax)
-		}
-	}
-	if q.Numbered {
-		msg += " Il numero tra parentesi serve solo a distinguere qui quelli uguali anche in questo: se non sai quale scegliere, aprili prima nella pagina protetta."
 	}
 	return draftDecision(q.State, msg, choices)
 }

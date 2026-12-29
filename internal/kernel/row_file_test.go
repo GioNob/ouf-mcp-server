@@ -67,7 +67,7 @@ func TestRowModelManagedReview(t *testing.T) {
 	gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		switch r.CapabilityID {
 		case "ouf.managed-source.preview":
-			return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY", "unitKind": "TABLE",
+			return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "headerConfirmed": true, "view": "UNIT", "status": "READY", "unitKind": "TABLE",
 				"unitRef": unit.UnitRef, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash, "columnsHash": unit.SchemaHash,
 				"origin": nextstep.Object{"assetId": unitAsset}, "columnCount": 3, "offset": 0, "hasMore": false, "columns": []nextstep.Object{
 					{"name": "sigla", "ordinal": 0}, {"name": "lista", "ordinal": 1}, {"name": "voce", "ordinal": 2}}})

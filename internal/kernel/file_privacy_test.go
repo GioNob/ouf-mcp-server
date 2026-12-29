@@ -29,7 +29,7 @@ func checkFileWire(t *testing.T, value any) {
 
 func contaminatedProfile() nextstep.Object {
 	return nextstep.Object{
-		"profileId": unitProfile, "assetId": unitAsset, "columnCount": 1,
+		"profileId": unitProfile, "assetId": unitAsset, "columnCount": 1, "headerConfirmed": true,
 		"columns": []any{nextstep.Object{"name": "data", "ordinal": 0, "dataType": "DATE", "dateReader": "DATE_DMY_V1", "dataAccessLabel": "OPEN",
 			"distinctValues": []string{"192.0.2.173"}, "distinctValuesComplete": false, "distinctValuesCursor": sentinel,
 			"min": 895001, "max": 895999, "examples": []any{"02:00:00:89:05:AB"}, "valueHash": sentinel, "futureField": sentinel,
@@ -83,6 +83,8 @@ func TestFileChatBoundary(t *testing.T) {
 		t.Run(setting, func(t *testing.T) {
 			enableCodelist255(t)
 			t.Setenv(manifest.CodelistSetting, setting)
+			withoutConfirmation := false
+			var reads int
 			gateway := worksheetBatchGateway(func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				checkFileWire(t, req.Arguments)
 				var input nextstep.Object
@@ -105,6 +107,15 @@ func TestFileChatBoundary(t *testing.T) {
 				if input["view"] == "COLUMNS" {
 					body["view"], body["format"], body["workflowState"] = "COLUMNS", "CSV", "PROFILE_COLUMNS"
 					body["offset"], body["columnCount"], body["hasMore"] = input["offset"], 2, input["offset"] == float64(0)
+					if withoutConfirmation {
+						reads++
+						body["profileVersion"], body["schemaHash"] = 1, "sha256:"+strings.Repeat("a", 64)
+						if body["hasMore"] != true {
+							delete(body, "headerConfirmed")
+							col := body["columns"].([]any)[0].(nextstep.Object)
+							col["ordinal"], col["name"] = 1, sentinel
+						}
+					}
 					if body["hasMore"] == true {
 						body["nextOffset"] = 1
 					}
@@ -112,7 +123,7 @@ func TestFileChatBoundary(t *testing.T) {
 				return batchDecisionOwnerReply(body)
 			})
 			service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &analysisSDKStore{}, Gateway: gateway, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
-			session := revisionSession(t, service, "ouf.managed-source.preview ouf.managed-source.file.profile ouf.semantic.discovery ouf.managed-source.onboarding.read")
+			session := revisionSessionInProcess(t, service, analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}, "ouf.managed-source.preview ouf.managed-source.file.profile ouf.semantic.discovery ouf.managed-source.onboarding.read")
 			call := func(tool string, args nextstep.Object, failed bool) nextstep.Object {
 				t.Helper()
 				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
@@ -140,6 +151,15 @@ func TestFileChatBoundary(t *testing.T) {
 			last := call("source.file.preview", args, false)
 			if last["next"].(nextstep.Object)["tool"] != "source.analysis.plan" {
 				t.Fatal(last)
+			}
+			withoutConfirmation = true
+			if pending := call("source.file.preview", args, false); pending["headerConfirmationRequired"] != true || pending["next"].(nextstep.Object)["reasonCode"] != "HEADER_CONFIRMATION_REQUIRED" {
+				t.Fatal(pending)
+			}
+			reads = 0
+			call("source.analysis.plan", nextstep.Object{"assetId": unitAsset, "profileId": unitProfile, "expectedRevision": 0, "work": []any{nextstep.Object{"tool": "semantic.search", "arguments": nextstep.Object{"q": "data", "type": "PROPERTY"}, "columns": []int{1}}}}, true)
+			if reads != 2 || service.Admission.(*analysisSDKStore).plans != 0 {
+				t.Fatal("unconfirmed second page reached planning", reads)
 			}
 			if read := call("source.onboarding.read", nextstep.Object{"sourceId": "scheda", "onboardingVersionId": unitProfile}, false); read["sourceId"] != "scheda" {
 				t.Fatal(read)

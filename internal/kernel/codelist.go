@@ -3,12 +3,12 @@ package kernel
 import (
 	"bytes"
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -271,6 +271,18 @@ func projectCachedChat(result *mcp.CallToolResult) {
 // containers and scalars separate so a nested value under a scalar key
 // cannot evade the projection.
 func restrictHistory(obj nextstep.Object, kind string) {
+	if (kind == "observation" || kind == "page") && obj["sourceKind"] != "API" {
+		if safe, ok := fileprivacy.Cached(obj); ok {
+			next := obj["next"]
+			clear(obj)
+			for key, value := range safe {
+				obj[key] = value
+			}
+			if kind == "page" && next != nil {
+				obj["next"] = next
+			}
+		}
+	}
 	if kind == "next" {
 		controlTypes().next.project(obj)
 		return
@@ -279,7 +291,7 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		controlTypes().summary.project(obj)
 		return
 	}
-	const structure = "assetId profileId profileVersion jobId status resultRef errorCode headerConfirmationRequired format rows recordModel proposalStatus strategy view schemaHash schemaVersion columnCount rowCount offset limit hasMore nextOffset limitsProfile unitRef unitCount name field dataType baseType type nullable index ordinal discoveryKind discoveryVersion metadataTruncated kind position required columnName"
+	const structure = "assetId profileId profileVersion jobId status resultRef errorCode headerConfirmationRequired headerConfirmed format rows recordModel proposalStatus strategy view schemaHash schemaVersion columnCount offset limit hasMore nextOffset limitsProfile unitRef unitCount name field dataType baseType type index ordinal discoveryKind discoveryVersion metadataTruncated kind position required columnName"
 	const status = "analysisId batchId state phase version revision revisionScope observationVersion mode station code retryable count total pending completed failed matched ready blocked matchedPublished candidatesReady noCandidates requestId practiceRef sourceId onboardingVersionId lockVersion receiptRef challengeStatus challengeExpired challengeRenewable humanReviewPending expiresAt reviewUrl publicationRef canonicalType nextCursor cursor notBefore pollAfterSeconds retryAfterSeconds reasonCode nextCommandKey hasMore"
 	scalars := structure + " " + status
 	groups := "origin metadata layers units columns unitProfileRef unitSummary identityProposal diagnostics counts"
@@ -348,7 +360,7 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		scalars = "owner phase code obligation"
 		groups = ""
 	case "diagnostics":
-		scalars = "code column"
+		scalars = "code ordinal"
 		groups = ""
 	case "columns":
 		scalars = columnFields
@@ -770,15 +782,6 @@ func chatProblemCode(value any) string {
 	return orchestration.SafeSourceAPIProblem(code)
 }
 
-// The whole sentence is fixed: only its numbers and the thing counted change.
-var fileLimitText = regexp.MustCompile(`\AIl file CSV ha [0-9.]{1,15} (?:righe|celle, contate come righe per colonne), ma questa installazione ne accetta al massimo [0-9.]{1,10}\. ` +
-	`Dividilo in file più piccoli e caricali uno alla volta, oppure chiedi all'amministratore di aumentare il limite\.\z`)
-
-func fileLimitReason(obj nextstep.Object) bool {
-	text, ok := obj["message"].(string)
-	return ok && obj["errorCode"] == "ONB_FILE_LIMIT_EXCEEDED" && fileLimitText.MatchString(text)
-}
-
 func projectChatPage(value any, freshDetail bool) {
 	switch obj := value.(type) {
 	case []any:
@@ -838,7 +841,7 @@ func projectChatPage(value any, freshDetail bool) {
 			clear(obj)
 			return
 		}
-		if analysis.HeaderPending(obj) {
+		if (obj["headerConfirmed"] != nil || obj["headerUncertain"] != nil || obj["headerConfirmationRequired"] != nil || obj["format"] != nil || obj["view"] == "COLUMNS" || obj["view"] == "UNIT" && obj["sourceKind"] != "API") && analysis.HeaderPending(obj) {
 			obj["headerConfirmationRequired"] = true
 			delete(obj, "columns")
 			delete(obj, "metadata")
@@ -848,7 +851,7 @@ func projectChatPage(value any, freshDetail bool) {
 		for key, child := range obj {
 			switch strings.ToLower(key) {
 			case "rowoutcome", "message", "detail", "error", "title":
-				if key != "message" || !fileLimitReason(obj) {
+				if key != "message" || !fileprivacy.LimitReason(obj) {
 					delete(obj, key)
 				}
 				continue
@@ -856,15 +859,7 @@ func projectChatPage(value any, freshDetail bool) {
 				obj[key] = chatProblemCode(child)
 				continue
 			case "diagnostics":
-				rows, _ := child.([]any)
-				safe := []any{}
-				for _, row := range rows {
-					if d := scalarFields(row, "code column"); d != nil {
-						chatProjection(d)
-						safe = append(safe, d)
-					}
-				}
-				obj[key] = safe
+				obj[key] = fileprivacy.Diagnostics(child, nil)
 				continue
 			case "rows":
 				switch child.(type) {

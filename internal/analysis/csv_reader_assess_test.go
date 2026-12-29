@@ -284,7 +284,7 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 		case r.RowOperation == orchestration.RowSource:
 			return liveResponse(csvObject{"contract": contract, "readerProofs": proofs, "source": source}), nil
 		case r.CapabilityID == "ouf.managed-source.preview":
-			return liveResponse(csvObject{"origin": csvObject{"assetId": pin["assetId"]}, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash, "unitRef": "table:0", "view": "UNIT", "status": "READY", "offset": 0, "columnCount": len(header), "columns": []any{csvObject{"ordinal": 0, "name": header[0]}}, "hasMore": true, "nextOffset": 1}), nil
+			return liveResponse(csvObject{"origin": csvObject{"assetId": pin["assetId"]}, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash, "unitRef": "table:0", "headerConfirmed": true, "view": "UNIT", "status": "READY", "offset": 0, "columnCount": len(header), "columns": []any{csvObject{"ordinal": 0, "name": header[0]}}, "hasMore": true, "nextOffset": 1}), nil
 		case r.CapabilityID == "ouf.semantic.discovery.assess":
 			assessKeys = append(assessKeys, r.IdempotencyKey)
 			return g.assess(r.Arguments, r.TableContext), nil

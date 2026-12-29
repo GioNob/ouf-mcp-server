@@ -78,7 +78,7 @@ func TestXLSXUploadToReview(t *testing.T) { // MCP-62E-05
 			return
 		}
 		summary := railObject{"unitCount": 2, "readyUnits": 2}
-		result := railObject{"profileId": unitProfile, "profileVersion": 2, "sourceKind": "FILE", "origin": railObject{"assetId": unitAsset}}
+		result := railObject{"headerConfirmed": true, "profileId": unitProfile, "profileVersion": 2, "sourceKind": "FILE", "origin": railObject{"assetId": unitAsset}}
 		switch r.URL.Path {
 		case "/managed.file/profile":
 			if args["readOptions"] != nil {

@@ -254,7 +254,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						return liveResponse(openedPractice(csvObject{"sourceId": pin.SourceID, "practiceRef": pin.PracticeRef, "profileHash": pin.ProfileHash})), nil
 					case r.CapabilityID == "ouf.managed-source.preview":
 						u := pin.Unit
-						return liveResponse(csvObject{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": csvObject{"assetId": pin.AssetID}, "unitRef": u.UnitRef, "profileId": u.ProfileID, "profileVersion": u.Version, "schemaHash": u.SchemaHash, "offset": 0, "columnCount": 3, "hasMore": true, "nextOffset": 1, "columns": []csvObject{{"ordinal": 0, "name": items[0].Name}}}), nil
+						return liveResponse(csvObject{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "headerConfirmed": true, "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": csvObject{"assetId": pin.AssetID}, "unitRef": u.UnitRef, "profileId": u.ProfileID, "profileVersion": u.Version, "schemaHash": u.SchemaHash, "offset": 0, "columnCount": 3, "hasMore": true, "nextOffset": 1, "columns": []csvObject{{"ordinal": 0, "name": items[0].Name}}}), nil
 					}
 					t.Fatal("unexpected opening", r.CapabilityID)
 					return orchestration.GatewayResponse{}, ErrScope

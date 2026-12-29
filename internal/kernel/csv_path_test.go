@@ -161,11 +161,11 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 			}
 			switch r.CapabilityID {
 			case orchestration.HandoffIssueCapability:
-				return batchDecisionOwnerReply(obj{"handoffId": handoff, "state": "PENDING", "pickerUrl": "https://picker.invalid/choose", "issuedAt": issued, "waitUntil": issued.Add(time.Hour), "observationVersion": "1"})
+				return batchDecisionOwnerReply(obj{"handoffId": handoff, "state": "PENDING", "pickerUrl": "https://picker.invalid/trusted-human/managed-files/?handoff=" + handoff, "issuedAt": issued, "waitUntil": issued.Add(time.Hour), "observationVersion": "1"})
 			case "ouf.managed-source.file.upload":
 				return batchDecisionOwnerReply(obj{"handoffId": handoff, "state": "STAGED", "assetId": unitAsset, "observationVersion": "2", "issuedAt": issued, "waitUntil": issued.Add(time.Hour)})
 			case "ouf.managed-source.file.profile":
-				return batchDecisionOwnerReply(obj{"status": "SUCCEEDED", "assetId": unitAsset, "profileId": p.Unit.ProfileID, "unitSummary": obj{"readyUnits": 1, "singleReadyUnitRef": "table:0"}})
+				return batchDecisionOwnerReply(obj{"status": "SUCCEEDED", "assetId": unitAsset, "profileId": p.Unit.ProfileID, "headerConfirmed": true, "unitSummary": obj{"readyUnits": 1, "singleReadyUnitRef": "table:0"}})
 			case "ouf.managed-source.preview":
 				if a["view"] == "ASSETS" {
 					return batchDecisionOwnerReply(obj{"scope": "VERIFIED_TENANT_OWNER", "items": []obj{{"assetId": unitAsset, "workLabel": "CSV · 12:00 · 100 B", "status": "PROFILED"}}, "hasMore": false})
@@ -175,7 +175,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					for n, name := range header {
 						cols = append(cols, obj{"ordinal": n, "name": name})
 					}
-					return batchDecisionOwnerReply(obj{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": obj{"assetId": unitAsset}, "unitRef": "table:0", "profileId": p.Unit.ProfileID, "profileVersion": p.Unit.Version, "schemaHash": p.Unit.SchemaHash, "offset": 0, "columnCount": len(header), "columns": cols, "hasMore": false})
+					return batchDecisionOwnerReply(obj{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "headerConfirmed": true, "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": obj{"assetId": unitAsset}, "unitRef": "table:0", "profileId": p.Unit.ProfileID, "profileVersion": p.Unit.Version, "schemaHash": p.Unit.SchemaHash, "offset": 0, "columnCount": len(header), "columns": cols, "hasMore": false})
 				}
 			case "ouf.managed-source.onboarding.review.prepare":
 				if r.RowOperation == orchestration.RowPropose {

@@ -40,7 +40,7 @@ func TestCSVReopensAfterPermissionChange(t *testing.T) {
 				if denied {
 					return orchestration.GatewayResponse{Status: 403, Problem: &orchestration.Problem{Status: 403, Code: "AUTHORIZATION_DENIED"}}, nil
 				}
-				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": nextstep.Object{"assetId": unitAsset}, "unitRef": unit.UnitRef, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash,
+				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "headerConfirmed": true, "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": nextstep.Object{"assetId": unitAsset}, "unitRef": unit.UnitRef, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash,
 					"offset": 0, "columnCount": 1, "columns": []nextstep.Object{{"ordinal": 0, "name": "codice"}}, "hasMore": false})
 			})
 			session := table.connect(t)

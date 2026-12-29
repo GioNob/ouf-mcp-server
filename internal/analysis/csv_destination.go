@@ -2,15 +2,12 @@ package analysis
 
 import (
 	"encoding/json"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/GioNob/ouf-mcp-server/internal/displaytime"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -31,42 +28,9 @@ func (d CSVDestination) valid() bool {
 }
 
 type CSVList struct {
-	ReasonCode  string         `json:"reasonCode,omitempty"`
-	Name        string         `json:"name"`
-	Destination CSVDestination `json:"destination"`
-	// When this publication became visible, UTC to the second, and its rows.
-	VisibleSince string `json:"visibleSince"`
-	VisibleRows  int64  `json:"visibleRows"`
-	// Another list has this name. The wire never carries these fields.
-	SameName bool `json:"sameName,omitempty"`
-	Numbered bool `json:"numbered,omitempty"`
-}
-
-// Only the display name may reach a question, never a selector.
-const maxListName = 256
-
-var technicalName = regexp.MustCompile("(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|https?://")
-
-// listName is what a person reads. Onboarding accepts any file name, so a name
-// that cannot be shown as it is gets cleaned and never stops the choice.
-func listName(item CSVList) string {
-	name := strings.Map(func(r rune) rune {
-		switch {
-		case unicode.IsSpace(r):
-			return ' '
-		case unicode.IsControl(r) || unicode.In(r, unicode.Cf):
-			return -1
-		}
-		return r
-	}, item.Name)
-	name = strings.Join(strings.Fields(technicalName.ReplaceAllString(name, "…")), " ")
-	if r := []rune(name); len(r) > maxListName {
-		name = string(r[:maxListName-1]) + "…"
-	}
-	if name == item.Destination.BasePublicationRef || !strings.ContainsFunc(name, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
-		return "Elenco senza nome"
-	}
-	return name
+	ReasonCode   string         `json:"reasonCode,omitempty"`
+	Destination  CSVDestination `json:"destination"`
+	VisibleSince string         `json:"visibleSince"`
 }
 
 func (l CSVList) since() time.Time {
@@ -75,41 +39,6 @@ func (l CSVList) since() time.Time {
 		return time.Time{}
 	}
 	return at.UTC()
-}
-
-// distinctNames marks the lists that have the same name: the question adds
-// their rows and time, to the minute. Only what still reads the same gets a
-// number, so that no two choices share a label.
-func distinctNames(lists []CSVList) {
-	type label struct {
-		name   string
-		rows   int64
-		minute string
-	}
-	read := func(l CSVList) label {
-		return label{l.Name, l.VisibleRows, displaytime.Format(l.since(), displaytime.CSVMinute)}
-	}
-	count, used := map[string]int{}, map[string]bool{}
-	for _, item := range lists {
-		count[item.Name]++
-		used[item.Name] = true
-	}
-	same := map[label]int{}
-	for n := range lists {
-		item := &lists[n]
-		if count[item.Name] < 2 {
-			continue
-		}
-		item.SameName = true
-		k := read(*item)
-		for same[k]++; same[k] > 1; same[k]++ {
-			numbered := k.name + " (" + strconv.Itoa(same[k]) + ")"
-			if !used[numbered] {
-				item.Name, item.Numbered, used[numbered] = numbered, true, true
-				break
-			}
-		}
-	}
 }
 
 func readCSVLists(raw []byte) ([]CSVList, error) {
@@ -122,18 +51,15 @@ func readCSVLists(raw []byte) ([]CSVList, error) {
 	var invalid error
 	for _, entry := range entries {
 		var item CSVList
-		// A notice has no selector and can never authorize a replacement.
-		if _, ok := closedFields(entry, "name", "reasonCode"); ok && json.Unmarshal(entry, &item) == nil && item.ReasonCode == "CSV_BEFORE_VERSIONS" && strings.TrimSpace(item.Name) != "" {
-			item.Name = listName(item)
-			out = append(out, item)
-			continue
-		}
-		fields, ok := closedFields(entry, "name", "destination", "visibleSince", "visibleRows")
-		if !ok || json.Unmarshal(entry, &item) != nil || item.since().IsZero() || item.VisibleRows < 0 || item.VisibleRows >= 1<<53 || !item.Destination.valid() || item.Destination.Mode != "REPLACE" {
+		if json.Unmarshal(entry, &item) != nil {
 			invalid = ErrProfile
 			continue
 		}
-		if _, ok = closedFields(fields["destination"], "mode", "sourceId", "basePracticeRef", "basePublicationRef"); !ok {
+		if item.ReasonCode == "CSV_BEFORE_VERSIONS" && item.Destination == (CSVDestination{}) {
+			out = append(out, CSVList{ReasonCode: item.ReasonCode})
+			continue
+		}
+		if item.ReasonCode != "" || item.since().IsZero() || item.Destination.Mode != "REPLACE" || !item.Destination.valid() {
 			invalid = ErrProfile
 			continue
 		}
@@ -141,10 +67,8 @@ func readCSVLists(raw []byte) ([]CSVList, error) {
 			return nil, ErrProfile
 		}
 		seen[item.Destination.SourceID] = true
-		item.Name = listName(item)
 		out = append(out, item)
 	}
-	distinctNames(out)
 	return out, invalid
 }
 
@@ -157,7 +81,7 @@ type CSVSelection struct {
 	Changed       bool
 	Asked         bool            `json:",omitempty"` // An earlier opening of this file left a choice to the person.
 	Hint          *CSVDestination `json:",omitempty"`
-	LegacyNames   []string        `json:",omitempty"`
+	LegacyLists   bool            `json:",omitempty"`
 	Lists         []CSVList       `json:",omitempty"`
 	Selected      *CSVDestination `json:",omitempty"`
 	Answer        string          `json:",omitempty"`
@@ -166,18 +90,14 @@ type CSVSelection struct {
 	Deadline, Due time.Time
 }
 type CSVOption struct {
-	Name, Token string
-	More        bool
-	// SameName asks for rows and time next to a name that is not enough.
-	SameName bool
-	Rows     int64
-	Since    time.Time
+	Number int
+	Token  string
+	More   bool
+	Since  time.Time
 }
 type CSVQuestion struct {
-	LegacyNames []string
+	LegacyLists bool
 	State       string
-	SameName    bool // An offered list has the name of another one.
-	Numbered    bool // Rows and time are the same too.
 	Options     []CSVOption
 }
 
@@ -196,12 +116,12 @@ type CSVVersionRefusal struct{ Code, Restart string }
 func (e *CSVVersionRefusal) Error() string { return e.Code }
 
 func (s *CSVSelection) offer(lists []CSVList) {
-	s.LegacyNames = nil
+	s.LegacyLists = false
 	lists = slices.DeleteFunc(slices.Clone(lists), func(item CSVList) bool {
 		if item.ReasonCode == "" {
 			return false
 		}
-		s.LegacyNames = append(s.LegacyNames, item.Name)
+		s.LegacyLists = true
 		return true
 	})
 	s.Lists, s.State, s.Due = lists, "DESTINATION_REQUIRED", time.Time{}
@@ -226,7 +146,7 @@ func (s CSVSelection) WasAsked() bool {
 }
 func (s *CSVSelection) selectList(d CSVDestination, answer string) {
 	s.Code = ""
-	s.LegacyNames = nil
+	s.LegacyLists = false
 	s.State, s.Selected, s.Answer, s.Lists = "DESTINATION_SELECTED", &d, answer, nil
 }
 func (s CSVSelection) token(id string, d CSVDestination) string {
@@ -252,7 +172,7 @@ func (s *CSVSelection) choose(id, answer string) bool {
 
 // next permits four alternatives. A page cursor is never a choice.
 func (s CSVSelection) question(id, cursor string) *CSVQuestion {
-	q := &CSVQuestion{State: "DESTINATION_REQUIRED", LegacyNames: s.LegacyNames}
+	q := &CSVQuestion{State: "DESTINATION_REQUIRED", LegacyLists: s.LegacyLists}
 	if s.Changed {
 		q.State = "BASE_CHANGED"
 	}
@@ -270,9 +190,8 @@ func (s CSVSelection) question(id, cursor string) *CSVQuestion {
 		}
 	}
 	end := min(first+2, len(s.Lists))
-	for _, item := range s.Lists[first:end] {
-		q.SameName, q.Numbered = q.SameName || item.SameName, q.Numbered || item.Numbered
-		q.Options = append(q.Options, CSVOption{Name: item.Name, Token: s.token(id, item.Destination), SameName: item.SameName, Rows: item.VisibleRows, Since: item.since()})
+	for n, item := range s.Lists[first:end] {
+		q.Options = append(q.Options, CSVOption{Number: first + n + 1, Token: s.token(id, item.Destination), Since: item.since()})
 	}
 	q.Options = append(q.Options, CSVOption{Token: s.token(id, CSVDestination{Mode: "NEW"})})
 	if len(s.Lists) > 2 {

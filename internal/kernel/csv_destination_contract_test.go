@@ -47,7 +47,7 @@ func TestCSVVersionNextContract(t *testing.T) {
 	delete(plan, "csvChoice")
 	delete(plan, "destination")
 	for _, state := range []string{"BASE_CHANGED", "DESTINATION_REQUIRED"} {
-		q := analysis.CSVQuestion{State: state, Options: []analysis.CSVOption{{Name: "Primo", Token: token}, {Name: "Secondo", Token: token}, {Token: token}, {More: true, Token: token}}}
+		q := analysis.CSVQuestion{State: state, Options: []analysis.CSVOption{{Number: 1, Token: token}, {Number: 2, Token: token}, {Token: token}, {More: true, Token: token}}}
 		for _, next := range []nextstep.Object{nextstep.CSVQuestion(plan, q), nextstep.CSVVersionBlock("CSV_ROLE"), nextstep.CSVCurrent()} {
 			raw, _ := json.Marshal(next)
 			var value any

@@ -18,14 +18,14 @@ func TestCSVVersionClockChange(t *testing.T) {
 		for year := 2025; year <= 2028; year++ {
 			last := time.Date(year, month+1, 0, 0, 30, 0, 0, time.UTC)
 			at := last.AddDate(0, 0, -int(last.Weekday()))
-			prefix := strings.Repeat("è", maxListName)
+			prefix := strings.Repeat("è", 256)
 			a, b := listed(prefix+"a"), listed(prefix+"b")
 			a.VisibleSince, b.VisibleSince = at.Format(time.RFC3339), at.Add(time.Hour).Format(time.RFC3339)
 			lists, err := readCSVLists(wire255([]CSVList{a, b}))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !lists[0].SameName || lists[1].Numbered != (month == time.October) || (lists[0].Name == lists[1].Name) != (month == time.March) {
+			if !lists[0].since().Equal(at) || !lists[1].since().Equal(at.Add(time.Hour)) {
 				t.Errorf("wrong labels at %v", at)
 			}
 		}
@@ -37,32 +37,23 @@ func listed(name string) CSVList {
 }
 
 func seenList(name string, d CSVDestination) CSVList {
-	return CSVList{Name: name, Destination: d, VisibleSince: "2026-12-26T17:03:09Z", VisibleRows: 60}
+	return CSVList{Destination: d, VisibleSince: "2026-12-26T17:03:09Z"}
 }
 
-// Lists with one name are told apart by rows and time. Only what still reads
-// the same to the minute gets a number.
-func TestCSVVersionSameNameDetails(t *testing.T) {
-	a, b, c, d := listed("Aree"), listed("Aree"), listed("Aree"), listed("Altro")
-	b.VisibleRows = 0
-	c.VisibleSince = "2026-12-26T17:03:59Z"
-	lists, err := readCSVLists(wire255([]CSVList{a, b, c, d}))
+func TestCSVVersionSameDate(t *testing.T) {
+	a, b, d := listed("A"), listed("B"), listed("D")
+	lists, err := readCSVLists(wire255([]CSVList{a, b, d}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lists[0].Name != "Aree" || lists[1].Name != "Aree" || lists[2].Name != "Aree (2)" || lists[3].SameName || !lists[1].SameName || !lists[2].SameName {
-		t.Fatal(lists)
-	}
 	s := CSVSelection{}
 	s.offer(lists)
-	if o := s.question("work", "").Options[1]; !o.SameName || o.Rows != 0 || o.Since.UTC().Format(time.RFC3339) != b.VisibleSince || s.question("work", "").Numbered {
+	if o := s.question("work", "").Options[1]; o.Number != 2 || o.Since.UTC().Format(time.RFC3339) != b.VisibleSince {
 		t.Fatal(o)
 	}
 	good := string(wire255([]CSVList{d}))
 	for _, change := range [][2]string{
-		{`"visibleRows":60`, `"visibleRows":-1`}, {`"visibleRows":60`, `"visibleRows":6e1`}, {`"visibleRows":60`, `"visibleRows":"60"`}, {`"visibleRows":60`, `"visibleRows":null`}, {`"visibleRows":60`, `"visibleRows":9007199254740992`},
-		{`,"visibleRows":60`, ``}, {`"visibleRows":60`, `"visibleRows":60,"other":1`},
-		{`17:03:09Z`, `17:03:09.5Z`}, {`17:03:09Z`, `17:03:09+01:00`}, {`17:03:09Z`, `17:03Z`}, {`12-26T`, `02-30T`}, {`"2026-12-26T17:03:09Z"`, `null`}, {`"visibleSince":"2026-12-26T17:03:09Z",`, ``},
+		{`17:03:09Z`, `17:03:09.5Z`}, {`17:03:09Z`, `17:03:09+01:00`}, {`17:03:09Z`, `17:03Z`}, {`12-26T`, `02-30T`}, {`"2026-12-26T17:03:09Z"`, `null`}, {`,"visibleSince":"2026-12-26T17:03:09Z"`, ``},
 	} {
 		bad := strings.Replace(good, change[0], change[1], 1)
 		if bad == good {
@@ -79,28 +70,21 @@ func TestCSVVersionSameNameDetails(t *testing.T) {
 func TestCSVVersionAnyAcceptedName(t *testing.T) {
 	id := uuid.NewString()
 	names := []string{"export_" + id + ".csv", strings.Repeat("a", 64) + ".csv", id, "http: elenco", "pri\u200bmo.csv", "\u202egrid.csv", "\u200b", strings.Repeat("è", 255), "Primo", "Primo", "Primo (2)", "bundle"}
-	var sent []CSVList
+	var sent []map[string]any
 	for _, n := range names {
-		sent = append(sent, listed(n))
+		item := listed(n)
+		sent = append(sent, map[string]any{"name": n, "visibleRows": 60, "destination": item.Destination, "visibleSince": item.VisibleSince})
 	}
 	lists, err := readCSVLists(wire255(sent))
-	if err != nil || len(lists) != len(names) {
-		t.Fatal("blocked by a name", err)
+	if err != nil || len(lists) != len(names) || strings.Contains(string(wire255(lists)), `"name"`) || strings.Contains(string(wire255(lists)), "visibleRows") {
+		t.Fatal("private fields retained or list lost", err)
 	}
-	shown := map[string]bool{}
 	for n, item := range lists {
-		if item.Destination != sent[n].Destination || strings.TrimSpace(item.Name) == "" || strings.Contains(item.Name, id) || strings.ContainsAny(item.Name, "\u200b\u202e") || strings.Contains(item.Name, strings.Repeat("a", 64)) || shown[item.Name] {
-			t.Errorf("%q shown as %q", names[n], item.Name)
-		}
-		shown[item.Name] = true
 		s := CSVSelection{}
-		s.offer(append([]CSVList(nil), lists...))
-		if !s.choose("work", s.token("work", item.Destination)) || *s.Selected != item.Destination {
-			t.Errorf("%q cannot be chosen", names[n])
+		s.offer(lists)
+		if item.Destination != sent[n]["destination"] || !s.choose("work", s.token("work", item.Destination)) || *s.Selected != item.Destination {
+			t.Fatal(n)
 		}
-	}
-	if lists[8].Name != "Primo" || !strings.HasPrefix(lists[0].Name, "export_") {
-		t.Error("a plain name has changed", lists[8].Name, lists[0].Name)
 	}
 }
 

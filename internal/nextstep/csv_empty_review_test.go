@@ -69,9 +69,9 @@ func TestNamedSummary(t *testing.T) {
 }
 
 func TestLegacyListMessage(t *testing.T) {
-	q := analysis.CSVQuestion{State: "DESTINATION_REQUIRED", LegacyNames: []string{"Scuole"}, Options: []analysis.CSVOption{{Name: "Parchi"}, {}}}
+	q := analysis.CSVQuestion{State: "DESTINATION_REQUIRED", LegacyLists: true, Options: []analysis.CSVOption{{Number: 1}, {}}}
 	step := CSVQuestion(Object{}, q)
-	if msg := step["userMessage"].(string); !strings.Contains(msg, "Scuole") || !strings.Contains(msg, "prima dell’introduzione delle versioni") || len(step["alternatives"].([]Object)) != 2 {
+	if msg := step["userMessage"].(string); strings.Contains(msg, "Scuole") || !strings.Contains(msg, "prima dell’introduzione delle versioni") || len(step["alternatives"].([]Object)) != 2 {
 		t.Fatal(step)
 	}
 }

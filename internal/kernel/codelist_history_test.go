@@ -26,7 +26,7 @@ func TestHistory255(t *testing.T) {
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	t.Setenv(manifest.CodelistSetting, "true")
-	const body = `{"changed":true,"extra":"X-B","observation":{"status":"READY","redactedSample":[{"sigla":"X-B"}],"metadata":{"other":"X-B","rowCount":2},"diagnostics":[{"code":"OK","actual":{"note":"X-B"}}],"columns":[{"name":"sigla","secret":"X-B"}],"future":"X-B"}}`
+	const body = `{"changed":true,"extra":"X-B","observation":{"headerConfirmed":true,"status":"READY","redactedSample":[{"sigla":"X-B"}],"metadata":{"other":"X-B","rowCount":2},"diagnostics":[{"code":"OK","actual":{"note":"X-B"}}],"columns":[{"name":"sigla","secret":"X-B"}],"future":"X-B"}}`
 	var data map[string]any
 	json.Unmarshal([]byte(body), &data)
 	r := &mcp.CallToolResult{StructuredContent: data, Content: []mcp.Content{&mcp.TextContent{Text: body}}}
@@ -48,7 +48,7 @@ func TestHistory255(t *testing.T) {
 	}
 	for _, v := range []any{r.StructuredContent, r.Content} {
 		b, _ := json.Marshal(v)
-		if strings.Contains(string(b), "X-B") || !strings.Contains(string(b), "sigla") || !strings.Contains(string(b), "rowCount") {
+		if strings.Contains(string(b), "X-B") || !strings.Contains(string(b), "sigla") || strings.Contains(string(b), "rowCount") {
 			t.Error(string(b))
 		}
 	}

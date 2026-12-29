@@ -71,13 +71,13 @@ func (c Coordinator) readProfilePage(ctx context.Context, i orchestration.Identi
 
 type profilePage struct {
 	Profile
-	Schema, Status, SourceKind, ColumnsHash string
-	Origin                                  struct{ AssetID, BindingRef, Collection string }
-	UnitKind                                string
-	View                                    string
-	Offset, NextOffset                      *int
-	HasMore                                 *bool
-	Columns                                 []json.RawMessage
+	Schema, Status, SourceKind string
+	Origin                     struct{ AssetID, BindingRef, Collection string }
+	UnitKind                   string
+	View                       string
+	Offset, NextOffset         *int
+	HasMore                    *bool
+	Columns                    []json.RawMessage
 }
 
 func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, error) {
@@ -115,8 +115,5 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		return "", UnitError("ONB_UNIT_SCHEMA_CHANGED")
 	}
 	page.AssetID = page.Origin.AssetID
-	if unit.UnitRef == "table:0" && !batch && !projected && page.ColumnsHash != "" {
-		page.UnitRef, page.SchemaHash = "", page.ColumnsHash
-	}
 	return "UNIT", nil
 }

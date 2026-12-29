@@ -374,14 +374,18 @@ func TestSourceRevisionNewAsset(t *testing.T) {
 					checkErrorText(t, res, want)
 					return
 				}
-				if got := res.Content[0].(*mcp.TextContent).Text; got != want {
-					t.Fatalf("%s returned %s, want %s", tool, got, want)
-				}
-				var owner map[string]any
-				if err := json.Unmarshal([]byte(want), &owner); err != nil {
+				var actual, expected map[string]any
+				if err := json.Unmarshal([]byte(want), &expected); err != nil {
 					t.Fatal(err)
 				}
-				checkOwnerAndNext(t, res, owner)
+				// The read selector contains no confirmed column references.
+				if tool == read && recorded != "[]" {
+					delete(expected, "newColumns")
+				}
+				if got := res.Content[0].(*mcp.TextContent).Text; json.Unmarshal([]byte(got), &actual) != nil || !reflect.DeepEqual(actual, expected) {
+					t.Fatalf("%s returned %s, want %v", tool, got, expected)
+				}
+				checkOwnerAndNext(t, res, expected)
 			}
 			if tc.name == "oversize owner body" {
 				body, err := json.Marshal(map[string]any{"Arguments": prepareArgs})
@@ -397,7 +401,11 @@ func TestSourceRevisionNewAsset(t *testing.T) {
 				return
 			}
 			if tc.diagnostics != "" {
-				call(prepare, prepareArgs, true, problem)
+				expected := `{"code":"ONB_REVISION_CSV_INCOMPATIBLE","diagnostics":[{"code":"COLUMN_NOT_NEW","column":"amount","actual":"DECIMAL"}]}`
+				if tc.diagnostics == missing {
+					expected = `{"code":"ONB_REVISION_CSV_INCOMPATIBLE","diagnostics":[{"code":"MISSING_MAPPED_COLUMN","expected":"DECIMAL"},{"code":"NEW_COLUMN_DECISION_REQUIRED","actual":"STRING"},{"code":"NEW_COLUMN_DECISION_REQUIRED","actual":"DECIMAL"}]}`
+				}
+				call(prepare, prepareArgs, true, expected)
 				if prepares.Load() != 1 || reads.Load() != 0 {
 					t.Error("permanent incompatibility triggered another dispatch")
 				}

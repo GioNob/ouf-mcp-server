@@ -40,7 +40,7 @@ func TestProjected255(t *testing.T) {
 	// SourceUnitProfiles hashes Unit.structure, RowCsv hashes {schemaVersion,projection}.
 	u.SchemaHash = "sha256:" + strings.Repeat("a", 64)
 	pin.Unit = u
-	unit := csvObject{"view": "UNIT", "status": "READY", "recordModel": "ONE_ROW_ONE_SOURCE_OBJECT", "origin": csvObject{"assetId": pin.AssetID}, "profileId": u.ProfileID, "profileVersion": u.Version, "unitRef": u.UnitRef, "schemaHash": u.SchemaHash, "offset": 0, "columnCount": 2, "columns": []any{csvObject{"ordinal": 0, "name": "sigla", "dataType": "STRING"}}, "hasMore": true, "nextOffset": 1}
+	unit := csvObject{"headerConfirmed": true, "view": "UNIT", "status": "READY", "recordModel": "ONE_ROW_ONE_SOURCE_OBJECT", "origin": csvObject{"assetId": pin.AssetID}, "profileId": u.ProfileID, "profileVersion": u.Version, "unitRef": u.UnitRef, "schemaHash": u.SchemaHash, "offset": 0, "columnCount": 2, "columns": []any{csvObject{"ordinal": 0, "name": "sigla", "dataType": "STRING"}}, "hasMore": true, "nextOffset": 1}
 	if _, _, err := verifiedProfilePage(wire255(unit), pin.AssetID, u.ProfileID, &u, Profile{}, 0, 1, true); err != nil {
 		t.Error("UNIT", err)
 	}
@@ -339,7 +339,7 @@ func TestReaderOpen255(t *testing.T) {
 			}
 			return liveResponse(csvObject{"contract": "ouf.csv-reader-proofs.v1", "readerProofs": proofs, "source": source}), nil
 		case r.CapabilityID == "ouf.managed-source.preview":
-			return liveResponse(csvObject{"origin": csvObject{"assetId": pin["assetId"]}, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash, "unitRef": "table:0", "view": "UNIT", "status": "READY", "offset": 0, "columnCount": 3, "columns": []any{csvObject{"ordinal": 0, "name": "sigla"}}, "hasMore": true, "nextOffset": 1}), nil
+			return liveResponse(csvObject{"origin": csvObject{"assetId": pin["assetId"]}, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash, "unitRef": "table:0", "headerConfirmed": true, "view": "UNIT", "status": "READY", "offset": 0, "columnCount": 3, "columns": []any{csvObject{"ordinal": 0, "name": "sigla"}}, "hasMore": true, "nextOffset": 1}), nil
 		}
 		open = args
 		if len(args) != 8 || args["readerProofsContract"] != "ouf.csv-reader-proofs.v1" || args["batchId"] == nil || args["analysisId"] == nil || args["expectedRevision"] == nil {

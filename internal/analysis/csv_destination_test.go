@@ -17,7 +17,7 @@ func TestLegacyListIsNeverAChoice(t *testing.T) {
 	var s CSVSelection
 	s.offer(lists)
 	q := s.question("job", "")
-	if len(q.Options) != 1 || q.Options[0].Name != "" || len(q.LegacyNames) != 1 || q.LegacyNames[0] != "Scuole" {
+	if len(q.Options) != 1 || q.Options[0].Number != 0 || !q.LegacyLists {
 		t.Fatal(q)
 	}
 	d := CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle"}
@@ -27,7 +27,7 @@ func TestLegacyListIsNeverAChoice(t *testing.T) {
 	}
 	s.offer(mixed)
 	q = s.question("job", "")
-	if len(q.Options) != 2 || q.Options[0].Name != "Parchi" || len(q.LegacyNames) != 1 || !s.choose("job", q.Options[0].Token) || *s.Selected != d {
+	if len(q.Options) != 2 || q.Options[0].Number != 1 || !q.LegacyLists || !s.choose("job", q.Options[0].Token) || *s.Selected != d {
 		t.Fatal(q)
 	}
 }
@@ -58,7 +58,7 @@ func TestCSVVersionSelection(t *testing.T) {
 		fresh := a
 		fresh.BasePublicationRef = "bundle-c"
 		s = CSVSelection{Changed: true, Revision: 3}
-		s.offer([]CSVList{{Name: "Primo", Destination: fresh}})
+		s.offer([]CSVList{{Destination: fresh}})
 		if s.choose("job", token) || s.Selected != nil {
 			t.Fatal("stale answer")
 		}
@@ -110,7 +110,7 @@ func TestCSVVersionWait(t *testing.T) {
 
 func TestMixedDestinations780(t *testing.T) {
 	a, b, c := listed("A"), listed("B"), listed("C")
-	b.VisibleRows = -1
+	b.VisibleSince = "invalid"
 	lists, err := readCSVLists(wire255([]CSVList{a, b, c}))
 	if err == nil || len(lists) != 2 || lists[0].Destination != a.Destination || lists[1].Destination != c.Destination {
 		t.Fatal("valid siblings lost")

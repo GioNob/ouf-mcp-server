@@ -46,7 +46,7 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 		"onboardingVersionId": id, "runId": id, "nextLineageId": id, "nextHandoffId": id, "requestId": id,
 		"hasMore": true, "taskId": strings.Repeat("b", 64), "offset": 1, "columnCount": 3, "nextOffset": 16, "pageSize": 20, "limit": 10, "cursor": id, "nextCursor": id, "afterHandoffId": id,
 		"commandKey": id, "analysisId": strings.Repeat("a", 64),
-		"columns": []any{Object{"name": "tipologia", "distinctValuesComplete": false, "distinctValuesCursor": "opaque"}}, "result": Object{"requestId": id},
+		"headerConfirmed": true, "columns": []any{Object{"name": "tipologia", "distinctValuesComplete": false, "distinctValuesCursor": "opaque"}}, "result": Object{"requestId": id},
 		// Use an elapsed deadline so the timed rule can project a direct step.
 		"tasks": []any{
 			Object{"taskId": strings.Repeat("b", 64), "state": "READY"},

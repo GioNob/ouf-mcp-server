@@ -470,7 +470,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					for n, name := range src.Projection.Header[:end] {
 						cols = append(cols, map[string]any{"ordinal": n, "name": name, "invalidCount": 99, "keyEvidence": map[string]any{"scope": "FULL_PROFILE", "rows": 99, "distinct": 99, "nulls": 0}})
 					}
-					return batchDecisionOwnerReply(map[string]any{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": map[string]string{"assetId": unitAsset}, "unitRef": u.UnitRef, "profileId": u.ProfileID, "profileVersion": u.Version, "schemaHash": u.SchemaHash, "offset": 0, "columnCount": len(src.Projection.Header), "hasMore": end < len(src.Projection.Header), "nextOffset": end, "columns": cols})
+					return batchDecisionOwnerReply(map[string]any{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "headerConfirmed": true, "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": map[string]string{"assetId": unitAsset}, "unitRef": u.UnitRef, "profileId": u.ProfileID, "profileVersion": u.Version, "schemaHash": u.SchemaHash, "offset": 0, "columnCount": len(src.Projection.Header), "hasMore": end < len(src.Projection.Header), "nextOffset": end, "columns": cols})
 				}
 				t.Fatal("unexpected dispatch", r.CapabilityID)
 				return orchestration.GatewayResponse{}, analysis.ErrScope

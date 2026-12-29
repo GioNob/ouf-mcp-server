@@ -68,7 +68,7 @@ func (g *analysisSDKGateway) Execute(_ context.Context, r orchestration.GatewayR
 		columns[i] = map[string]any{"name": "tipologia", "ordinal": page.Offset + i}
 	}
 	end := page.Offset + len(columns)
-	body, _ := json.Marshal(map[string]any{"assetId": g.asset, "profileId": g.profile, "profileVersion": 1, "columnCount": 1024, "schemaHash": "sha256:" + strings.Repeat("a", 64), "view": "COLUMNS", "offset": page.Offset, "nextOffset": end, "hasMore": end < 1024, "columns": columns})
+	body, _ := json.Marshal(map[string]any{"assetId": g.asset, "profileId": g.profile, "profileVersion": 1, "columnCount": 1024, "schemaHash": "sha256:" + strings.Repeat("a", 64), "view": "COLUMNS", "headerConfirmed": true, "offset": page.Offset, "nextOffset": end, "hasMore": end < 1024, "columns": columns})
 	return orchestration.GatewayResponse{Status: 200, Body: body}, nil
 }
 func TestProfileAnalysisSDKClosedInputAndAuthoritativeProfile(t *testing.T) {

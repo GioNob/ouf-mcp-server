@@ -291,6 +291,7 @@ type Invocation struct {
 	CSVReviewRecovery  string
 	CSVSemanticBackoff time.Duration
 	TableContext       json.RawMessage
+	ProjectRevision    func([]byte) ([]byte, error)
 	BindFileReview     func(json.RawMessage) (json.RawMessage, error)
 	// Validate the projection receipt before recording its UUID for replay.
 	RowProjectRef    func([]byte) *uuid.UUID
@@ -344,6 +345,7 @@ type Result struct {
 }
 
 type Service struct {
+	PickerURL               string
 	ObserveBatchDecision    func(string, Identity)
 	ObserveTableReview      func(string, Identity)
 	AdmissionCallsPerMinute int
@@ -663,6 +665,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		IdempotencyKey: admissionKey, RequestHash: hex.EncodeToString(requestHash[:]), SemanticFingerprint: fingerprint,
 		FingerprintVersion: "v1", CorrelationID: in.CorrelationID, Window: in.Window, RetryThreshold: in.RetryThreshold, Maximum: in.Maximum,
 	})
+	projectFileAdmission(in, &admitted)
 	if err != nil {
 		return Result{AttemptState: admitted.AttemptState, Observation: admitted.Observation, AttemptID: admitted.AttemptID}, err
 	}
@@ -726,7 +729,14 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		// Keep the native wire protocol for UNIT, REVISION and Semantic.
 		response = exchangeResponse(response)
 	}
-	observation := ObserveOwner(response, callErr, time.Now())
+	receivedBytes := int64(len(response.Body))
+	// Compute the clock from all the original timing constraints, including
+	// nested receipts. Only the normalized problem can supply its code.
+	clockBody := response.Body
+	response = projectFileResponse(in, response, s.PickerURL)
+	clockResponse := response
+	clockResponse.Body = clockBody
+	observation := ObserveOwner(clockResponse, callErr, time.Now())
 	if link || ctx.Value(csvSearchRetry{}) == true {
 		// Persist the usable delay before a read or assessment can replay it.
 		op := CSVSearch
@@ -863,7 +873,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 		response.Problem = &Problem{Status: response.Status, Code: outcome.Code}
 	}
-	actual := Cost{ToolCalls: 1, ResultBytes: int64(len(response.Body))}
+	actual := Cost{ToolCalls: 1, ResultBytes: receivedBytes}
 	if in.CapabilityID == "ouf.semantic.search.batch" && callErr == nil && response.Problem == nil {
 		actual.DistinctObjects = publishedRevisionCount(response.Body)
 		if actual.DistinctObjects > in.Maximum.DistinctObjects {

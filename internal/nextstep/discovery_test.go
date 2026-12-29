@@ -23,7 +23,7 @@ func TestDiscoveryPlanDescribesOnlySchema(t *testing.T) {
 		return name == plan.ToolName && schema.Validate(asJSON(t, args)) == nil
 	}}
 	const id = "10000000-0000-4000-8000-000000000001"
-	owner := Object{"assetId": id, "profileId": id, "format": "CSV", "columns": []any{
+	owner := Object{"headerConfirmed": true, "assetId": id, "profileId": id, "format": "CSV", "columns": []any{
 		Object{"name": "fonte_rioneCircoscrizione", "type": "STRING", "distinctCount": 9, "dataAccessLabel": "OPEN",
 			"distinctValues": []any{"A", "A", "[REDACTED]", Object{"redacted": true, "value": "occulto"}, "B", "C", "D", "E", "F"}},
 		Object{"name": "codiceISTATComune", "distinctValues": []any{"occulto"}, "dataAccessLabel": "RESTRICTED"},
