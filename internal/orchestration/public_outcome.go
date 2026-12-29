@@ -9,16 +9,17 @@ import (
 )
 
 type RowDecision struct {
-	Status             string        `json:"status"`
-	HasExcluded        bool          `json:"hasExcluded"`
-	HasIdenticalCopies bool          `json:"hasIdenticalCopies"`
-	HasMoreQuestions   bool          `json:"hasMoreQuestions"`
-	Reasons            []string      `json:"reasons"`
-	KeyOrdinals        []int         `json:"keyOrdinals,omitzero"`
+	Status             string   `json:"status"`
+	HasExcluded        bool     `json:"hasExcluded"`
+	HasIdenticalCopies bool     `json:"hasIdenticalCopies"`
+	HasMoreQuestions   bool     `json:"hasMoreQuestions"`
+	Reasons            []string `json:"reasons"`
+	KeyOrdinals        []int    `json:"keyOrdinals,omitzero"`
 	// HeldRelations counts the links without a destination. Their rows are in.
-	HeldRelations *int64 `json:"heldRelations,omitempty"`
-	Questions          []RowQuestion `json:"questions"`
+	HeldRelations *int64        `json:"heldRelations,omitempty"`
+	Questions     []RowQuestion `json:"questions"`
 }
+
 // LinksNotice tells the person what stays out although every row is in.
 func (d RowDecision) LinksNotice() string {
 	if d.HeldRelations == nil || *d.HeldRelations == 0 {
