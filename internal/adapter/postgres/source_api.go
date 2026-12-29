@@ -146,7 +146,11 @@ func reserveSourceAPIRead(ctx context.Context, tx pgx.Tx, in orchestration.Admis
 		return nil, err
 	}
 	if busy {
-		return nil, orchestration.ErrSourceAPIBudget
+		// Only the holder can settle this read. Polling spends no attempts
+		// and does not change either the stored deadline or the owner floor.
+		if poll := now.Add(time.Duration(orchestration.PollIntervalSeconds) * time.Second); poll.After(b.NotBefore) {
+			b.NotBefore = poll
+		}
 	}
 	if !b.NotBefore.Add(in.AttemptTimeout).Before(b.Deadline) && now.Before(b.NotBefore) {
 		b.Deadline = b.NotBefore.Add(24 * time.Hour)
@@ -154,7 +158,7 @@ func reserveSourceAPIRead(ctx context.Context, tx pgx.Tx, in orchestration.Admis
 	if b.Exhausted || now.Before(b.NotBefore) {
 		return nil, &b
 	}
-	_, err = tx.Exec(ctx, `update ouf_mcp.source_api_read_budget set attempts=least(attempts+1,128),active_attempt=$6`+where, append(scope, in.AttemptID)...)
+	_, err = tx.Exec(ctx, `update ouf_mcp.source_api_read_budget set attempts=least(attempts+1,128),recovered_attempt=null,active_attempt=$6`+where, append(scope, in.AttemptID)...)
 	b.Attempts = min(b.Attempts+1, 128)
 	return &b, err
 }

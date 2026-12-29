@@ -242,10 +242,24 @@ func (e Engine) CSVOpeningDuplicate(args Object) Object {
 
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (station string, next Object) {
-	if r.State == "CHANGES_REQUESTED" && r.MeaningTargets != nil {
-		if r.TargetStop != "" {
-			return "BLOCKED", ManualBlock(r.TargetStop, "Non ho potuto verificare i significati richiesti. Controlla la pratica e i permessi nella pagina delle colonne.", "HUMAN_THS")
+	if r.TargetStop != "" && (r.TargetHeld || r.State == "IN_REVIEW" && !r.Due.After(e.clock()) && !r.ChallengeRenewable) {
+		msg := "Non ho potuto verificare i significati. Controlla la pratica e i permessi nella pagina delle colonne."
+		switch r.TargetStop {
+		case "INCOMPATIBLE":
+			msg = "Il significato scelto non è compatibile. Scegli un altro significato nella pagina delle colonne."
+		case "CATALOG_CHANGED":
+			msg = "Il catalogo è cambiato. Ricontrolla le scelte nella pagina delle colonne."
 		}
+		if r.TargetHeld || r.ReviewURL == "" || !e.clock().Before(r.ReviewEnd) {
+			return "BLOCKED", ManualBlock(r.TargetStop, msg, "HUMAN_THS")
+		}
+		defer func() {
+			if station == "THS" && next["action"] == "WAIT_FOR_HUMAN" {
+				setWaitMessage(next, need(msg))
+			}
+		}()
+	}
+	if r.State == "CHANGES_REQUESTED" && r.MeaningTargets != nil {
 		obs := Object{"deadline": end.UTC().Format(time.RFC3339Nano)}
 		if r.Due.After(e.clock()) {
 			obs["notBefore"] = r.Due.UTC().Format(time.RFC3339Nano)

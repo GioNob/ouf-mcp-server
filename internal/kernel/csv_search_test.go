@@ -77,6 +77,12 @@ func TestCSVSearchReceipt(t *testing.T) {
 	if msg := guidedBody(t, run(true)["userMessage"].(string)); msg != "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi." {
 		t.Fatal(msg)
 	}
+	receipt["truncated"] = true
+	fields++
+	if msg := guidedBody(t, run(true)["userMessage"].(string)); !strings.Contains(msg, "almeno 2 elementi") {
+		t.Fatal(msg)
+	}
+	delete(receipt, "truncated")
 	// The rows in quarantine inform the person and prove nothing. A count that
 	// is missing or wrong is not told, and the data stay readable.
 	const plainRead = "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi."

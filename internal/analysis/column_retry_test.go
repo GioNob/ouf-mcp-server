@@ -408,7 +408,7 @@ func TestASearchRefusedByOurOwnCheckNeverStopsThePractice(t *testing.T) {
 
 // The Gateway refuses an answer as a whole. Only the column that breaks it pays.
 func TestAnswerRefusedByTheGatewayIsAskedInSmallerGroups(t *testing.T) {
-	for _, problem := range []*orchestration.Problem{{Status: 502, Code: "SEM_BATCH_RESPONSE_INVALID"}, {Status: 422, Code: "SEM_BATCH_RESULT_TOO_LARGE"}} {
+	for _, problem := range []*orchestration.Problem{{Status: 502, Code: "SEM_BATCH_RESPONSE_INVALID"}, {Status: 422, Code: "SEM_BATCH_RESULT_TOO_LARGE"}, {Status: 422, Code: "SEM_BATCH_REQUEST_TOO_LARGE"}, {Status: 422, Code: "SEM_BATCH_REQUEST_FAILED"}, {Status: 400, Code: "SEM_BATCH_REQUEST_FAILED"}} {
 		t.Run(problem.Code, func(t *testing.T) { checkColumnRefusal(t, problem) })
 	}
 }

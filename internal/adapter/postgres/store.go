@@ -436,11 +436,15 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 		from ouf_mcp.budget_reservation r join ouf_mcp.tool_attempt a using(attempt_id) where r.attempt_id=$1 for update of r`, id).Scan(&windowID, &calls, &bytes, &objects, &state, &capability); err != nil {
 		return err
 	}
+	sourceAPIRead := orchestration.IsSourceAPIRead(capability)
+	if sourceAPIRead && state != "RESERVED" {
+		// A worker overtaken by recovery must not publish the body of its old read.
+		return orchestration.ErrIdempotencyOutcomeUnknown
+	}
 	if state == "RECONCILED" {
 		return tx.Commit(ctx)
 	}
-	sourceAPIRead := orchestration.IsSourceAPIRead(capability)
-	if (sourceAPIRead || capability == "ouf.source.api.prepare") && state != "RESERVED" {
+	if capability == "ouf.source.api.prepare" && state != "RESERVED" {
 		return errors.New("source API attempt already in recovery")
 	}
 	if obs := outcome.Observation(); obs.Reason != "" {

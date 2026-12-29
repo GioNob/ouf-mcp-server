@@ -39,6 +39,7 @@ type AuditPort interface {
 }
 type Result struct{ Claimed, Reconciled, StillUnknown, Unresolved int }
 type Service struct {
+	Now            func() time.Time
 	Store          Store
 	Owner          OwnerPort
 	Audit          AuditPort
@@ -59,6 +60,10 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	clock := s.Now
+	if clock == nil {
+		clock = time.Now
+	}
 	result := Result{Claimed: len(candidates)}
 	var first error
 	record := func(e error) {
@@ -71,7 +76,8 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 			return result, err
 		}
 		evidence, queryErr := s.Owner.QueryOutcome(ctx, OwnerQuery{candidate.BackendRequestID, candidate.Owner, candidate.CapabilityID, candidate.CorrelationID})
-		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Maintenance, Clock: func() time.Time { return now }, Err: queryErr,
+		received := clock()
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Maintenance, Clock: func() time.Time { return received }, Err: queryErr,
 			Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: evidence.Outcome}}})
 		switch decision.Action() {
 		case orchestration.Stop:
@@ -85,7 +91,7 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 				evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNKNOWN", OutcomeCode: "OWNER_QUERY_UNAVAILABLE"}
 				var hint interface{ RetryAfter() string }
 				if errors.As(queryErr, &hint) {
-					evidence.NotBefore, _ = orchestration.OwnerDue(nil, now, time.Time{}, hint.RetryAfter())
+					evidence.NotBefore, _ = orchestration.OwnerDue(nil, received, time.Time{}, hint.RetryAfter())
 				}
 			}
 		}

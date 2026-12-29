@@ -258,7 +258,8 @@ func TestSourceAPIReadResumesAfterEvidenceRecovery(t *testing.T) {
 		t.Fatalf("expired dispatch was not claimed: %v %v", claimed, err)
 	}
 	req.IdempotencyKey, req.AttemptID = uuid.NewString(), uuid.New()
-	if _, err := other.Reserve(ctx, req); !errors.Is(err, orchestration.ErrSourceAPIBudget) {
+	var wait *orchestration.SourceAPIReadBudget
+	if _, err := other.Reserve(ctx, req); !errors.As(err, &wait) || wait.Exhausted || !wait.NotBefore.After(time.Now()) {
 		t.Fatalf("admission while the original outcome was unknown: %v", err)
 	}
 	if err := other.ApplyOwnerEvidence(ctx, admission.AttemptID, worker, recovery.OwnerEvidence{BackendRequestID: backendID, Outcome: "UNKNOWN"}); err != nil {
@@ -370,5 +371,53 @@ func TestSourceAPICommandAfterRestart(t *testing.T) {
 	}
 	if err = store.AdvanceSourceAPI(ctx, i, key, key, time.Now()); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestUnresolvedSourceReadKeepsFloorAndFencesLateWorker(t *testing.T) {
+	ctx, s, m := controlStore(t)
+	req := controlRequest(m, uuid.NewString())
+	req.BudgetProfile, req.CapabilityID, req.OperationClass = "", "ouf.source.api.bindings.read", "READ"
+	req.SourceAPIReadKey, req.AttemptTimeout = hash64("restart"), 10*time.Second
+	a, err := s.Reserve(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, worker := uuid.NewString(), uuid.NewString()
+	if err = s.Dispatch(ctx, a.AttemptID, backend, req.AttemptTimeout, a.LockVersion); err != nil {
+		t.Fatal(err)
+	}
+	req.IdempotencyKey, req.AttemptID = uuid.NewString(), uuid.New()
+	var wait *orchestration.SourceAPIReadBudget
+	if _, err = s.Reserve(ctx, req); !errors.As(err, &wait) || wait.Exhausted || !wait.NotBefore.After(time.Now()) {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(time.Minute)
+	if _, err = s.MarkStaleAndClaim(ctx, now, now.Add(-time.Hour), worker, time.Minute, 100); err != nil {
+		t.Fatal(err)
+	}
+	floor := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	if _, err = s.pool.Exec(ctx, "update ouf_mcp.source_api_read_budget set not_before=$2 where active_attempt=$1", a.AttemptID, floor); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ApplyOwnerEvidence(ctx, a.AttemptID, worker, recovery.OwnerEvidence{BackendRequestID: backend, Outcome: "UNRESOLVED", OutcomeCode: recovery.ErrRouteUnavailable.Error()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Reserve(ctx, req); !errors.As(err, &wait) || !wait.NotBefore.Equal(floor) || wait.Attempts != 1 {
+		t.Fatal(err, wait)
+	}
+	if _, err = s.pool.Exec(ctx, "update ouf_mcp.source_api_read_budget set not_before=clock_timestamp() where recovered_attempt=$1 and active_attempt is null", a.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Reserve(ctx, req)
+	if err != nil || b.SourceAPIRead.Attempts != 2 {
+		t.Fatal(err, b)
+	}
+	if err = s.Reconcile(ctx, a.AttemptID, orchestration.Cost{}, orchestration.AttemptOutcome{Success: true}); !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) {
+		t.Fatal(err)
+	}
+	var active uuid.UUID
+	if err = s.pool.QueryRow(ctx, "select active_attempt from ouf_mcp.source_api_read_budget where tenant_id=$1", req.Identity.TenantID).Scan(&active); err != nil || active != b.AttemptID {
+		t.Fatal(err, active)
 	}
 }

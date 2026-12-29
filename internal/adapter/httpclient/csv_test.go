@@ -271,6 +271,9 @@ func TestCSVPrivatePin(t *testing.T) {
 					t.Error("changed private intent")
 				}
 			}
+			if r.Header.Get("X-Correlation-ID") == "exchange-stop" && r.Header.Get("Idempotency-Key") != "local" {
+				t.Error("a definitive stop travels with its key")
+			}
 			if r.Method != "POST" || r.URL.Path != route || r.Header.Get("X-OUF-Delegation") != "proof" {
 				t.Error("wrong private route", r.URL.Path)
 			}
@@ -482,6 +485,13 @@ func TestCSVPrivatePin(t *testing.T) {
 		if _, err := c.Execute(t.Context(), req, time.Second); err != nil {
 			t.Fatal(err)
 		}
+		if op == orchestration.RowPropose {
+			req.CorrelationID = "exchange-stop"
+			req.Arguments = []byte(`{"commandKey":"local","targetStop":"INCOMPATIBLE"}`)
+			if _, err := c.Execute(t.Context(), req, time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	// Ordinary API reads retain the original Gateway binding.
 	c.Client.Transport = csvTransport(func(r *http.Request) (*http.Response, error) {
@@ -495,5 +505,17 @@ func TestCSVPrivatePin(t *testing.T) {
 	api.CapabilityID = "ouf.source.api.read"
 	if out, err := c.Execute(t.Context(), api, time.Second); err != nil || out.Problem == nil || out.Problem.Status != 403 {
 		t.Fatal("API denial lost", err)
+	}
+}
+
+func TestTargetStopEnvelopeLimit(t *testing.T) {
+	c, _ := NewGateway("https://gateway.invalid/internal/capabilities/v1/execute", "fixture")
+	c.Client.Transport = csvTransport(func(r *http.Request) (*http.Response, error) {
+		t.Fatal("oversized request reached gateway")
+		return nil, nil
+	})
+	req := orchestration.GatewayRequest{Owner: "onboarding", OperationClass: "COMMAND", CapabilityID: "ouf.managed-source.onboarding.review.prepare", Identity: orchestration.Identity{ActorType: "HUMAN", Delegation: "test"}, RowOperation: orchestration.RowPropose, MaxResultBytes: 2 << 20, Arguments: []byte(`{"targetStop":"INCOMPATIBLE","padding":"` + strings.Repeat("x", 65536) + `"}`)}
+	if r, err := c.Execute(t.Context(), req, time.Second); err != nil || r.Status != 413 {
+		t.Error(err, r.Status)
 	}
 }

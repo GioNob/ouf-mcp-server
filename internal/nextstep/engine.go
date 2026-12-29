@@ -368,6 +368,19 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			obs = recoveryObservation(obs)
 		}
 	}
+	if !failed && (c.ToolName == "urban.object.search" || c.ToolName == "semantic.search") {
+		if items, ok := owner["items"].([]any); ok && len(items) == 0 && (owner["nextCursor"] != nil && owner["nextCursor"] != "" || owner["hasMore"] == true || owner["truncated"] == true) {
+			cursor, _ := owner["nextCursor"].(string)
+			if c.ToolName == "urban.object.search" && input != nil && input["canonicalType"] == nil && cursor != "" && cursor != input["cursor"] && (input["publicationRef"] == nil || owner["publicationRef"] == input["publicationRef"]) {
+				args := maps.Clone(input)
+				args["cursor"] = cursor
+				if e.Valid != nil && e.Valid(c.ToolName, args) {
+					return ensureProgress(c.ToolName, input, e.ownerNext(e.apiCall("UDP_NEXT_PAGE", c.ToolName, args), policy.Read, obs))
+				}
+			}
+			return e.ownerNext(ManualBlock("OWNER_RESULT_INVALID", "La ricerca è incompleta. La pagina è vuota, ma non posso verificare tutti i risultati.", "AGENT"), policy.Read, obs)
+		}
+	}
 	next := e.evaluate(c, policy, input, obs, failed)
 	if failed && obs["code"] == analysis.ErrCSVShape.Error() {
 		next = BatchBlock(analysis.ErrCSVShape.Error())
@@ -380,10 +393,16 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 				next = ManualBlock("OWNER_RESULT_INVALID", "Non posso verificare il numero di collegamenti.", "OPERATOR")
 			} else {
 				msg := csvLinksPlace
-				switch count {
-				case 0:
+				switch {
+				case owner["truncated"] == true && count == 0:
+					msg += "L'elenco dei collegamenti pubblici è incompleto."
+				case owner["truncated"] == true && count == 1:
+					msg += "C'è almeno un collegamento pubblico."
+				case owner["truncated"] == true:
+					msg += fmt.Sprintf("Ci sono almeno %d collegamenti pubblici.", count)
+				case count == 0:
 					msg += "Non ci sono collegamenti pubblici." + csvLinksAdvice
-				case 1:
+				case count == 1:
 					msg += "C’è un collegamento pubblico."
 				default:
 					msg += fmt.Sprintf("Ci sono %d collegamenti pubblici.", count)
@@ -398,14 +417,18 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			if count == "1" {
 				noun = " elemento."
 			}
-			msg := "I dati appena caricati sono consultabili. " + csvReadable + count + noun
+			amount := count
+			if owner["truncated"] == true {
+				amount = "almeno " + count
+			}
+			msg := "I dati appena caricati sono consultabili. " + csvReadable + amount + noun
 			if held := CSVHeldTold(owner); held > 0 {
 				// The count is what this person can read, not all the data.
 				objects := "oggetti"
 				if count == "1" {
 					objects = "oggetto"
 				}
-				msg = csvReadable + count + " " + objects + heldReceipt(held) + csvUpdateAdvice()
+				msg = csvReadable + amount + " " + objects + heldReceipt(held) + csvUpdateAdvice()
 			}
 			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		}

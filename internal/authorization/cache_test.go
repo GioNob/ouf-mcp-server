@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
 )
 
 type bundleSourceFixture struct {
@@ -286,4 +287,32 @@ func TestCacheFreshnessImmutabilityAndRevocation(t *testing.T) {
 	if !evaluate(pinned.Bundle, request.Identity, orchestration.ResourceContext{TenantID: "tenant-a", ResourceType: "capability"}, request.CapabilityID, request.OperationClass, now).Allowed {
 		t.Fatal("old pinned snapshot mutated")
 	}
+}
+
+type restartOutage struct{ calls int }
+
+func (s *restartOutage) FetchActive(context.Context) (ActivePolicyBundle, error) {
+	s.calls++
+	return ActivePolicyBundle{}, probe.Failure{Err: errors.New("IAM unavailable"), Hint: "172800"}
+}
+func TestRestartOneImmediateIAMCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := new(restartOutage)
+		for n := 1; n <= 2; n++ {
+			ctx, cancel := context.WithCancel(t.Context())
+			cache := NewCache(s)
+			go cache.Keep(ctx, 30*time.Second, func(error, bool) {})
+			synctest.Wait()
+			if s.calls != n || cache.Ready() {
+				t.Fatalf("restart %d calls %d", n, s.calls)
+			}
+			time.Sleep(20 * time.Hour)
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			if s.calls != n {
+				t.Fatalf("burst %d", s.calls)
+			}
+		}
+	})
 }

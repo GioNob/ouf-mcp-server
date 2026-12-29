@@ -564,3 +564,29 @@ func TestTableReviewBackoffFollowsFailures(t *testing.T) {
 	store.job.Effect.Stage = "CONTEXT"
 	pause(13, 5*time.Second)
 }
+
+type fullProvider struct {
+	matrixReviewStore
+	reservations int
+}
+
+func (s *fullProvider) BeginTableReviewEffect(context.Context, TableReviewJob, time.Time) error {
+	s.reservations++
+	return ErrBatchDispatchBudget
+}
+func TestMandateBeforeProviderSlot(t *testing.T) {
+	d, _, snap, i, ctx := interactiveCSV(t)
+	t.Setenv(TableCatalogSetting, d.CatalogHash)
+	now := time.Now()
+	view := d.Start.Mandate.BoundView()
+	view.State = "REVOKED"
+	obs := orchestration.ObserveOwner(attemptledger.Response(503, "OWNER_REQUEST_FAILED", "3600"), nil, now)
+	for name, g := range map[string]BatchMandateGateway{"revoked": tableReviewMandateCheck{view: view, onRead: func() {}}, "later": failedMandate{failure: &BatchMandateError{ownerDecision(orchestration.Mandate, obs, nil, now)}}} {
+		s := new(fullProvider)
+		s.job = TableReviewJob{Draft: d, Fence: uuid.NewString(), Until: now.Add(time.Minute)}
+		w := BatchWorker{Store: s, Manifest: snap, Mandates: g}
+		if _, err := w.runTableReviewEffect(ctx, d.AnalysisID, i, s.job.Until); err != nil || s.reservations != 0 || name == "revoked" && s.code != "MANDATE_REVOKED" || name == "later" && s.due.Before(now.Add(time.Hour)) {
+			t.Error(name, err, s.code, s.due.Sub(now), s.reservations)
+		}
+	}
+}

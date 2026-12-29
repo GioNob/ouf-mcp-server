@@ -217,3 +217,16 @@ func TestDoubtsToolIsAbsentWhenOff(t *testing.T) {
 		}
 	}
 }
+
+func TestDoubtsTruncationProjection(t *testing.T) {
+	raw := map[string]any{"contract": doubtsContract, "notice": false, "values": float64(300), "rows": float64(500), "columnsTruncated": true, "columns": []any{map[string]any{"values": float64(1), "rows": float64(1), "sample": "SECRET"}}}
+	out := projectDoubts(raw, false)
+	body, _ := json.Marshal(out)
+	if out["columnsTruncated"] != true || strings.Contains(string(body), "SECRET") {
+		t.Fatal(string(body))
+	}
+	raw["columnsTruncated"] = "SECRET"
+	if projectDoubts(raw, false) != nil {
+		t.Fatal("untyped flag")
+	}
+}

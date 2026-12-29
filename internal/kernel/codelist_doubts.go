@@ -102,5 +102,13 @@ func projectDoubts(raw nextstep.Object, notice bool) nextstep.Object {
 		}
 		columns = append(columns, out)
 	}
-	return nextstep.Object{"notice": due, "valueCount": raw["values"], "rowCount": raw["rows"], "doubts": columns}
+	result := nextstep.Object{"notice": due, "valueCount": raw["values"], "rowCount": raw["rows"], "doubts": columns}
+	if flag, present := raw["columnsTruncated"]; present {
+		truncated, ok := flag.(bool)
+		if !ok {
+			return nil
+		}
+		result["columnsTruncated"] = truncated
+	}
+	return result
 }

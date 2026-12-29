@@ -49,6 +49,13 @@ with plans as (
  ) w(payload,due) where w.due is not null and d.phase<>'BLOCKED'
  union all
  select w.payload from plans p join ouf_mcp.analysis_table_draft d using(analysis_id)
+ cross join lateral (values (case when d.row_class#>>'{pipeline,Stage}' is distinct from '8' then d.row_class#>'{pipeline,Retry}' end),
+ (d.row_class->'classRetry'),(d.row_class->'meaningRetry')) w(payload)
+ where d.phase='DRAFT' and d.reason_code='' and coalesce(w.payload->>'Stop','')=''
+ and coalesce(w.payload->>'Attempts','0')<>'0'
+ and nullif(w.payload->>'Due','0001-01-01T00:00:00Z') is not null
+ union all
+ select w.payload from plans p join ouf_mcp.analysis_table_draft d using(analysis_id)
  join ouf_mcp.analysis_table_item i using(analysis_id)
  cross join lateral (values (i.work,i.due_at),(i.effect,i.effect_due)) w(payload,due)
  where w.due is not null and i.claim_reason='' and d.phase<>'BLOCKED'
@@ -62,7 +69,7 @@ with plans as (
 ), clocks as (
  select 'CSV_TARGET_WAIT' code,coalesce((c->>'TargetWaitSince')::timestamptz,transaction_timestamp()-interval '24 hours') since,
  case when c->>'TargetIncident'='true' then 128 else 0 end attempts
- from heads where (c->>'TargetIncident'='true' or c ? 'TargetWaitSince') and coalesce(c->>'TargetStop','')='' and coalesce(c->>'State','')<>'HELD'
+ from heads where (c->>'TargetIncident'='true' or c ? 'TargetWaitSince') and coalesce(c->>'TargetHeld','false')<>'true' and coalesce(c->>'State','')<>'HELD'
  union all select 'CSV_VOCABULARY_WAIT',(c->>'VocabularyIncident')::timestamptz,128
  from heads where c ? 'VocabularyIncident' and not (c ? 'TargetWaitSince' or c ? 'TargetIncident') and coalesce(c->>'State','')<>'HELD'
  union all select 'MCP_ANALYSIS_WAIT',nullif(coalesce(j->>'started',j->>'Started'),'0001-01-01T00:00:00Z')::timestamptz,

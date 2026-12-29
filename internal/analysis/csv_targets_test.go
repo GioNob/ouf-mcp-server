@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -353,5 +354,114 @@ func TestColumnTermDetailsOptIn(t *testing.T) {
 	hit["unit"].(csvObject)["entries"] = []string{"CELLA_SENTINELLA"}
 	if _, err := q.decode(wire(), 262144); err == nil || strings.Contains(err.Error(), "CELLA_SENTINELLA") {
 		t.Fatal("unsafe unit")
+	}
+}
+
+func TestTargetStopDeliveryAfterRestart(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.invalid")
+	for name, reason := range map[string]string{"incompatible": "INCOMPATIBLE", "catalog": "CATALOG_CHANGED", "verification": "VERIFICATION_FAILED", "lost": "INCOMPATIBLE", "revoked": "INCOMPATIBLE"} {
+		t.Run(name, func(t *testing.T) {
+			o := newCardOwner(t, false)
+			o.recheck(previewObject(o.origin.Basis), nil)
+			o.attest(t, "CHANGES_REQUESTED")
+			m := o.page["meaningRefresh"].(map[string]any)
+			key, replacement := uuid.NewString(), uuid.NewString()
+			o.alternateKey = "urn:test:posti"
+			term := PublishedMatch{SemanticID: o.alternateKey, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: o.serve()}
+			o.active[term.SemanticID] = term
+			hash := strings.TrimPrefix(m["basisHash"].(string), "sha256:")
+			o.page["meaningTargets"] = csvObject{"contract": "ouf.csv.meaning-targets.v1", "requestId": key, "originRevision": 2, "originBasisHash": hash, "publicationSetId": term.PublicationSetID, "columns": []csvObject{{"ordinal": 2, "semanticId": term.SemanticID, "semanticVersion": term.SemanticVersion, "revisionId": term.RevisionID}}}
+			if _, err := o.step(nil); err != nil {
+				t.Fatal(err)
+			}
+			if reason == "CATALOG_CHANGED" {
+				o.publish()
+			}
+			sum, _ := o.c.Manifest.Checksum()
+			bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
+			send := bridge.execute
+			sent, reads := 0, 0
+			version := o.page["version"].(int)
+			bridge.execute = func(q orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if q.CapabilityID == csvRead {
+					reads++
+				}
+				if q.CapabilityID == "ouf.semantic.discovery.assess" {
+					if reason == "INCOMPATIBLE" {
+						return liveResponse(csvObject{"verdict": "INCOMPATIBLE", "reasonCodes": []string{"RANGE_MISMATCH"}}), nil
+					}
+					return liveResponse(csvObject{"secret": "PRIVATE"}), nil
+				}
+				if q.RowOperation == orchestration.RowPropose {
+					s := o.store.draft.Start
+					expected := csvObject{"practiceRef": s.CSV.Pin.PracticeRef, "analysisId": s.CSV.ModelID, "batchId": s.ID, "expectedVersion": version, "commandKey": key, "originRevision": 2, "originBasisHash": hash, "targetStop": reason}
+					if q.IdempotencyKey != key || q.CapabilityID != csvReview || Digest(previewObject(q.Arguments)) != Digest(expected) || reads == 0 || o.store.rev.TargetStop != reason {
+						t.Fatal("unfenced or invalid stop", string(q.Arguments))
+					}
+					reads = 0
+					sent++
+					if sent == 1 && name != "lost" {
+						return orchestration.GatewayResponse{Status: 503, RetryAfter: "120"}, nil
+					}
+					delete(o.page, "meaningTargets")
+					o.page["state"], o.page["version"], o.page["lockVersion"] = "IN_REVIEW", version+1, version+1
+					o.page["challengeId"] = replacement
+					o.page["reviewUrl"] = "https://ths.invalid/trusted-human/onboarding/?challenge=" + replacement
+					o.page["challengeStatus"], o.page["humanReviewPending"], o.page["expiresAt"] = "CREATED", true, time.Now().Add(time.Hour)
+					if name == "lost" {
+						return orchestration.GatewayResponse{}, context.DeadlineExceeded
+					}
+					return liveResponse(csvObject{"state": "TARGET_STOPPED", "targetStop": reason, "owner": "HUMAN_THS", "requestId": key, "replacementChallengeId": replacement}), nil
+				}
+				return send(q)
+			}
+			for range 8 {
+				o.store.restart(t)
+				o.store.rev.Due = time.Time{}
+				if name == "revoked" && o.store.rev.TargetStop != "" {
+					view := o.store.draft.Start.Mandate.BoundView()
+					view.State = "REVOKED"
+					o.ctx = WithBatchMandateGateway(o.ctx, tableReviewMandateCheck{view: view, onRead: func() {}})
+				}
+				_, err := o.c.followTargets(o.ctx, o.i, sum, o.store.draft, o.store.items, *o.store.rev)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if sent == 1 && name != "lost" && time.Until(o.store.rev.Due) < 119*time.Second {
+					t.Fatal("lost Retry-After", time.Until(o.store.rev.Due))
+				}
+				if o.store.rev.TargetStop != "" && o.store.rev.MeaningTargets != nil {
+					late := *o.store.rev
+					late.Serial++
+					late.TargetFits = append(late.TargetFits, csvCatalogFit{})
+					if o.store.rev.CanAdvance(late) {
+						t.Fatal("late positive checkpoint admitted during stop")
+					}
+					if o.store.rev.Admit(key, Digest(o.store.rev.MeaningTargets)) == nil {
+						t.Fatal("positive delivery admitted during stop")
+					}
+				}
+				if o.store.rev.State == "IN_REVIEW" {
+					break
+				}
+			}
+			got := o.store.rev
+			if name == "revoked" {
+				if sent != 0 || !got.TargetHeld {
+					t.Fatal("sent with revoked mandate", sent, got.TargetHeld)
+				}
+				if _, err := o.c.CSVStep(o.ctx, o.i, o.store.draft.Start, nil); err == nil {
+					t.Fatal("showed a revoked result")
+				}
+				return
+			}
+			want := 2
+			if name == "lost" {
+				want = 1
+			}
+			if sent != want || reads == 0 || got.TargetStop != reason || got.MeaningTargets != nil || got.State != "IN_REVIEW" || got.OwnerVersion != int64(version+1) {
+				t.Fatalf("posts %d reads %d state %s reason %s", sent, reads, got.State, got.TargetStop)
+			}
+		})
 	}
 }

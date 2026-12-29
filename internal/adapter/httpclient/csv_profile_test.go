@@ -209,3 +209,19 @@ func TestGatewayCSVBatchDiagnosticWire(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchSafeFailureWire(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{{422, "SEM_BATCH_RESULT_TOO_LARGE"}, {409, "SEM_BATCH_REQUEST_FAILED"}, {422, "SEM_BATCH_REQUEST_FAILED"}, {503, "SEM_BATCH_REQUEST_FAILED"}} {
+		c, _ := NewGateway("https://gateway.invalid/internal/capabilities/v1/execute", "fixture")
+		c.Client.Transport = csvTransport(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(`{"code":"` + tc.code + `","reason":"PRIVATE"}`))}, nil
+		})
+		out, err := c.Execute(t.Context(), orchestration.GatewayRequest{Owner: "semantic", CapabilityID: "ouf.semantic.search.batch", OperationClass: "READ", Arguments: json.RawMessage(`{}`)}, time.Second)
+		if err != nil || out.Problem == nil || out.Problem.Code != tc.code || len(out.Body) != 0 {
+			t.Error(tc, err, out.Problem, len(out.Body))
+		}
+	}
+}

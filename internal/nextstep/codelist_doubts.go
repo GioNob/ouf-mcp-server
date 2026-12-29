@@ -22,6 +22,10 @@ func (e Engine) doubtsNext(input, obs Object) Object {
 	if values == 1 {
 		found = fmt.Sprintf("C’è un valore dubbio, in %d righe.", rows)
 	}
+	if obs["columnsTruncated"] == true {
+		columns, _ := obs["doubts"].([]any)
+		found += fmt.Sprintf(" I dubbi riguardano almeno %d colonne. L'elenco è incompleto.", len(columns))
+	}
 	if e.CanDecideDoubts == nil || !e.CanDecideDoubts() {
 		return apiDone("DOUBTS_ASSIGNED", found+" Se ne occupa il responsabile dei vocabolari.", "SUCCEEDED")
 	}

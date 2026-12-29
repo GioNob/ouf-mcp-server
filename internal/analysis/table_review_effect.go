@@ -122,14 +122,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		job.Effect.Started = now
 	}
 	if err = VerifyTableMandate(call, job.Draft.Start); err != nil {
-		if checkpointErr := store.BeginTableReviewEffect(ctx, job, now); checkpointErr != nil {
-			if errors.Is(checkpointErr, ErrBatchDispatchBudget) {
-				job.Effect = prior
-				return finishTablePause(finish, &job, w.providerWait(), w.now())
-			}
-			return true, checkpointErr
-		}
-		// An unavailable authority is retryable only with a classified owner response.
+		// Finish is fenced independently. No provider dispatch was authorized.
 		return finishTableReviewFailure(finish, &job, mandateDecision(err), err, w.now())
 	}
 	resumeOp := orchestration.ResumeReview

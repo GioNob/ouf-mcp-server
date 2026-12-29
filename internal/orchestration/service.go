@@ -558,14 +558,14 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			admissionKey = "csv-review:" + strconv.Itoa(n) + ":" + a.CommandKey
 		}
 	}
-	if in.CSVProposalAttempt != 0 {
+	if in.CSVProposalAttempt != 0 || in.RowOperation == RowPropose && HasTargetStop(in.Arguments) {
 		// This local admission identifies a fenced transport attempt. The owner
 		// key and fingerprint on the wire remain identical across attempts.
 		var proposal struct {
 			CommandKey string
 			Basis      struct{ Contract string }
 		}
-		if in.CSVProposalAttempt < 1 || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || proposal.Basis.Contract != "ouf.row-model.v2" || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
+		if in.CSVProposalAttempt < 1 || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || !validProposalVariant(in, proposal.Basis.Contract) || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
 			return Result{}, ErrUnauthorized
 		}
 		if in.CSVProposalAttempt > 1 {
@@ -1052,4 +1052,53 @@ func normalize(v any, field string) any {
 	default:
 		return v
 	}
+}
+
+// HasTargetStop also detects mixed proposals before admission and sizing.
+func HasTargetStop(raw []byte) bool {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return false
+	}
+	for k := range obj {
+		if strings.EqualFold(k, "targetStop") {
+			return true
+		}
+	}
+	return false
+}
+
+func validProposalVariant(in Invocation, contract string) bool {
+	if !HasTargetStop(in.Arguments) {
+		return contract == "ouf.row-model.v2"
+	}
+	var fields map[string]json.RawMessage
+	var a struct {
+		PracticeRef, AnalysisID, BatchID, CommandKey, OriginBasisHash, TargetStop string
+		OriginRevision, ExpectedVersion                                           int64
+	}
+	if !strictjson.Valid(in.Arguments) || json.Unmarshal(in.Arguments, &fields) != nil || len(fields) != 8 || json.Unmarshal(in.Arguments, &a) != nil {
+		return false
+	}
+	for _, key := range []string{"practiceRef", "analysisId", "batchId", "commandKey", "originRevision", "originBasisHash", "targetStop", "expectedVersion"} {
+		if fields[key] == nil {
+			return false
+		}
+	}
+	for _, v := range []string{a.PracticeRef, a.AnalysisID, a.CommandKey} {
+		id, err := uuid.Parse(v)
+		if err != nil || id == uuid.Nil || id.String() != v {
+			return false
+		}
+	}
+	for _, v := range []string{a.OriginBasisHash, a.BatchID} {
+		if _, err := hex.DecodeString(v); err != nil || len(v) != 64 || v != strings.ToLower(v) {
+			return false
+		}
+	}
+	return a.OriginRevision > 0 && a.ExpectedVersion > 0 && in.Resource.ResourceType == "source" && in.Resource.ResourceID != "" && in.Resource.Attributes["onboardingVersionId"] == a.PracticeRef && ValidTargetStop(a.TargetStop)
+}
+
+func ValidTargetStop(reason string) bool {
+	return reason == "INCOMPATIBLE" || reason == "CATALOG_CHANGED" || reason == "VERIFICATION_FAILED"
 }

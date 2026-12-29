@@ -66,6 +66,8 @@ func TestMigrationHistory(t *testing.T) {
 		"05580d81f8d2da55ced7499c2dcda1eadc973488ad93d6fd693fe898cb92b695",
 		// 040: share a slow provider slot across transport fences.
 		"9fe8556bdc313fa29b5f32e5b78af959e01e18e9d0cf9da559a5dac698e54407",
+		// 041: reconcile recovered source reads without releasing newer attempts.
+		"c97d2b451ae7b3741989777e0e102b2bdab095a2f6ef4b66e4dc9a6342cf3468",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

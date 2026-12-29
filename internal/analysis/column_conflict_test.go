@@ -13,6 +13,7 @@ import (
 func TestColumnSearchConflictOnTheSameCatalog(t *testing.T) {
 	for name, refusal := range map[string]orchestration.Problem{
 		"conflict": {Status: 409, Code: TableAssessBindingStale},
+		"gateway":  {Status: 409, Code: "SEM_BATCH_REQUEST_FAILED"},
 		"untyped":  {Status: 409},
 		"missing":  {Status: 404, Code: "SEMANTIC_REFERENCE_NOT_FOUND"},
 	} {

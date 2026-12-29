@@ -93,12 +93,15 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 	r, err := w.call(ctx, i, sum, BatchWork{Epoch: d.Start.Epoch, Stage: BatchPublished}, BatchTool, raw, "", limits.RequestBytes, limits.ResponseBytes, int64(len(q.Intents)*columnHits))
 	obs := r.Observation
 	switch {
-	case obs.Status == 413 || obs.Status == 422 && obs.Code == "SEM_BATCH_RESULT_TOO_LARGE" || errors.Is(err, orchestration.ErrResultLimit) || int64(len(r.Body)) > limits.ResponseBytes:
+	case obs.Status == 413 || obs.Status == 422 && (obs.Code == "SEM_BATCH_RESULT_TOO_LARGE" || obs.Code == "SEM_BATCH_REQUEST_TOO_LARGE") || errors.Is(err, orchestration.ErrResultLimit) || int64(len(r.Body)) > limits.ResponseBytes:
 		return nil, errSplitColumns
 	case obs.Code == orchestration.ColumnAnswerInvalid:
 		return nil, errUnreadableColumns
-	case catalogConflict(obs) || obs.Status == 409 && (obs.Code == "SEM_BATCH_CATALOG_CHANGED" || obs.Code == "CATALOG_CHANGED"):
+	case !orchestration.DiscoveryMaintenance(obs.Status, obs.Code) && (obs.Status == 409 || catalogConflict(obs)):
 		return nil, ErrTableAssessBindingStale
+	case (obs.Status == 400 || obs.Status == 422) && (obs.Code == "SEM_BATCH_REQUEST_FAILED" || obs.Code == "OWNER_REQUEST_FAILED"):
+		// Isolate a rejected request without inferring size or incompatibility.
+		return nil, errUnreadableColumns
 	case err != nil || r.Problem != nil || obs.Status >= 400:
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Result: r, Err: passing(r, err)})
 		return nil, attemptFailure(decision, err)

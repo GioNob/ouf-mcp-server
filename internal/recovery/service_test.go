@@ -6,6 +6,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -74,7 +75,9 @@ func (ownerWait) RetryAfter() string { return "172800" }
 func TestRecoveryKeepsOwnerFloorAcross48Hours(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	store := &fakeStore{candidate: Candidate{uuid.New(), "backend-1", "udp", "cap", "corr"}}
-	result, err := service(store, fakeOwner{err: ownerWait{errors.New("down")}}).RunOnce(t.Context(), now)
+	w := service(store, fakeOwner{err: ownerWait{errors.New("down")}})
+	w.Now = func() time.Time { return now }
+	result, err := w.RunOnce(t.Context(), now)
 	if err != nil || result.StillUnknown != 1 || !store.applied[0].NotBefore.Equal(now.Add(48*time.Hour)) {
 		t.Fatal(result, store.applied, err)
 	}
@@ -110,4 +113,27 @@ func TestMismatchedEvidenceCannotResolveAttempt(t *testing.T) {
 	if !errors.Is(err, ErrInvalidOwnerEvidence) || len(store.applied) != 0 {
 		t.Fatalf("err=%v", err)
 	}
+}
+
+type delayedLookup struct{}
+
+func (delayedLookup) QueryOutcome(context.Context, OwnerQuery) (OwnerEvidence, error) {
+	time.Sleep(4 * time.Second)
+	return OwnerEvidence{}, ownerWait{errors.New("down")}
+}
+func TestRecoveryDelayPerResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := new(recoveryQueue)
+		w := service(&store.fakeStore, fakeOwner{})
+		w.Store, w.Owner = store, delayedLookup{}
+		start := time.Now()
+		if _, err := w.RunOnce(t.Context(), start); err != nil || len(store.applied) != 2 {
+			t.Fatal(err)
+		}
+		for i, e := range store.applied {
+			if !e.NotBefore.Equal(start.Add(48*time.Hour + time.Duration(i+1)*4*time.Second)) {
+				t.Errorf("item %d: %s", i, e.NotBefore.Sub(start))
+			}
+		}
+	})
 }

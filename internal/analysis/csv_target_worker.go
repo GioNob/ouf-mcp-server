@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -23,7 +24,7 @@ func (r CSVRevision) followCard() bool {
 	case "VERIFYING", "IN_REVIEW", "PASS":
 		return true
 	case "CHANGES_REQUESTED":
-		return r.MeaningTargets != nil && r.TargetStop == ""
+		return r.MeaningTargets != nil && !r.TargetHeld
 	case CSVPrepared, CSVUncertain:
 		return r.RefreshedBy != ""
 	}
@@ -54,7 +55,8 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 		if err := store.SaveCSV(ctx, IdentityScope(i), sum, d, &r, next); err != nil {
 			return time.Time{}, err
 		}
-		if next.TargetStop != "" {
+		r = next
+		if next.TargetHeld || next.MeaningTargets == nil {
 			return time.Time{}, nil
 		}
 		return maxTime(time.Now(), next.Due), nil
@@ -64,20 +66,37 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 			return time.Time{}, ctx.Err()
 		}
 		next := r
-		decision := ownerDecision(orchestration.ReadOwner, orchestration.OwnerObservation{}, err, time.Now())
+		cause := err
+		if errors.Is(err, errTargetIncompatible) || errors.Is(err, errTargetCatalog) {
+			cause = ErrProfile
+		}
+		decision := ownerDecision(orchestration.ReadOwner, orchestration.OwnerObservation{}, cause, time.Now())
 		if decision.Action() == orchestration.Wait {
 			now := time.Now().UTC()
 			next.pause(now, decision)
 			return save(next)
 		}
-		next.TargetStop = TableErrorCode(err)
-		if next.TargetStop == "" {
-			next.TargetStop = ErrConflict.Error()
+		next.TargetWaitSince, next.TargetIncident, next.Due = time.Time{}, false, time.Time{}
+		if next.TargetStop != "" {
+			next.TargetHeld = true
+		} else {
+			next.TargetStop = "VERIFICATION_FAILED"
+			switch {
+			case errors.Is(err, errTargetIncompatible):
+				next.TargetStop = "INCOMPATIBLE"
+			case errors.Is(err, errTargetCatalog):
+				next.TargetStop = "CATALOG_CHANGED"
+			case errors.Is(err, orchestration.ErrUnauthorized), errors.Is(err, ErrScope):
+				next.TargetHeld = true
+			}
 		}
 		return save(next)
 	}
 	if err := c.csvAuthority(ctx, i, d.Start); err != nil {
 		return fail(err)
+	}
+	if r.TargetStop != "" {
+		return c.deliverTargetStop(ctx, i, sum, d, r, save, fail)
 	}
 	if err := c.currentTargets(ctx, i, sum, d.Start, r); err != nil {
 		return fail(err)
@@ -87,7 +106,10 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 		return fail(err)
 	}
 	t := r.MeaningTargets
-	if pin.Catalog.PublicationSetID != t.PublicationSetID || d.RowClass.ClassRef != r.MeaningOffers.RowClassRef || len(items) != len(r.MeaningOffers.Columns) {
+	if pin.Catalog.PublicationSetID != t.PublicationSetID {
+		return fail(errTargetCatalog)
+	}
+	if d.RowClass.ClassRef != r.MeaningOffers.RowClassRef || len(items) != len(r.MeaningOffers.Columns) {
 		return fail(ErrEpochChanged)
 	}
 	if !sameCSVPin(pin, d.Start.CSV.Pin) {
@@ -200,6 +222,9 @@ func (c Coordinator) targetFit(ctx context.Context, i orchestration.Identity, su
 	if err != nil {
 		return zero, err
 	}
+	if candidate.Verdict == "INCOMPATIBLE" {
+		return zero, errTargetIncompatible
+	}
 	if candidate.Verdict != "FIT" || !b.validTerms(candidate, &pub) || !b.completeTerms(candidate) || !slices.Equal(candidate.Path, target.Path) || term.Definition.VocabularyRef != "" && !candidate.requiresCodelist() {
 		return zero, ErrProfile
 	}
@@ -278,4 +303,87 @@ func (r CSVRevision) answersTargets(next CSVRevision) bool {
 		}
 	}
 	return true
+}
+
+var errTargetIncompatible = errors.New("INCOMPATIBLE")
+var errTargetCatalog = errors.New("CATALOG_CHANGED")
+
+// A stop owns the same request as the positive proposal. SaveCSV compares
+// the serial under the draft lock before we can spend a transport attempt.
+// Every pass, including after a lost response, starts with a practice read.
+func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, r CSVRevision, save func(CSVRevision) (time.Time, error), fail func(error) (time.Time, error)) (time.Time, error) {
+	s := d.Start
+	pin := s.CSV.Pin
+	t := r.MeaningTargets
+	if !orchestration.ValidTargetStop(r.TargetStop) {
+		return time.Time{}, ErrConflict
+	}
+	page, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, pin, true)
+	if err != nil {
+		return fail(err)
+	}
+	var state struct {
+		State, ChallengeID, ReviewURL string
+		Version, Revision             int64
+		MeaningTargets                json.RawMessage
+	}
+	if !ValidEvidenceJSON(page.Body) || json.Unmarshal(page.Body, &state) != nil {
+		return fail(ErrProfile)
+	}
+	if state.State == "IN_REVIEW" && r.TargetDispatches > 0 && state.Version > r.OwnerVersion && state.Revision == t.OriginRevision && state.MeaningTargets == nil {
+		// A successful POST alone never supplies a public link. Adopt the
+		// replacement only through the usual scoped receipt and basis checks.
+		if r.TargetReplacement != "" && (state.ChallengeID != "" && state.ChallengeID != r.TargetReplacement || state.ReviewURL != "" && !orchestration.CSVChallengeLink(state.ReviewURL, r.TargetReplacement)) {
+			return fail(ErrConflict)
+		}
+		next := r
+		next.MeaningTargets = nil
+		next.TargetFits = nil
+		if err = next.review(pin, page.Body); err != nil {
+			return fail(err)
+		}
+		if err = c.csvAuthority(ctx, i, s); err != nil {
+			return fail(err)
+		}
+		next.Due, next.TargetWaitSince, next.TargetIncident, next.ConsecutiveFailures = time.Time{}, time.Time{}, false, 0
+		return save(next)
+	}
+	current := r
+	if err = current.review(pin, page.Body); err != nil {
+		return fail(err)
+	}
+	if current.State != "CHANGES_REQUESTED" || current.OwnerVersion != r.OwnerVersion || r.TargetReplacement != "" || current.Closed() {
+		return fail(ErrConflict)
+	}
+	if err = c.csvAuthority(ctx, i, s); err != nil {
+		return fail(err)
+	}
+	args := csvObject{"practiceRef": pin.PracticeRef, "analysisId": s.CSV.ModelID, "batchId": s.ID, "expectedVersion": r.OwnerVersion,
+		"commandKey": t.RequestID, "originRevision": t.OriginRevision, "originBasisHash": t.OriginBasisHash, "targetStop": r.TargetStop}
+	next := r
+	next.TargetDispatches++
+	next.Due = time.Now().UTC().Add(11 * time.Second)
+	if _, err = save(next); err != nil {
+		return time.Time{}, err
+	}
+	next.Serial++
+	result, err := c.csvRequest(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, next.TargetDispatches, false, pin)
+	if err != nil || result.Problem != nil || result.Replay || result.Observation.Status != 200 {
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Propose, Result: result, Err: passing(result, err)})
+		if decision.Action() == orchestration.Wait {
+			return fail(&BatchMandateError{decision})
+		}
+		if decision.Action() == orchestration.ReadReceipt {
+			return next.Due, nil
+		}
+		return fail(ErrConflict)
+	}
+	var receipt struct{ State, Owner, TargetStop, RequestID, ReplacementChallengeID string }
+	_, ok := closedFields(result.Body, "state", "requestId", "owner", "targetStop", "replacementChallengeId")
+	if !ok || !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &receipt) != nil || receipt.State != "TARGET_STOPPED" || receipt.Owner != "HUMAN_THS" || receipt.RequestID != t.RequestID || receipt.TargetStop != r.TargetStop || !CanonicalUUID(receipt.ReplacementChallengeID) {
+		// The effect may already be committed. Reconcile from the practice.
+		return next.Due, nil
+	}
+	next.TargetReplacement, next.Due = receipt.ReplacementChallengeID, time.Time{}
+	return save(next)
 }

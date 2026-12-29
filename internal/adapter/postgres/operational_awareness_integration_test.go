@@ -153,3 +153,48 @@ func TestSystemStatusIsTenantScopedAndSafe(t *testing.T) {
 		t.Fatalf("tenant isolation failed: %s", other)
 	}
 }
+
+func TestDraftRetryIncidentWithoutWorker(t *testing.T) {
+	ctx, store, scope, _, id, _, _, _ := csvDraftFixture(t, true, true)
+	since := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	check := func(row analysis.TableRowClass, want int) {
+		t.Helper()
+		if _, err := store.pool.Exec(ctx, "update ouf_mcp.analysis_table_draft set row_class=$2,due_at=null where analysis_id=$1", id, row); err != nil {
+			t.Fatal(err)
+		}
+		for _, tenant := range []string{scope.Tenant, uuid.NewString()} {
+			raw, err := store.SystemStatus(ctx, orchestration.Identity{TenantID: tenant})
+			var status selfStatus
+			if err != nil || json.Unmarshal(raw, &status) != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, item := range status.Incidents {
+				if item.DetailCode == "MCP_ANALYSIS_WAIT" {
+					count++
+					if !item.CreatedAt.Equal(since) {
+						t.Fatal(item)
+					}
+				}
+			}
+			if tenant != scope.Tenant {
+				want = 0
+			}
+			if count != want || count > 0 && !status.ActionRequired {
+				t.Fatal(string(raw))
+			}
+		}
+	}
+	retry := analysis.CSVMeaningRetry{Started: since, Due: time.Now().Add(-time.Minute), Attempts: 9}
+	p := &analysis.CSVPipeline{Stage: 4, Retry: retry}
+	check(analysis.TableRowClass{Pipeline: p}, 1)
+	check(analysis.TableRowClass{ClassRetry: &retry}, 1)
+	check(analysis.TableRowClass{MeaningRetry: &retry}, 1)
+	check(analysis.TableRowClass{Pipeline: p, ClassRetry: &retry, MeaningRetry: &retry}, 1)
+	p.Stage = 8
+	retry.Stop = "MANDATE_REVOKED"
+	check(analysis.TableRowClass{Pipeline: p, ClassRetry: &retry}, 0)
+	p.Stage = 4
+	p.Retry.Attempts = 0
+	check(analysis.TableRowClass{Pipeline: p}, 0)
+}

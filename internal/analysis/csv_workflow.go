@@ -288,6 +288,8 @@ func (r CSVRevision) transition(next string) bool {
 	}
 
 	switch r.State {
+	case "CHANGES_REQUESTED":
+		return next == "IN_REVIEW" && r.TargetStop != "" && r.TargetDispatches > 0 && !r.TargetHeld
 	case "VERIFYING":
 		return next == "PASS" || next == "BLOCKED"
 	case "PASS", "BLOCKED", "IN_REVIEW":
@@ -930,6 +932,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 		}
 	}()
+	if prev != nil && prev.MeaningTargets != nil {
+		if err := VerifyTableMandate(ctx, s); err != nil {
+			return zero, err
+		}
+	}
 	if prev != nil && (prev.MeaningTargets != nil || prev.RefreshedBy != "" && (prev.State == CSVPrepared || prev.State == CSVUncertain) && ctx.Value(targetWorkerKey{}) == nil) {
 		if cmd != nil {
 			return zero, ErrConflict

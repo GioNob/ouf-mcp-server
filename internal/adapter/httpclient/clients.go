@@ -224,8 +224,10 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			return orchestration.GatewayResponse{}, errors.New("managed upload requires a verified stream or exact handoff")
 		}
 	}
-	// The receipt lookup has no exchange route. The ordinary one requires the attempt key.
-	keyless := in.CodelistExchange && in.RowOperation != orchestration.RowReconcile
+	// The receipt lookup has no exchange route. The ordinary one requires the attempt key,
+	// and so does a definitive stop of the chosen meanings on either channel.
+	keyless := in.CodelistExchange && in.RowOperation != orchestration.RowReconcile &&
+		!(in.RowOperation == orchestration.RowPropose && orchestration.HasTargetStop(in.Arguments))
 	var body []byte
 	if keyless && in.OperationClass == "READ" {
 		in.IdempotencyKey = ""
@@ -266,6 +268,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	// The private v2 exchange uses 2 MiB for both directions.
 	if csv && in.RowOperation == orchestration.RowPropose || in.CodelistV2 && in.CodelistExchange {
 		maxEnvelope = 2 << 20
+	}
+	if csv && in.RowOperation == orchestration.RowPropose && orchestration.HasTargetStop(in.Arguments) {
+		maxEnvelope = 65536
 	}
 	if csv && in.MaxResultBytes > 2<<20 {
 		return orchestration.GatewayResponse{}, orchestration.ErrResultLimit
@@ -635,6 +640,20 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 				len(fields) != 1 && (len(fields) != 2 || string(fields["reason"]) != `"Risultati non conformi agli intenti, ai lettori o ai dettagli richiesti."`) {
 				p.Code = ""
 			}
+		}
+		if in.CapabilityID == "ouf.semantic.search.batch" {
+			// Only a closed diagnostic and the transport delay may leave this route.
+			code := p.Code
+			switch code {
+			case "SEM_BATCH_REQUEST_FAILED", "SEM_BATCH_RESULT_TOO_LARGE", "SEM_BATCH_REQUEST_TOO_LARGE", "SEM_BATCH_RATE_LIMITED", orchestration.DiscoveryFrameWait, orchestration.ColumnAnswerInvalid, "SEM_BATCH_CATALOG_CHANGED", "CATALOG_CHANGED", "SEMANTIC_REFERENCE_NOT_FOUND", analysis.TableAssessBindingStale:
+				if !analysis.ValidEvidenceJSON(out.Body) {
+					code = ""
+				}
+			default:
+				code = ""
+			}
+			p = orchestration.Problem{Code: code, PolicyVersion: p.PolicyVersion}
+			out.Body = nil
 		}
 		// On the pinned Semantic routes a typed miss identifies a resource.
 		// An absent route (including an untyped 404) remains inactive.

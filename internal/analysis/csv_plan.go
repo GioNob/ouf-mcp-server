@@ -86,6 +86,9 @@ type CSVRevision struct {
 	TargetWaitSince   time.Time                      `json:",omitzero"`
 	TargetIncident    bool                           `json:",omitempty"`
 	MeaningHint       string                         `json:",omitempty"`
+	TargetDispatches  int                            `json:",omitempty"`
+	TargetReplacement string                         `json:",omitempty"`
+	TargetHeld        bool                           `json:",omitempty"`
 	TargetStop        string                         `json:",omitempty"`
 	TargetFits        []csvCatalogFit                `json:",omitempty"`
 	RefreshedBy       string                         `json:",omitempty"`
@@ -214,14 +217,34 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	if r.MeaningTargets == nil && next.MeaningTargets != nil && (next.State != "CHANGES_REQUESTED" || len(next.Feedback) != 0 || next.Delivery != CSVReceived || next.Revision != next.MeaningTargets.OriginRevision || strings.TrimPrefix(next.BasisHash, "sha256:") != next.MeaningTargets.OriginBasisHash) {
 		return false
 	}
+	reopened := r.MeaningTargets != nil && r.TargetStop != "" && r.TargetDispatches > 0 && next.State == "IN_REVIEW" && next.MeaningTargets == nil && next.OwnerVersion > r.OwnerVersion
 	if r.MeaningTargets != nil {
-		if Digest(r.MeaningTargets) != Digest(next.MeaningTargets) || r.TargetStop != "" || len(next.TargetFits) < len(r.TargetFits) || len(next.TargetFits) > len(r.MeaningTargets.Columns) || Digest(r.TargetFits) != Digest(next.TargetFits[:len(r.TargetFits)]) && len(r.TargetFits) > 0 {
+		if r.TargetHeld || next.TargetDispatches < r.TargetDispatches || next.TargetDispatches > r.TargetDispatches+1 ||
+			r.TargetStop != "" && next.TargetStop != r.TargetStop || next.TargetStop != "" && !orchestration.ValidTargetStop(next.TargetStop) ||
+			next.TargetDispatches > r.TargetDispatches && (r.TargetStop == "" || r.TargetReplacement != "" || next.Due.IsZero() || reopened) ||
+			r.TargetReplacement != "" && r.TargetReplacement != next.TargetReplacement ||
+			next.TargetReplacement != "" && (!CanonicalUUID(next.TargetReplacement) || r.TargetDispatches == 0) {
 			return false
 		}
+		if reopened {
+			if next.Revision != r.Revision || next.TargetHeld || len(next.TargetFits) != 0 {
+				return false
+			}
+		} else {
+			// A terminal decision freezes the positive checks, even for
+			// a worker that has since reloaded the current serial.
+			n := len(r.TargetFits)
+			if Digest(r.MeaningTargets) != Digest(next.MeaningTargets) ||
+				len(next.TargetFits) < n || len(next.TargetFits) > len(r.MeaningTargets.Columns) ||
+				next.TargetStop != "" && len(next.TargetFits) != n ||
+				n > 0 && Digest(r.TargetFits) != Digest(next.TargetFits[:n]) {
+				return false
+			}
+		}
 	}
-	progress := r.transition(next.State)
+	progress := reopened || r.transition(next.State)
 	if r.MeaningTargets != nil && r.State == "CHANGES_REQUESTED" && next.State == r.State && next.OwnerVersion == r.OwnerVersion {
-		progress = next.TargetStop != "" || len(next.TargetFits) == len(r.TargetFits)+1 || next.Due.After(r.Due)
+		progress = next.TargetStop != "" && (r.TargetStop == "" || next.TargetDispatches > r.TargetDispatches || next.TargetReplacement != r.TargetReplacement || next.TargetHeld || next.Attempts > r.Attempts) || len(next.TargetFits) == len(r.TargetFits)+1 || next.Due.After(r.Due)
 	}
 	if r.State == "PASS" && next.State == "PASS" && next.OwnerVersion == r.OwnerVersion && next.Receipt == r.Receipt {
 		progress = next.Comparing() && next.Due.After(r.Due) && next.Releases == r.Releases ||
