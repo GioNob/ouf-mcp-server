@@ -34,7 +34,7 @@ func TestChatbotExamples(t *testing.T) {
 		t.Fatal(e)
 	}
 	names := strings.Fields(string(raw))
-	if len(names) != 124 {
+	if len(names) != 130 {
 		t.Fatal(len(names))
 	}
 	for i := 1; i < len(names); i += 2 {
@@ -78,7 +78,14 @@ func TestChatbotExamples(t *testing.T) {
 					exerciseOwner(t, name, body)
 					return
 				}
-				want := Digest(obj)
+				waiting := name == "csv-header-pending"
+				expected := previewObject(body)
+				if waiting {
+					// The rail composes the message and the next step for the person.
+					delete(expected, "next")
+					delete(expected, "userMessage")
+				}
+				want := Digest(expected)
 				var inject func(any)
 				inject = func(v any) {
 					switch val := v.(type) {
@@ -95,6 +102,10 @@ func TestChatbotExamples(t *testing.T) {
 				}
 				inject(obj)
 				got := fileprivacy.Profile(obj)
+				if waiting {
+					got = fileprivacy.ProfileRead(obj, csvObject{"assetId": obj["assetId"], "profileId": obj["profileId"]},
+						"https://ouf.example/trusted-human/managed-files/")
+				}
 				if Digest(got) != want {
 					t.Error("profile lost fields or exposed unknown fields")
 				}
