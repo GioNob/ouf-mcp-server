@@ -117,7 +117,7 @@ func TestStoreFaultFromTheDriver(t *testing.T) {
 	}
 	line := newDatabaseLine(t, net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))))
 	host, port, _ := net.SplitHostPort(line.Addr().String())
-	dsn := "postgres://" + config.User + ":" + config.Password + "@" + net.JoinHostPort(host, port) + "/" + config.Database + "?sslmode=disable"
+	dsn := "postgres://" + config.User + ":" + config.Password + "@" + net.JoinHostPort(host, port) + "/" + s.Pool().Config().ConnConfig.Database + "?sslmode=disable"
 	other, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

@@ -17,7 +17,15 @@ import (
 
 func concurrencyFixture(t *testing.T) (*Store, context.Context, string) {
 	t.Helper()
-	s, ctx := maintenanceStore(t)
+	// Recovery claims are database-wide: debts left by other tests would fill the page of this one.
+	_, admin, _, _, snapshot := analysisFixture(t, 1)
+	sum, err := snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	s, _ := isolatedTableDraftStore(t, ctx, admin, snapshot, sum)
 	payload := []byte(fmt.Sprintf(`{"concurrencyGate":%q}`, uuid.NewString()))
 	checksum := fmt.Sprintf("%x", sha256.Sum256(payload))
 	if err := s.EnsureManifest(ctx, checksum, "concurrency-gate-v1", "mcp-manifest-v1", payload); err != nil {
