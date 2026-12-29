@@ -103,6 +103,12 @@ func TestOwnerRequestFailed(t *testing.T) {
 	const id = "11111111-1111-4111-8111-111111111111"
 	args := Object{"semanticId": "urn:test:Place", "revisionId": id, "publicationSetId": id}
 	batch := Object{"analysisId": strings.Repeat("a", 64)}
+	for reason, action := range map[string]string{orchestration.StoreUnavailable: "POLL", "ANALYSIS_CHECKPOINT_INVALID": "BLOCKED"} {
+		next := e.BatchStatusNext(batch["analysisId"].(string), reason, time.Time{})
+		if next["action"] != action || next["reasonCode"] != reason {
+			t.Fatal("claim STATUS", reason, next["action"], next["reasonCode"])
+		}
+	}
 	var semantic, onboarding manifest.Capability
 	for _, c := range m.ToolEligible() {
 		switch c.ToolName {
@@ -128,12 +134,14 @@ func TestOwnerRequestFailed(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		status    int
+		status    any
 		retryable any
 		want      string
 	}{
 		{404, nil, "BLOCKED"}, {400, nil, "BLOCKED"}, {409, nil, "BLOCKED"}, {422, nil, "BLOCKED"},
 		{503, false, "BLOCKED"}, {404, true, "BLOCKED"},
+		{0, nil, "POLL"}, {"0", nil, "POLL"}, {"UNAVAILABLE", nil, "POLL"},
+		{"503", nil, "POLL"}, {"403", nil, "BLOCKED"}, {0, false, "BLOCKED"},
 		{408, nil, "POLL"}, {425, nil, "POLL"}, {429, nil, "POLL"},
 		{500, nil, "POLL"}, {502, nil, "POLL"}, {503, nil, "POLL"}, {504, nil, "POLL"},
 	} {

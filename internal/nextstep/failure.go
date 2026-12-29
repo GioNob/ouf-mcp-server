@@ -117,7 +117,9 @@ func observedFailureClass(code string, obs Object) FailureClass {
 	}
 	if raw := get(obs, nil, "Status|status"); raw != nil {
 		status, err := strconv.Atoi(fmt.Sprint(raw))
-		if err != nil || !orchestration.ExchangeTransient(status, nil) {
+		// Zero or a domain state supplies no HTTP refusal. Treat it as
+		// missing, while preserving numeric HTTP codes encoded as strings.
+		if err == nil && status != 0 && !orchestration.ExchangeTransient(status, nil) {
 			return FailureFinal
 		}
 	}

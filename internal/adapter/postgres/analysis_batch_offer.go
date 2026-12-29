@@ -65,8 +65,10 @@ const batchReadyPageColumnsSQL = batchReadyOfferSelect + `
 		) ready
 	` + batchReadyOfferJoins
 
-const batchCountsSQL = `select total,matched,ready,zero_count,blocked,pending,stopped,integrity_hold,seq
-	from ouf_mcp.analysis_counts where analysis_id=$1 order by seq desc limit 1`
+const batchCountsSQL = `select total,matched,ready,zero_count,blocked,pending,stopped,integrity_hold,seq,
+	coalesce(m.claim_reason,''),m.claim_after
+	from ouf_mcp.analysis_counts left join ouf_mcp.analysis_batch_mandate m using(analysis_id)
+	where analysis_id=$1 order by seq desc limit 1`
 
 func (s *Store) ReadBatch(ctx context.Context, scope analysis.Scope, id, checksum string, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) (analysis.BatchRead, error) {
 	return s.readBatch(ctx, scope, id, checksum, nil, pack)
@@ -111,10 +113,12 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 		return out, nil
 	}
 	var stopped, integrity bool
+	var claimReason string
+	var claimAfter *time.Time
 	var sequence int64
 	counts := &out.Counts
 	err = tx.QueryRow(ctx, batchCountsSQL, id).
-		Scan(&counts.Total, &counts.Matched, &counts.Ready, &counts.Zero, &counts.Blocked, &counts.Pending, &stopped, &integrity, &sequence)
+		Scan(&counts.Total, &counts.Matched, &counts.Ready, &counts.Zero, &counts.Blocked, &counts.Pending, &stopped, &integrity, &sequence, &claimReason, &claimAfter)
 	if err != nil {
 		return out, err
 	}
@@ -133,6 +137,13 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 	}
 	if stopped || integrity {
 		out.Phase, out.Reason = "BLOCKED", "ANALYSIS_HELD"
+		return out, nil
+	}
+	if pack == nil && claimReason != "" {
+		out.Phase, out.Reason = "BLOCKED", claimReason
+		if claimAfter != nil {
+			out.Phase, out.NotBefore = "RUNNING", *claimAfter
+		}
 		return out, nil
 	}
 	// A persisted offer remains readable while other columns are pending.

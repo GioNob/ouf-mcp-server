@@ -18,6 +18,14 @@ const (
 	reviewQueue
 )
 
+const clearClaim = `claim_failures=0,claim_started=null,claim_after=null,claim_reason=''`
+
+func resetClaim(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set `+clearClaim+`
+ where analysis_id=$1 and (claim_failures<>0 or claim_started is not null or claim_after is not null or claim_reason<>'')`, id)
+	return err
+}
+
 // The oldest-first queues lock their mandate before the savepoint. Never
 // commit a partial claim (a fence, for example) along with a failure.
 func guardClaim(ctx context.Context, tx pgx.Tx, id string, now time.Time, queue claimQueue, claim func() error) (bool, error) {
@@ -35,14 +43,10 @@ func guardClaim(ctx context.Context, tx pgx.Tx, id string, now time.Time, queue 
 	if _, err = tx.Exec(ctx, "savepoint before_claim"); err != nil {
 		return false, err
 	}
-	if failures > 0 && !now.Before(started.Add(24*time.Hour)) {
-		err = orchestration.ErrAttemptBudget
-	} else {
-		err = claim()
-	}
+	err = claim()
 	if err == nil {
 		if failures > 0 {
-			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_failures=0,claim_started=null,claim_after=null,claim_reason='' where analysis_id=$1`, id)
+			err = resetClaim(ctx, tx, id)
 		}
 		return true, err
 	}
@@ -58,11 +62,14 @@ func guardClaim(ctx context.Context, tx pgx.Tx, id string, now time.Time, queue 
 	case errors.Is(err, orchestration.ErrAttemptBudget):
 		reason = orchestration.AttemptBudgetCode
 	case transient:
-		due = analysis.NextClaimRetry(now, started, failures+1)
-		reason = orchestration.StoreUnavailable
-		if due.IsZero() {
-			reason = orchestration.AttemptBudgetCode
+		// This clock measures contention before dispatch. Roll the window
+		// without resetting the backoff or charging any owner's budget.
+		if !now.Before(started.Add(24 * time.Hour)) {
+			started = now
 		}
+		failures = min(failures+1, analysis.MaxRetryAttempts)
+		due = analysis.NextClaimRetry(now, failures)
+		reason = orchestration.StoreUnavailable
 	case errors.Is(err, analysis.ErrProfile), errors.Is(err, analysis.ErrScope):
 		reason = analysis.TableErrorCode(err)
 	case errors.As(err, &scan), errors.Is(err, analysis.ErrConflict), errors.Is(err, pgx.ErrNoRows):
@@ -74,15 +81,22 @@ func guardClaim(ctx context.Context, tx pgx.Tx, id string, now time.Time, queue 
 	if _, err = tx.Exec(ctx, "rollback to savepoint before_claim"); err != nil {
 		return false, err
 	}
+	if due.IsZero() {
+		if err = resetClaim(ctx, tx, id); err != nil {
+			return false, err
+		}
+	}
 	switch {
-	case queue == reviewQueue && due.IsZero():
+	case !due.IsZero():
+		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_started=$2,claim_failures=$3,claim_after=$4,claim_reason=$5 where analysis_id=$1`, id, started, failures, due, reason)
+	case queue == reviewQueue:
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set reason_code=$2,revision=revision+1,
  semantic_due=null,fence=null,lease_until=null where analysis_id=$1`, id, reason)
-	case queue == tableQueue && due.IsZero():
+	case queue == tableQueue:
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='BLOCKED',reason_code=$2,revision=revision+1,
  due_at=null,fence=null,lease_until=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, reason)
 	default:
-		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_started=$2,claim_failures=$3,claim_after=$4,claim_reason=$5 where analysis_id=$1`, id, started, failures+1, batchTimestamp(due), reason)
+		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_reason=$2 where analysis_id=$1`, id, reason)
 	}
 	if err != nil {
 		return false, err

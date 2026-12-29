@@ -141,14 +141,19 @@ func attemptBudget(clock func() time.Time, attempts int, deadline time.Time) orc
 	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: clock, Number: attempts, Limit: MaxRetryAttempts, Deadline: deadline})
 }
 
-// NextClaimRetry uses the batch retry profile for read-only queue operations.
-// Zero means the next attempt would exceed the original incident budget.
-func NextClaimRetry(now, started time.Time, failures int) time.Time {
-	next := now.Add(batchBackoff(failures))
-	if retryBudget(func() time.Time { return next }, failures, started).Action() == orchestration.Stop {
+// NextClaimRetry schedules a read-only queue check. The caller owns any
+// limit on actual owner lookups, independently of this capped delay.
+func NextClaimRetry(now time.Time, failures int) time.Time {
+	return now.Add(batchBackoff(failures))
+}
+
+// NextRecoveryRetry reserves a bounded owner read. MaxUnknownHold belongs
+// to the expiry pass, which also checks for a completed observation.
+func NextRecoveryRetry(now time.Time, attempts int) time.Time {
+	if attemptBudget(func() time.Time { return now }, attempts, time.Time{}).Action() == orchestration.Stop {
 		return time.Time{}
 	}
-	return next
+	return NextClaimRetry(now, attempts)
 }
 
 func batchBackoff(attempts int) time.Duration {

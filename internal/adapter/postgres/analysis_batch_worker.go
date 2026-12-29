@@ -415,7 +415,7 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 				continue
 			}
 			_, err = tx.Exec(ctx, `with stopped as (
-				update ouf_mcp.analysis_batch_mandate set state=$4,reason_code=$5,control_due=null,control_fence=null
+				update ouf_mcp.analysis_batch_mandate set `+clearClaim+`,state=$4,reason_code=$5,control_due=null,control_fence=null
 				where analysis_id=$1 and mandate_ref=$2 and generation=$3 and state='ACTIVE' returning analysis_id
 			) update ouf_mcp.analysis_batch_column b set due_at=least(b.due_at,$6) from stopped
 				where b.analysis_id=stopped.analysis_id and b.choice_key is null and b.state='PENDING'`,

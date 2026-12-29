@@ -199,6 +199,7 @@ func TestCSVPostgresMeaningCorrectionCatalog(t *testing.T) {
 	}
 	d.RowClass.ClassRef = model.Plan.Roots["record"]
 	d.CatalogHash = binding.Pin.Catalog.Hash[len("sha256:"):]
+	exec(`update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`, id, d.RowClass)
 	var items []analysis.TableReviewItem
 	for i, l := range model.Plan.Leaves {
 		p := &analysis.PublishedMatch{SemanticID: l.Target["propertyIri"].(string), RevisionID: uuid.NewString(), PublicationSetID: model.Catalog.PublicationSetID, SemanticVersion: "1"}
@@ -345,7 +346,30 @@ func TestCSVPostgresMeaningCorrectionCatalog(t *testing.T) {
 	if err = refresh(); err != nil {
 		t.Fatal(err)
 	}
+	d, err = store.ReadTableDraft(ctx, scope, id, "", sum, -1, len(items), 0)
+	if err != nil || d.Phase != "ROW_CLASSES" || d.Due.IsZero() || d.Counts.Pending != 0 {
+		t.Fatal("class skipped on empty renewal", d.Phase, d.Due, err)
+	}
+	now := time.Now().UTC().Add(time.Second)
+	job, err = store.ClaimTableWork(ctx, sum, now, 1)
+	if err != nil || job.Phase != "ROW_CLASSES" || job.ClassRef != model.Plan.Roots["record"] || job.ClassRef == "" || job.Start.CSV.Pin.Catalog != next.Pin.Catalog {
+		t.Fatal("missing class lookup", err)
+	}
+	pub := &analysis.PublishedMatch{SemanticID: job.ClassRef, SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: next.Pin.Catalog.PublicationSetID}
+	raw, err := json.Marshal(map[string]string{"semanticId": pub.SemanticID, "semanticVersion": pub.SemanticVersion, "revisionId": pub.RevisionID, "publicationSetId": pub.PublicationSetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	class := analysis.TableClassCandidate{ClassRef: job.ClassRef, Definition: json.RawMessage(`{"text":"Classe verificata"}`), Publication: pub, Published: raw}
+	row := analysis.TableRowClass{State: "SELECT", ClassRef: job.ClassRef, Candidates: []analysis.TableClassCandidate{class}}
+	result := analysis.TableWorkResult{Ordinal: -1, State: job.Columns[0].State, CatalogHash: job.CatalogHash, RowClass: &row}
+	if err = store.FinishTableWork(ctx, job, []analysis.TableWorkResult{result}, now); err != nil {
+		t.Fatal(err)
+	}
 	d, saved := read()
+	if d.CatalogHash != analysis.Digest("empty") || d.RowClass.ClassRef != job.ClassRef || len(d.RowClass.Candidates) != 1 || !d.Start.CSV.UsableClass(d.RowClass.Candidates[0]) {
+		t.Fatal("new class evidence missing")
+	}
 	if d.Phase != "DRAFT" || !d.Due.IsZero() || d.Counts.Pending != 0 || d.CSVState != "CHANGES_REQUESTED" || saved[last].Disposition.ReasonCode != "NO_FIT_CANDIDATE" || saved[0].Disposition.Kind != "EXCLUDE" {
 		t.Fatal("empty renewal", d.Phase, d.Counts.Pending, d.Due)
 	}
@@ -354,6 +378,28 @@ func TestCSVPostgresMeaningCorrectionCatalog(t *testing.T) {
 	other, _ := seedActiveTableDraft(t, ctx, store, scope, profile, sum)
 	if job, err := store.ClaimTableWork(ctx, sum, time.Now().Add(time.Second), 1); err != nil || job.Start.ID != other.ID {
 		t.Fatal("second draft starved", err)
+	}
+}
+
+func TestCSVExactMissDuringClassRenewal(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, store, _, sum, id, _, _, _ := csvDraftFixture(t, true, true)
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='ROW_CLASSES',due_at=clock_timestamp(),
+		row_class='{"classRef":"urn:previous"}',row_work='{"classLookup":"urn:other"}' where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(time.Second)
+	job, err := store.ClaimTableWork(ctx, sum, now, 1)
+	if err != nil || len(job.Columns) != 1 || job.Columns[0].State.ClassLookup == "" {
+		t.Fatal("missing exact lookup", err)
+	}
+	empty := analysis.TableWorkResult{Ordinal: -1, RowClass: &analysis.TableRowClass{}, State: job.Columns[0].State, CatalogHash: job.CatalogHash}
+	if err = store.FinishTableWork(ctx, job, []analysis.TableWorkResult{empty}, now); err != nil {
+		t.Fatal(err)
+	}
+	job, err = store.ClaimTableWork(ctx, sum, now.Add(time.Second), 1)
+	if err != nil || job.Phase != "ROW_CLASSES" || job.ClassRef != "urn:previous" || job.Columns[0].State.ClassLookup != "" {
+		t.Fatal("a missed alternative left an unverified class", err)
 	}
 }
 

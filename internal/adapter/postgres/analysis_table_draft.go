@@ -374,6 +374,13 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	if err != nil {
 		return receipt, err
 	}
+	// A verified submission or a fresh class/column queue must not inherit
+	// the previous phase's pre-dispatch wait. Replays returned above.
+	if command.Action == "submit" || draft.Phase == "ROW_CLASSES" || draft.Phase == "DISCOVERY" {
+		if err = resetClaim(ctx, tx, draft.AnalysisID); err != nil {
+			return receipt, err
+		}
+	}
 	receipt.Repeated = draft.CSVRepeated
 	receipt.AnalysisID, receipt.ReviewID, receipt.Revision, receipt.Phase = draft.AnalysisID, draft.ReviewID, draft.Revision+1, draft.Phase
 	tag, err := tx.Exec(ctx, `insert into ouf_mcp.analysis_table_receipt

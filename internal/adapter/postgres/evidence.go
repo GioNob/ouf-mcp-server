@@ -50,13 +50,22 @@ func (s *Store) InsertVerifiedEvidence(ctx context.Context, in evidence.Verified
 	return evidence.Result{EvidenceRef: in.EvidenceRef}, nil
 }
 
+// A reserved lookup, an unavailable owner or an abandoned lease proves
+// nothing. Require an actual negative observation at or beyond the configured
+// hold. Repeat the predicate under lock after acquiring the accounting locks.
+const expirableUnknown = `ta.state='UNKNOWN' and ta.unknown_since <= $1
+ and ta.recovery_owner is null and ta.recovery_lease_until is null
+ and ta.recovery_reason in ('OWNER_OUTCOME_UNKNOWN','RETRY_BUDGET_EXHAUSTED')
+ and ta.recovery_checked_at - ta.unknown_since >= $2::timestamptz - $1::timestamptz`
+
 func (s *Store) ExpireUnknown(ctx context.Context, now, unknownBefore time.Time, limit int) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `select ta.attempt_id,ac.budget_window_id,ac.equivalence_group_id from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id) where ta.state='UNKNOWN' and ta.unknown_since<$1 and (ta.recovery_lease_until is null or ta.recovery_lease_until<$2) order by ta.unknown_since,ta.attempt_id limit $3`, unknownBefore, now, limit)
+	rows, err := tx.Query(ctx, `select ta.attempt_id,ac.budget_window_id,ac.equivalence_group_id from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		where `+expirableUnknown+` order by ta.unknown_since,ta.attempt_id limit $3`, unknownBefore, now, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -82,11 +91,11 @@ func (s *Store) ExpireUnknown(ctx context.Context, now, unknownBefore time.Time,
 		if _, err = tx.Exec(ctx, `select 1 from ouf_mcp.retry_guard where equivalence_group_id=$1 for update`, c.group); err != nil {
 			return 0, err
 		}
-		var state string
-		if err = tx.QueryRow(ctx, `select state from ouf_mcp.tool_attempt where attempt_id=$1 for update`, c.attempt).Scan(&state); err != nil {
+		var eligible bool
+		if err = tx.QueryRow(ctx, `select coalesce((`+expirableUnknown+`),false) from ouf_mcp.tool_attempt ta where attempt_id=$3 for update`, unknownBefore, now, c.attempt).Scan(&eligible); err != nil {
 			return 0, err
 		}
-		if state != "UNKNOWN" {
+		if !eligible {
 			continue
 		}
 		if err = finalizeUnresolved(ctx, tx, c.attempt, c.window, now, "MAX_UNKNOWN_HOLD"); err != nil {

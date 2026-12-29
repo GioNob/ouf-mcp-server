@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,64 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/google/uuid"
 )
+
+func interruptedClaim(t *testing.T, ctx context.Context, store *Store, id string, now time.Time) {
+	t.Helper()
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_failures=1,
+		claim_started=$2,claim_after=$3,claim_reason=$4 where analysis_id=$1`, id, now.Add(-25*time.Hour), now.Add(-time.Hour), orchestration.StoreUnavailable); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireClearedClaim(t *testing.T, ctx context.Context, store *Store, id string) {
+	t.Helper()
+	var cleared bool
+	if err := store.pool.QueryRow(ctx, `select claim_failures=0 and claim_started is null and claim_after is null and claim_reason=''
+		from ouf_mcp.analysis_batch_mandate where analysis_id=$1`, id).Scan(&cleared); err != nil || !cleared {
+		t.Fatal("claim not reset", err)
+	}
+}
+
+func TestClaimAfterLongDowntime(t *testing.T) {
+	for _, queue := range []string{"table", "review", "invalid"} {
+		t.Run(queue, func(t *testing.T) {
+			ctx, store, scope, sum, id, _, _, _ := csvDraftFixture(t, true, true)
+			now := time.Now().UTC().Add(time.Second)
+			interruptedClaim(t, ctx, store, id, now)
+			if queue == "table" {
+				// Even a partial checkpoint with only the old clock and count
+				// must be cleared on success.
+				if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_reason='',claim_after=null where analysis_id=$1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if queue == "review" {
+				if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='SUBMITTED',review_actor_service=$2,
+				  semantic_work='{"stage":"SUBMIT"}',semantic_due=clock_timestamp() where analysis_id=$1`, id, scope.Service); err != nil {
+					t.Fatal(err)
+				}
+				if job, err := store.ClaimTableReviewEffect(ctx, scope, id, sum, now); err != nil || job.Fence == "" {
+					t.Fatal("lost review", err)
+				}
+			} else {
+				if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='ROW_CLASSES',due_at=clock_timestamp(),
+				  row_work=case when $2 then '{"attempts":"bad"}'::jsonb else row_work end where analysis_id=$1`, id, queue == "invalid"); err != nil {
+					t.Fatal(err)
+				}
+				if job, err := store.ClaimTableWork(ctx, sum, now, 1); err != nil || (job.Fence != "") != (queue == "table") {
+					t.Fatal("table claim", err)
+				}
+				if queue == "invalid" {
+					var reason string
+					if err := store.pool.QueryRow(ctx, `select reason_code from ouf_mcp.analysis_table_draft where analysis_id=$1 and phase='BLOCKED'`, id).Scan(&reason); err != nil || reason != analysis.TableErrorCode(analysis.ErrProfile) {
+						t.Fatal("wrong hold", reason, err)
+					}
+				}
+			}
+			requireClearedClaim(t, ctx, store, id)
+		})
+	}
+}
 
 func TestReviewClaimSkipsUnreadableEffect(t *testing.T) {
 	ctx, store, scope, sum, id, _, _, _ := csvDraftFixture(t, true, true)
@@ -145,6 +204,20 @@ func TestTableClaimTransientBackoffAndResume(t *testing.T) {
 		}
 		now = due
 	}
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_failures=128,claim_started=$2 where analysis_id=$1`, id, now.Add(-25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	window := now
+	for range 2 {
+		if job, err := store.ClaimTableWork(ctx, sum, now, 1); err != nil || job.Fence != "" {
+			t.Fatal("saturated claim", err)
+		}
+		var due time.Time
+		if err := store.pool.QueryRow(ctx, `select claim_after from ouf_mcp.analysis_batch_mandate where analysis_id=$1 and claim_reason=$2 and claim_started=$3 and claim_failures=128`, id, orchestration.StoreUnavailable, window).Scan(&due); err != nil || due.Sub(now) < 15*time.Minute || due.Sub(now) > 18*time.Minute {
+			t.Fatal("lost backoff", err)
+		}
+		now = due
+	}
 	if _, err := store.pool.Exec(ctx, `drop trigger fail_lease on ouf_mcp.analysis_table_draft`); err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +278,12 @@ func TestMandatedBatchSkipsBrokenHead(t *testing.T) {
 	}
 	now := time.Now().UTC().Add(time.Second)
 	for _, want := range []string{bad, good} {
+		interruptedClaim(t, ctx, store, want, now)
+		if want == good {
+			if status, err := store.ReadBatch(ctx, scope, good, sum, nil); err != nil || status.Phase != "RUNNING" || status.Reason != orchestration.StoreUnavailable || status.NotBefore.IsZero() {
+				t.Fatal("invisible pause", status.Reason, err)
+			}
+		}
 		got, id, err := store.NextMandatedBatch(ctx, now)
 		if err != nil || got != scope || id != want {
 			t.Fatal("wrong head", id, err)
@@ -214,9 +293,82 @@ func TestMandatedBatchSkipsBrokenHead(t *testing.T) {
 			t.Fatal("claim", err)
 		}
 	}
+	requireClearedClaim(t, ctx, store, good)
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set claim_reason='ANALYSIS_CHECKPOINT_INVALID',claim_after=null where analysis_id=$1`, good); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := store.ReadBatch(ctx, scope, good, sum, nil); err != nil || status.Phase != "BLOCKED" || status.Reason != "ANALYSIS_CHECKPOINT_INVALID" || status.Mandate.Reason != "MANDATE_REVOKED" {
+		t.Fatal("invisible hold", status.Reason, err)
+	}
 	var held bool
 	if err := store.pool.QueryRow(ctx, `select claim_reason<>'' and claim_after is null and state='REVOKED' and reason_code='MANDATE_REVOKED' from ouf_mcp.analysis_batch_mandate where analysis_id=$1`, bad).Scan(&held); err != nil || !held {
 		t.Fatal("missing hold", err)
+	}
+}
+
+type resumedOwner struct {
+	calls   int
+	outcome string
+}
+
+func (o *resumedOwner) QueryOutcome(_ context.Context, q recovery.OwnerQuery) (recovery.OwnerEvidence, error) {
+	o.calls++
+	if o.outcome == "unavailable" {
+		return recovery.OwnerEvidence{}, context.DeadlineExceeded
+	}
+	return recovery.OwnerEvidence{BackendRequestID: q.BackendRequestID, Outcome: o.outcome, OutcomeCode: o.outcome, ActualToolCalls: 1}, nil
+}
+
+func TestRecoveryReadsAfterDowntime(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		hold           time.Duration
+		outcome, state string
+	}{
+		{"success", 24 * time.Hour, "SUCCEEDED", "SUCCEEDED"},
+		{"longer", 48 * time.Hour, "UNKNOWN", "UNKNOWN"},
+		{"shorter", time.Hour, "UNKNOWN", "UNRESOLVED"},
+		{"offline", time.Hour, "unavailable", "UNKNOWN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, admin, _, _, snap := analysisFixture(t, 3)
+			sum, _ := snap.Checksum()
+			store, _ := isolatedTableDraftStore(t, ctx, admin, snap, sum)
+			req := concurrencyRequest(sum, uuid.NewString(), "v1:hmac-sha256:"+hash64(uuid.NewString()))
+			req.Maximum.DistinctObjects = 0
+			a, err := store.Reserve(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend := uuid.NewString()
+			if err = store.Dispatch(ctx, a.AttemptID, backend, -time.Second, a.LockVersion); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			if _, err = store.MarkStaleAndClaim(ctx, now, now.Add(-time.Hour), "lost", time.Minute, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.pool.Exec(ctx, `update ouf_mcp.tool_attempt set unknown_since=$2,recovery_attempts=0,
+				recovery_after=null,recovery_reason='',recovery_owner=null,recovery_lease_until=null where attempt_id=$1`, a.AttemptID, now.Add(-25*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := store.ExpireUnknown(ctx, now, now.Add(-tc.hold), 1); err != nil || n != 0 {
+				t.Errorf("expired before any lookup: %d %v", n, err)
+			}
+			owner := &resumedOwner{outcome: tc.outcome}
+			svc := recovery.Service{Store: store, Owner: owner, WorkerID: "resume", Lease: time.Minute, AdmissionGrace: time.Minute, MaxUnknownHold: tc.hold, Batch: 1}
+			result, err := svc.RunOnce(ctx, now)
+			if err != nil || owner.calls != 1 || (result.Reconciled == 1) != (tc.state == "SUCCEEDED") || (result.Unresolved == 1) != (tc.state == "UNRESOLVED") {
+				t.Fatal("resume", result, owner.calls, err)
+			}
+			var state string
+			if err = store.pool.QueryRow(ctx, `select state from ouf_mcp.tool_attempt where attempt_id=$1 and backend_request_id=$2 and recovery_attempts=1`, a.AttemptID, backend).Scan(&state); err != nil || state != tc.state {
+				t.Fatal(state, err)
+			}
+			if _, err = svc.RunOnce(ctx, now.Add(time.Second)); err != nil || owner.calls != 1 {
+				t.Fatal("repeated lookup", err)
+			}
+		})
 	}
 }
 

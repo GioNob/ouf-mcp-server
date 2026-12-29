@@ -88,8 +88,10 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 		if _, err = tx.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, id, b); err != nil {
 			return err
 		}
+		// pending counts columns only. The retained class reference is a
+		// lookup hint until the new catalog returns its candidate evidence.
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set revision=revision+1,
- phase=case when $5::int=0 then 'DRAFT' else 'ROW_CLASSES' end,reason_code='',due_at=case when $5>0 then $2::timestamptz end,
+ phase='ROW_CLASSES',reason_code='',due_at=$2,
  row_work=case when $6::int<0 then jsonb_set(row_work-'catalogCheck','{attempts}',to_jsonb($7::int))
  else row_work-'catalogCheck' end,row_class=$3,catalog_hash=$4,pending=$5,semantic_required=0 where analysis_id=$1`, id, d.Due, d.RowClass, d.CatalogHash, pending, d.CatalogCheck.Ordinal, d.CatalogCheck.Attempts)
 	}

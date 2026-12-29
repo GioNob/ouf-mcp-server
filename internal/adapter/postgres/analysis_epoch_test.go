@@ -158,10 +158,18 @@ func TestEpochPostgresReopensPhase(t *testing.T) {
 		{"ANALYSIS_POLICY_EPOCH_CHANGED", "urn:fixture:Row", `{}`, "DISCOVERY", 3, true},
 		{"RIGHTS_CHANGED", "urn:fixture:Row", `{"classLookup":"sede"}`, "ROW_CLASSES", 3, false},
 		{"POLICY_CHANGED", "urn:fixture:Row", `{}`, "DRAFT", 0, false},
+		{"POLICY_CHANGED", "urn:fixture:Renew", `{}`, "ROW_CLASSES", 0, false},
+		{"POLICY_CHANGED", "urn:fixture:Renew", `{}`, "ROW_CLASSES", 3, false},
 		{"CATALOG_REVISION_UNAVAILABLE", "", `{}`, "BLOCKED", 3, false},
 	} {
+		row := analysis.TableRowClass{ClassRef: c.class}
+		if c.class == "urn:fixture:Row" {
+			row.State = "SELECT"
+			row.Candidates = []analysis.TableClassCandidate{{ClassRef: c.class}}
+		}
+		interruptedClaim(t, ctx, s, id, time.Now())
 		if _, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='BLOCKED',reason_code=$2,row_class=$3,row_work=$4::jsonb,pending=$5,due_at=null where analysis_id=$1`,
-			id, c.reason, analysis.TableRowClass{ClassRef: c.class, State: "SELECT"}, c.work, c.pending); err != nil {
+			id, c.reason, row, c.work, c.pending); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set due_at=$2 where analysis_id=$1`, id, due); err != nil {
@@ -179,8 +187,11 @@ func TestEpochPostgresReopensPhase(t *testing.T) {
 		if err = s.pool.QueryRow(ctx, `select phase,reason_code,due_at from ouf_mcp.analysis_table_draft where analysis_id=$1`, id).Scan(&phase, &reason, &at); err != nil {
 			t.Fatal(err)
 		}
-		if phase != c.phase || (phase == "BLOCKED") != (reason == c.reason) || (at != nil) != (c.pending > 0 && phase != "BLOCKED") || at != nil && at.Equal(due) != c.later {
+		if phase != c.phase || (phase == "BLOCKED") != (reason == c.reason) || (at != nil) != (phase == "ROW_CLASSES" || phase == "DISCOVERY") || at != nil && at.Equal(due) != c.later {
 			t.Fatal(c.reason, phase, reason, at)
+		}
+		if phase != "BLOCKED" {
+			requireClearedClaim(t, ctx, s, id)
 		}
 	}
 }

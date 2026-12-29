@@ -13,6 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// A catalog refresh keeps the selected reference but removes the old
+// candidates. A block can hide ROW_CLASSES even when no column is due.
+const unverifiedClass = `(coalesce(d.row_class->>'classRef','')<>''
+ and not coalesce(d.row_class->'candidates' @> jsonb_build_array(jsonb_build_object('classRef',d.row_class->>'classRef')),false))`
+
 func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Time, limit int) (analysis.TableWork, error) {
 	var job analysis.TableWork
 	if limit < 1 || limit > analysis.BatchMaxItems {
@@ -56,8 +61,8 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
 		if job.Phase == "BLOCKED" {
 			// Older workers cleared the draft clock, but kept each pending
 			// column's clock, work and budget. Requeue once under the same lock.
-			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set
- phase=case when exists(select from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at is not null)
+			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft d set
+ phase=case when not `+unverifiedClass+` and exists(select from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at is not null)
  then 'DISCOVERY' else 'ROW_CLASSES' end, reason_code='', revision=revision+1, due_at=$2
  where analysis_id=$1 and phase='BLOCKED' and reason_code=$3`, id, now.Add(time.Duration(orchestration.PollIntervalSeconds)*time.Second), orchestration.DiscoveryFrameWait)
 			if err != nil {
@@ -282,13 +287,34 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 			result.State.ClassLookup = ""
 			phase := "CLASS_CHOICE"
 			if !exactLookup && result.RowClass.ClassRef != "" && result.RowClass.ClassRef == job.ClassRef && job.Start.CSV != nil {
-				phase = "DISCOVERY"
-			} else if len(result.RowClass.Candidates) == 0 {
+				// Publish the class and derive the next phase from the actual
+				// queue in this transaction, with a single revision increment.
+				if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set catalog_hash=$2,row_class=$3,row_work=$4 where analysis_id=$1`,
+					id, result.CatalogHash, result.RowClass, result.State); err != nil {
+					return err
+				}
+				if err = refreshTableQueue(ctx, tx, id, 0); err != nil {
+					return err
+				}
+				return tx.Commit(ctx)
+			}
+			if len(result.RowClass.Candidates) == 0 {
 				phase = "DRAFT"
+				if keepClass {
+					// The requested alternative was absent. Only fall back to
+					// the former class if its evidence survived the lookup.
+					var refresh bool
+					if err = tx.QueryRow(ctx, `select `+unverifiedClass+` from ouf_mcp.analysis_table_draft d where analysis_id=$1`, id).Scan(&refresh); err != nil {
+						return err
+					}
+					if refresh {
+						phase = "ROW_CLASSES"
+					}
+				}
 			}
 			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,catalog_hash=$3,row_class=case when $6 then row_class else $4 end,
    pending=case when $2='DRAFT' then 0 else pending end,revision=revision+1,row_work=$5,
-   fence=null,lease_until=null,due_at=case when $2='DISCOVERY' then clock_timestamp() end,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
+   fence=null,lease_until=null,due_at=case when $2='ROW_CLASSES' then clock_timestamp() end,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
 				id, phase, result.CatalogHash, result.RowClass, result.State, keepClass)
 			if err == nil && phase == "DRAFT" && !keepClass {
 				err = reopenWithoutClass(ctx, tx, id, job.ClassRef, job.Start.CSV != nil && manifest.CSVMissingTermsEnabled())

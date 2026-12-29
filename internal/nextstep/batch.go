@@ -74,7 +74,7 @@ func (e Engine) batchFailure(obs Object) Object {
 
 func IsBatchStatusPoll(reason string) bool {
 	switch reason {
-	case AnalysisRunning, "SEM_DISCOVERY_RATE_LIMITED", "SEM_CANDIDATES_RATE_LIMITED", "SEM_BATCH_RATE_LIMITED":
+	case AnalysisRunning, orchestration.StoreUnavailable, "SEM_DISCOVERY_RATE_LIMITED", "SEM_CANDIDATES_RATE_LIMITED", "SEM_BATCH_RATE_LIMITED":
 		return true
 	}
 	return false
@@ -102,7 +102,7 @@ func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observat
 		args["view"] = "BATCH"
 	case "ANALYSIS_SUMMARY":
 		args["view"] = "SUMMARY"
-	case AnalysisRunning, "SEM_DISCOVERY_RATE_LIMITED", "SEM_CANDIDATES_RATE_LIMITED", "SEM_BATCH_RATE_LIMITED":
+	case AnalysisRunning, orchestration.StoreUnavailable, "SEM_DISCOVERY_RATE_LIMITED", "SEM_CANDIDATES_RATE_LIMITED", "SEM_BATCH_RATE_LIMITED":
 		args["view"] = "STATUS"
 		if e.Valid == nil || !e.Valid(read, args) {
 			return BatchBlock(BatchUnavailable)

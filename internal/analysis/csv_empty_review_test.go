@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -94,7 +95,15 @@ func TestEmptyCorrectionDelivery(t *testing.T) {
 			t.Fatal("automatic proposal", err, o.proposals)
 		}
 	}
-	o.deliver(t, d.PlanOffer(*d.CSVPlan))
+	// A correction with no new offer still needs the class proof for PROPOSE.
+	confirmed := d.PlanOffer(*d.CSVPlan)
+	candidates := o.store.draft.RowClass.Candidates
+	o.store.draft.RowClass.Candidates = nil
+	if err := o.propose(confirmed); !errors.Is(err, ErrProfile) {
+		t.Fatal("missing class proof", err)
+	}
+	o.store.draft.RowClass.Candidates = candidates
+	o.deliver(t, confirmed)
 	if len(o.store.rev.MeaningOffers.Columns[2].Options) != 0 {
 		t.Fatal("unexpected offer")
 	}

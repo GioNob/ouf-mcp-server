@@ -88,11 +88,14 @@ func reopenRights(ctx context.Context, tx pgx.Tx, start analysis.BatchStart) err
 		}
 	}
 	if phase == "BLOCKED" && analysis.RightsStop(reason) {
+		if err = resetClaim(ctx, tx, start.ID); err != nil {
+			return err
+		}
 		// The block replaced the phase. The work left tells which one it was.
 		if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft d set
- phase=case when d.pending=0 then 'DRAFT' when coalesce(d.row_class->>'classRef','')='' or coalesce(d.row_work->>'classLookup','')<>'' then 'ROW_CLASSES' else 'DISCOVERY' end,
+ phase=case when `+unverifiedClass+` then 'ROW_CLASSES' when d.pending=0 then 'DRAFT' when coalesce(d.row_class->>'classRef','')='' or coalesce(d.row_work->>'classLookup','')<>'' then 'ROW_CLASSES' else 'DISCOVERY' end,
  reason_code='',revision=revision+1,fence=null,lease_until=null,
- due_at=case when d.pending>0 then coalesce(case when coalesce(d.row_class->>'classRef','')<>'' and coalesce(d.row_work->>'classLookup','')='' then
+ due_at=case when `+unverifiedClass+` then clock_timestamp() when d.pending>0 then coalesce(case when coalesce(d.row_class->>'classRef','')<>'' and coalesce(d.row_work->>'classLookup','')='' then
  (select min(due_at) from ouf_mcp.analysis_table_item i where i.analysis_id=d.analysis_id) end,clock_timestamp()) end where d.analysis_id=$1`, start.ID); err != nil {
 			return err
 		}

@@ -778,11 +778,12 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 			return nil, err
 		}
 	}
+	// Only ExpireUnknown applies MaxUnknownHold. Even an old UNKNOWN may
+	// need its final read, including after a lost lease or a full batch.
 	rows, err = tx.Query(ctx, `select ta.attempt_id,coalesce(ta.backend_request_id,''),ac.owner,ta.capability_id,ta.correlation_id,
-		ta.unknown_since,ta.recovery_attempts from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		ta.recovery_attempts from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
 		where ta.state='UNKNOWN' and (ta.recovery_lease_until is null or ta.recovery_lease_until<$1)
 		and (ta.recovery_reason='' or ta.recovery_after<=$1) and ta.recovery_attempts<128
-		and ta.unknown_since+interval '24 hours'>$1
 		order by greatest(ta.unknown_since,ta.recovery_after,ta.recovery_lease_until),ta.attempt_id for update of ta skip locked limit $2`, now, limit)
 	if err != nil {
 		return nil, err
@@ -792,9 +793,8 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 	var invalid []uuid.UUID
 	for rows.Next() {
 		var c recovery.Candidate
-		var since time.Time
 		var attempts int
-		if err = rows.Scan(&c.AttemptID, &c.BackendRequestID, &c.Owner, &c.CapabilityID, &c.CorrelationID, &since, &attempts); err != nil {
+		if err = rows.Scan(&c.AttemptID, &c.BackendRequestID, &c.Owner, &c.CapabilityID, &c.CorrelationID, &attempts); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -803,7 +803,7 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 			continue
 		}
 		out = append(out, c)
-		retries = append(retries, analysis.NextClaimRetry(now, since, attempts+1))
+		retries = append(retries, analysis.NextRecoveryRetry(now, attempts+1))
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {
@@ -890,6 +890,7 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 			reason = evidence.OutcomeCode
 		}
 		err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set recovery_owner=null,recovery_lease_until=null,
+			recovery_checked_at=case when $3='OWNER_OUTCOME_UNKNOWN' then clock_timestamp() end,
 			recovery_reason=case when recovery_after is null then recovery_reason else $3 end
 			where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker, reason)
 		if err != nil {

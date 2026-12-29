@@ -27,14 +27,18 @@ func TestClaimRetryBudget(t *testing.T) {
 	start := time.Now().UTC()
 	now := start
 	for n, delay := range []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute, 15 * time.Minute} {
-		next := NextClaimRetry(now, start, n+1)
+		next := NextClaimRetry(now, n+1)
 		if next.Sub(now) < delay || next.Sub(now) > delay*6/5 {
 			t.Fatal(n, next.Sub(now))
 		}
 		now = next
 	}
-	if !NextClaimRetry(now, start, 128).IsZero() || !NextClaimRetry(start.Add(24*time.Hour-time.Second), start, 1).IsZero() || NextClaimRetry(start.Add(6*time.Hour), start, 30).IsZero() {
-		t.Fatal("wrong budget")
+	now = start.Add(25 * time.Hour)
+	if delay := NextClaimRetry(now, MaxRetryAttempts).Sub(now); delay < 15*time.Minute || delay > 18*time.Minute {
+		t.Fatal("database outage ended the wait", delay)
+	}
+	if !NextRecoveryRetry(now, MaxRetryAttempts).IsZero() || NextRecoveryRetry(now, MaxRetryAttempts-1).IsZero() {
+		t.Fatal("owner read budget")
 	}
 }
 

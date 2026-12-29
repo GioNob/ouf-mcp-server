@@ -34,7 +34,7 @@ func (s *Store) CommitBatchMandate(ctx context.Context, id string, m analysis.Ba
 		return analysis.ErrConflict
 	}
 	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
-		set state=$5,reason_code=$6,mandate_ref=$7,mandate_binding=coalesce(mandate_binding,nullif($8,'')),
+		set `+clearClaim+`,state=$5,reason_code=$6,mandate_ref=$7,mandate_binding=coalesce(mandate_binding,nullif($8,'')),
 		control_due=case when $5='ACTIVE' then $9::timestamptz end,control_attempts=0,control_started=null,control_fence=null
 		where analysis_id=$1 and start_ref=$2 and generation=$3 and command_key=$4
 		and ($10::text='' or control_fence=nullif($10,'')::uuid)
