@@ -1,10 +1,10 @@
-"""Run one deterministic quarter of the kernel suite."""
+"""Run one deterministic part of the kernel suite."""
 import argparse
 from collections import Counter
 import re
 import subprocess
 
-PARTS = 4
+PARTS = 6
 PACKAGE = "./internal/kernel"
 PREFIX = "^(Test|Example|Fuzz)"
 

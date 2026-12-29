@@ -10,7 +10,7 @@ class KernelShards(unittest.TestCase):
         for extra in [[], ["TestNew"], ["ExampleNew"], ["FuzzNew"]]:
             inventory = names + extra
             parts = partition(inventory)
-            self.assertEqual(len(parts), 4)
+            self.assertEqual(len(parts), PARTS)
             self.assertEqual(parts, partition(inventory[::-1]))
             selectors = [re.compile(pattern(part)) for part in parts]
             for name in inventory:
