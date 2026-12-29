@@ -383,7 +383,9 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	if err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
-	if blocking > 0 {
+	// A source read is fenced by its own logical key and durable wait. The group
+	// lock would hold it for the rest of the window after that wait is over.
+	if blocking > 0 && in.SourceAPIReadKey == "" {
 		if in.BatchDiscovery ||
 			strings.HasPrefix(in.IdempotencyKey, "csv-review:") && (in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == "ouf.semantic.review.prepare" || in.CapabilityID == "ouf.semantic.approval.request") ||
 			in.CapabilityID == "ouf.semantic.discovery.assess" && strings.HasPrefix(in.IdempotencyKey, "csv-assess-receipt:") ||
