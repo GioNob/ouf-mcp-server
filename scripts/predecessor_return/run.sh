@@ -21,14 +21,19 @@ scope="d080-${GITHUB_RUN_ID:-local}-$$"
 db="$scope-db"
 fixture="$scope-fixture"
 app="$scope-app"
+# The waits written by one version are read by the next one, as on a real machine.
+waits="$scope-waits"
 cleanup() {
   docker rm -fv "$app" "$fixture" "$db" >/dev/null 2>&1 || true
+  docker volume rm -f "$waits" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 # One isolated loopback namespace for PostgreSQL, the synthetic owner and MCP.
 docker run --pull=never -d --name "$db" --network none \
   -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=mcp_test postgres:17 >/dev/null
+docker run --pull=never --rm --network none --user 0:0 --entrypoint sh -v "$waits:/var/lib/ouf-mcp" postgres:17 \
+  -c 'chown 10005:10005 /var/lib/ouf-mcp && chmod 0700 /var/lib/ouf-mcp'
 shared=(--pull=never --network "container:$db")
 sql() { docker exec -i "$db" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d mcp_test "$@"; }
 for ((i=0; i<30; i++)); do
@@ -67,7 +72,7 @@ SQL
 }
 start() {
   local image=$1 phase=$2
-  docker run "${shared[@]}" -d --name "$app" \
+  docker run "${shared[@]}" -d --name "$app" -v "$waits:/var/lib/ouf-mcp" \
     -e 'MCP_DATABASE_URL=postgres://mcp_app@127.0.0.1/mcp_test?sslmode=disable' \
     -e MCP_AUTHORIZATION_BUNDLE_ENDPOINT=http://127.0.0.1:8081/bundle \
     -e MCP_GATEWAY_ENDPOINT=http://127.0.0.1:8081/execute \
