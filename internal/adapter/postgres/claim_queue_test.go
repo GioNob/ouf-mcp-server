@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -435,5 +436,74 @@ func TestRecoveryQueueBackoff(t *testing.T) {
 	}
 	if jobs, err := store.MarkStaleAndClaim(ctx, now.Add(10*time.Minute), now.Add(-time.Hour), "worker", time.Minute, 1); err != nil || len(jobs) != 0 {
 		t.Fatal("retried invalid evidence", err)
+	}
+}
+
+func TestRecoveryLegacyUnknownClock(t *testing.T) {
+	ctx, admin, _, _, snapshot := analysisFixture(t, 3)
+	sum, _ := snapshot.Checksum()
+	store, _ := isolatedTableDraftStore(t, ctx, admin, snapshot, sum)
+	req := concurrencyRequest(sum, uuid.NewString(), "v1:hmac-sha256:"+hash64(uuid.NewString()))
+	req.Maximum.DistinctObjects = 0
+	a, err := store.Reserve(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := uuid.NewString()
+	if err = store.Dispatch(ctx, a.AttemptID, backend, -time.Second, a.LockVersion); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err = store.MarkStaleAndClaim(ctx, now, now.Add(-time.Hour), "lost", time.Minute, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.pool.Exec(ctx, `update ouf_mcp.tool_attempt set unknown_since=null,recovery_attempts=128,
+		recovery_reason='RETRY_BUDGET_EXHAUSTED',recovery_after=null where attempt_id=$1`, a.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Minute)
+	claim := func(at time.Time, want int) {
+		t.Helper()
+		got, err := store.MarkStaleAndClaim(ctx, at, at.Add(-time.Hour), "resume", time.Minute, 1)
+		if err != nil || len(got) != want || want == 1 && got[0].AttemptID != a.AttemptID {
+			t.Fatal("legacy recovery", got, err)
+		}
+	}
+	claim(now, 1)
+	var since, due time.Time
+	if err = store.pool.QueryRow(ctx, `select unknown_since,recovery_after from ouf_mcp.tool_attempt
+		where attempt_id=$1 and recovery_attempts=128`, a.AttemptID).Scan(&since, &due); err != nil || !since.Equal(now) || !due.Equal(now.Add(15*time.Minute)) {
+		t.Fatal("lost slow clock", since, due, err)
+	}
+	checkIncident := func(want int) {
+		t.Helper()
+		raw, err := store.SystemStatus(ctx, req.Identity)
+		var status selfStatus
+		if err != nil || json.Unmarshal(raw, &status) != nil || len(status.Incidents) != want ||
+			want == 1 && (status.Incidents[0].DetailCode != "MCP_RECEIPT_WAIT" || !status.Incidents[0].CreatedAt.Equal(now)) {
+			t.Fatal("recovery incident", status.Incidents, err)
+		}
+	}
+	checkIncident(1)
+	floor := now.Add(time.Hour)
+	if err = store.ApplyOwnerEvidence(ctx, a.AttemptID, "resume", recovery.OwnerEvidence{BackendRequestID: backend, Outcome: "UNKNOWN", NotBefore: floor}); err != nil {
+		t.Fatal(err)
+	}
+	claim(floor.Add(-time.Microsecond), 0)
+	claim(floor, 1)
+	checkIncident(1)
+	if err = store.ApplyOwnerEvidence(ctx, a.AttemptID, "resume", recovery.OwnerEvidence{BackendRequestID: backend, Outcome: "NOT_DISPATCHED", OutcomeCode: "OWNER_PROVES_NO_DISPATCH"}); err != nil {
+		t.Fatal(err)
+	}
+	checkIncident(0)
+}
+
+func TestRetryTimestampNeverRoundsDown(t *testing.T) {
+	for _, ns := range []int64{0, 1, 499, 999} {
+		tm := time.Unix(100, ns)
+		got := retryTimestamp(tm)
+		if got.Before(tm) || got.Sub(tm) >= time.Microsecond || got.Nanosecond()%1000 != 0 {
+			t.Fatal(tm, got)
+		}
 	}
 }

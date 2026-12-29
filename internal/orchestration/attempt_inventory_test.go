@@ -425,7 +425,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.BatchDiscoveryReceipt": `Due Observation*4 Result*2 owner_due`,
 	"postgres.Store.BeginBatchDispatch":    `BatchWork due_at*2 mandate_not_before`,
 	"postgres.Store.dispatchBatchAttempt":  `due_at`,
-	"postgres.Store.FinishBatchWork":       `BatchWork BatchWorkResult Decision Due*3 PauseRoute WaitReason*2 control_due due_at*2 extendBatchRoutePause`,
+	"postgres.Store.FinishBatchWork":       `BatchWork BatchWorkResult Decision Due*5 PauseRoute WaitReason*2 control_due due_at*2 extendBatchRoutePause`,
 	"postgres.finishBatchWorkSQL":          `due_at*2 mandate_not_before`,
 
 	// Merge summary and successor clocks | TestAttemptDecisionBoundary
@@ -435,11 +435,11 @@ var reviewedConsumers = map[string]string{
 	"postgres.saveDiscoveryClock":          `Due*7 OwnerObservation*2 not_before*7`,
 	"postgres.Store.RecordDiscovery":       `Due OwnerObservation*2`,
 	"postgres.summaryStepJoin":             `not_before*3`,
-	"postgres.liveSummaryColumnSQL":        `not_before*7`,
+	"postgres.liveSummaryColumnSQL":        `not_before*9`,
 	"postgres.liveSummaryTimingJoins":      `not_before*2`,
 	"postgres.summaryTimingSQL":            `notBefore not_before*2`,
 	"postgres.mergeSummaryTiming":          `Due*3 NotBefore*3 OwnerDue readDiscoveryObservation`,
-	"postgres.Store.readSummary":           `NotBefore`,
+	"postgres.Store.readSummary":           `NotBefore not_before`,
 
 	// Read and fence the same draft | TestTableDraftPostgresCASReplayAndCrash
 	"postgres.Store.BeginTableAdoption":         `TableDraft`,

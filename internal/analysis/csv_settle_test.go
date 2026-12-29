@@ -397,16 +397,16 @@ func TestPracticeClosedByThePreviousVersionReopens(t *testing.T) {
 		o.run.store.rev = &r
 		return o
 	}
-	for _, reason := range []string{ErrConflict.Error(), "ANALYSIS_OPERATION_HELD"} {
+	for _, reason := range []string{ErrConflict.Error(), "ANALYSIS_OPERATION_HELD", orchestration.AttemptBudgetCode} {
 		for _, arrived := range []bool{false, true} {
 			o := held(t, reason, arrived)
 			o.until(t, state("VERIFYING"))
-			if want := map[bool]int{false: 2, true: 1}[arrived]; len(o.keys) != want {
+			if want := map[bool]int{false: 2, true: 1}[arrived]; len(o.keys) != want || o.keys[0] != o.keys[len(o.keys)-1] {
 				t.Error(reason, arrived, "dispatches", len(o.keys))
 			}
 		}
 	}
-	for _, reason := range []string{ErrScope.Error(), orchestration.AttemptBudgetCode, "MANDATE_EXPIRED"} {
+	for _, reason := range []string{ErrScope.Error(), "MANDATE_EXPIRED"} {
 		o := held(t, reason, false)
 		if r, err := o.step(t); err != nil || r.State != "HELD" || len(o.keys) != 1 {
 			t.Error(reason, "reopened", r.State, err)

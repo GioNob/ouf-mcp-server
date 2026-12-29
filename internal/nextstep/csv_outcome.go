@@ -331,6 +331,9 @@ func (e Engine) CSVPlanWait(input, obs Object, state analysis.CSVPracticeState) 
 // practicePoll reads the practice again within the window of the summary.
 func (e Engine) practicePoll(input, obs Object, state analysis.CSVPracticeState, said string) Object {
 	e.summaryBudget()
+	// Once the publication and its management link are confirmed, only
+	// optional details are missing. Bound the chat, not the underlying job.
+	e.Summary.Optional = state.Published
 	poll := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, obs, []string{"REVOKED", "SUPERSEDED", "WITHDRAWN"})
 	if poll["action"] != "POLL" {
 		return nil
@@ -389,6 +392,7 @@ type SummaryRetry struct {
 	Until    time.Time
 	Failures int
 	Waiting  bool // This poll was issued for the summary, not the underlying search.
+	Optional bool `json:",omitempty"`
 }
 
 // The summary window bounds one signed observation.

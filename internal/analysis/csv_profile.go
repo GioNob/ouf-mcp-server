@@ -63,9 +63,16 @@ func TakeCSVProfile(ctx context.Context, args json.RawMessage, batch string) (pr
 	if a.PublicationSetID != x.publication || batch != "" && batch != x.batch || !CanonicalUUID(x.practice) || !unitHash.MatchString(x.hash) {
 		return "", "", "", ErrProfile
 	}
-	encoded, sig, ok := strings.Cut(*raw, ".")
-	if !ok || len(encoded) > 4096 || len(sig) != 43 || strings.ContainsAny(*raw, "\r\n") {
-		return "", "", "", ErrProfile
+	if _, err := csvProfileExpiry(*raw); err != nil {
+		return "", "", "", err
+	}
+	return *raw, x.practice, x.hash, nil
+}
+
+func csvProfileExpiry(raw string) (time.Time, error) {
+	encoded, sig, ok := strings.Cut(raw, ".")
+	if !ok || len(encoded) > 4096 || len(sig) != 43 || strings.ContainsAny(raw, "\r\n") {
+		return time.Time{}, ErrProfile
 	}
 	var lifetime struct{ Iat, Exp int64 }
 	data, payloadErr := base64.RawURLEncoding.DecodeString(encoded)
@@ -73,10 +80,10 @@ func TakeCSVProfile(ctx context.Context, args json.RawMessage, batch string) (pr
 	now := time.Now().Unix()
 	if payloadErr != nil || macErr != nil || len(mac) != 32 || !ValidEvidenceJSON(data) || json.Unmarshal(data, &lifetime) != nil ||
 		lifetime.Iat <= 0 || lifetime.Iat > now || lifetime.Exp <= lifetime.Iat || lifetime.Exp-lifetime.Iat > 30 {
-		return "", "", "", ErrProfile
+		return time.Time{}, ErrProfile
 	}
 	if now >= lifetime.Exp {
-		return "", "", "", ErrUnavailable
+		return time.Time{}, ErrUnavailable
 	}
-	return *raw, x.practice, x.hash, nil
+	return time.Unix(lifetime.Exp, 0), nil
 }

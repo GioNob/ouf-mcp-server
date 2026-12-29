@@ -203,8 +203,10 @@ func TestProfileAnalysisFencingAndSharedColumnWork(t *testing.T) {
 		t.Fatal("late worker", e)
 	}
 	resumed, e := s.PlanAnalysis(ctx, extension)
-	if e != nil || resumed.Budget.Held != 1 {
-		t.Fatal("replan resets hold", e)
+	if e != nil || resumed.Budget.Held != 0 || resumed.Budget.Waiting != 1 || len(resumed.Tasks) != 1 ||
+		resumed.Tasks[0].ID != active.ID || resumed.Tasks[0].Attempts != active.Attempts ||
+		held.NotBefore.IsZero() || !resumed.Tasks[0].NotBefore.Equal(held.NotBefore) {
+		t.Fatal("replan lost the read's retry clock", resumed.Budget, e)
 	}
 }
 

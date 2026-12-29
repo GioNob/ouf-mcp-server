@@ -9,7 +9,6 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/google/uuid"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -17,17 +16,16 @@ import (
 )
 
 func TestDurableLifecycle(t *testing.T) {
-	dsn := os.Getenv("MCP_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("MCP_TEST_DATABASE_URL is not set")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	store, err := Open(ctx, dsn)
+	// Recovery claims and maintenance run across the whole database.
+	// Other tests intentionally leave debts eligible for later recovery.
+	_, admin, _, _, snapshot := analysisFixture(t, 1)
+	sum, err := snapshot.Checksum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	store, _ := isolatedTableDraftStore(t, ctx, admin, snapshot, sum)
 	if err = Migrate(ctx, store.Pool()); err != nil {
 		t.Fatal(err)
 	}

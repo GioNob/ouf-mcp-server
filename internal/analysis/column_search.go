@@ -19,7 +19,31 @@ var errSplitColumns = errors.New("SEM_BATCH_SIZE_LIMIT")
 // left without proposals and the file goes on.
 var errUnreadableColumns = errors.New(orchestration.ColumnAnswerInvalid)
 
-func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, q columnRequest, limits BatchLimits) ([]columnResult, error) {
+// One synchronous advance of one frozen draft. The adapter still gets
+// a fresh single-use exchange per request, including after a split.
+type columnSearchWindow struct {
+	remaining int
+	proof     *string
+	expires   time.Time
+}
+
+var errColumnWindow = errors.New("no room for pin and search")
+
+// Only retain evidence after checking the returned pin against this draft.
+func (window *columnSearchWindow) remember(ctx context.Context) error {
+	exchange := ctx.Value(csvProfileKey{}).(*csvProfileExchange)
+	window.proof = exchange.proof.Load()
+	if window.proof == nil {
+		// A legacy gateway supplies only the verified pin.
+		window.expires = time.Now().Add(30 * time.Second)
+		return nil
+	}
+	var err error
+	window.expires, err = csvProfileExpiry(*window.proof)
+	return err
+}
+
+func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, q columnRequest, limits BatchLimits, window *columnSearchWindow) ([]columnResult, error) {
 	raw, err := json.Marshal(q)
 	if err != nil || len(q.Intents) < 1 || len(q.Intents) > columnWidth {
 		return nil, ErrProfile
@@ -36,23 +60,36 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 	if gate.Action() != orchestration.Proceed {
 		return nil, attemptFailure(gate, err)
 	}
+	if window.remaining < 1 {
+		return nil, errColumnWindow
+	}
 	if q.Rows == 0 && d.Start.CSV != nil && d.Start.CSV.Pin.public() {
-		// Read only after the saved wait has elapsed. The context ends at
-		// this dispatch, including on a split, a 503 or a lost response.
 		s := d.Start
 		ctx = WithCSVProfile(ctx, s.CSV.Pin, s.ID)
-		c := Coordinator{Manifest: w.Manifest, Service: w.Service}
-		pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
-		if err != nil {
-			return nil, err
-		}
-		if !sameCSVPin(pin, s.CSV.Pin) {
-			if s.CSVSuccessor(pin) {
-				return nil, ErrTableAssessBindingStale
+		if time.Now().Before(window.expires) {
+			ctx.Value(csvProfileKey{}).(*csvProfileExchange).proof.Store(window.proof)
+		} else {
+			if window.remaining < 2 {
+				return nil, errColumnWindow
 			}
-			return nil, ErrEpochChanged
+			window.remaining--
+			c := Coordinator{Manifest: w.Manifest, Service: w.Service}
+			pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
+			if err != nil {
+				return nil, err
+			}
+			if !sameCSVPin(pin, s.CSV.Pin) {
+				if s.CSVSuccessor(pin) {
+					return nil, ErrTableAssessBindingStale
+				}
+				return nil, ErrEpochChanged
+			}
+			if err := window.remember(ctx); err != nil {
+				return nil, err
+			}
 		}
 	}
+	window.remaining--
 	r, err := w.call(ctx, i, sum, BatchWork{Epoch: d.Start.Epoch, Stage: BatchPublished}, BatchTool, raw, "", limits.RequestBytes, limits.ResponseBytes, int64(len(q.Intents)*columnHits))
 	obs := r.Observation
 	switch {
@@ -334,15 +371,21 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			return false, err
 		}
 	}
+	window := columnSearchWindow{remaining: csvAdvanceCalls}
 	if err = c.csvAuthority(callCtx, i, d.Start); err == nil && p.Journal.CatalogChanged {
 		var saved bool
-		saved, err = c.refreshColumns(callCtx, i, sum, d)
+		pinCtx := WithCSVProfile(callCtx, d.Start.CSV.Pin, d.Start.ID)
+		window.remaining--
+		saved, err = c.refreshColumns(pinCtx, i, sum, d)
 		if errors.Is(err, errKeyCatalog) {
 			p.endKeySearch("Catalogo cambiato durante la ricerca")
 			return true, checkpoint(nil)
 		}
 		if saved {
 			return true, err
+		}
+		if err == nil && q.Rows == 0 && d.Start.CSV.Pin.public() {
+			err = window.remember(pinCtx)
 		}
 		if err == nil {
 			err = checkpoint(nil)
@@ -356,14 +399,14 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 		p.leaveKeySearch()
 		return true, checkpoint(nil)
 	}
-	for remaining := csvAdvanceCalls; remaining > 0 && time.Now().Before(until); {
+	for window.remaining > 0 && time.Now().Before(until) {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
 		search, check := p.nextColumns(items, min(columnWidth, limits.MaxIntents))
 		var rows []int
 		if len(search)+len(check) == 0 && d.Start.CSV.ReviewMeanings() {
-			width := min(columnWidth, remaining)
+			width := min(columnWidth, window.remaining)
 			if p.Wave > 0 {
 				width = min(width, p.Wave)
 			}
@@ -372,31 +415,27 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 		var errs []error
 		switch {
 		case len(check) > 0:
-			check = check[:min(len(check), remaining)]
+			check = check[:min(len(check), window.remaining)]
 			if p.Wave > 0 {
 				check = check[:min(len(check), p.Wave)]
 			}
-			remaining -= len(check)
+			window.remaining -= len(check)
 			p.Journal.Index = check[0]
 			errs = p.assessColumns(callCtx, d, items, check, assess)
 		case len(search) > 0:
-			if q.Rows == 0 && d.Start.CSV.Pin.public() {
-				if remaining < 2 {
-					return dirty, nil
-				}
-				remaining-- // delegated pin read
-			}
-			remaining--
 			p.Journal.Index = search[0]
 			batch := q
 			batch.Intents = nil
 			for _, n := range search {
 				batch.Intents = append(batch.Intents, q.Intents[n])
 			}
-			rows, e := w.searchColumns(callCtx, i, sum, d, batch, limits)
+			rows, e := w.searchColumns(callCtx, i, sum, d, batch, limits, &window)
+			if errors.Is(e, errColumnWindow) {
+				return dirty, nil
+			}
 			errs = []error{p.receiveColumns(search, rows, e)}
 		case len(rows) > 0:
-			remaining -= len(rows)
+			window.remaining -= len(rows)
 			errs = p.checkRows(d, items, rows, func(args csvObject) ([]csvCatalogTerm, error) {
 				return w.csvSearchCatalog(callCtx, i, sum, d, args, "")
 			}, func(item TableReviewItem, o TableWorkOption, in TableAssessInput) (TableCandidate, error) {

@@ -781,9 +781,9 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 	// An unavailable owner cannot settle the attempt. Reserve another
 	// receipt lookup, including holds left by an older worker.
 	rows, err = tx.Query(ctx, `select ta.attempt_id,coalesce(ta.backend_request_id,''),ac.owner,ta.capability_id,ta.correlation_id,
-		ta.recovery_attempts,ta.unknown_since from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		ta.recovery_attempts,coalesce(ta.unknown_since,$1) from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
 		where ta.state='UNKNOWN' and (ta.recovery_lease_until is null or ta.recovery_lease_until<$1)
-		and (ta.recovery_reason in ('','RETRY_BUDGET_EXHAUSTED') or ta.recovery_after<=$1)
+		and (ta.recovery_after<=$1 or ta.recovery_after is null and ta.recovery_reason in ('','RETRY_BUDGET_EXHAUSTED'))
 		order by greatest(ta.unknown_since,ta.recovery_after,ta.recovery_lease_until),ta.attempt_id for update of ta skip locked limit $2`, now, limit)
 	if err != nil {
 		return nil, err
@@ -821,11 +821,12 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 		}
 	}
 	for n, c := range out {
-		// Reserve the next clock before the lookup, including worker loss.
+		// Legacy UNKNOWNs may have no timestamp. Record the first observed
+		// uncertainty under the claim lock, without backdating compensation.
 		tag, e := tx.Exec(ctx, `update ouf_mcp.tool_attempt set recovery_owner=$2,recovery_lease_until=$3,
-			recovery_attempts=least(recovery_attempts+1,128),recovery_after=$4,
+			unknown_since=coalesce(unknown_since,$5),recovery_attempts=least(recovery_attempts+1,128),recovery_after=$4,
 			recovery_reason='RECOVERY_LOOKUP_PENDING'
-			where attempt_id=$1 and state='UNKNOWN'`, c.AttemptID, worker, now.Add(lease), batchTimestamp(retries[n]))
+			where attempt_id=$1 and state='UNKNOWN'`, c.AttemptID, worker, now.Add(lease), retryTimestamp(retries[n]), now)
 		if e != nil {
 			return nil, e
 		}
@@ -896,7 +897,7 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 		err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set recovery_owner=null,recovery_lease_until=null,
 			recovery_checked_at=case when $3='OWNER_OUTCOME_UNKNOWN' then clock_timestamp() end,
 			recovery_reason=$3,recovery_after=greatest(recovery_after,$4::timestamptz)
-			where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker, reason, batchTimestamp(evidence.NotBefore))
+			where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker, reason, retryTimestamp(evidence.NotBefore))
 		if err != nil {
 			return err
 		}

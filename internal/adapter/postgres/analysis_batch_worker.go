@@ -355,6 +355,16 @@ func batchTimestamp(t time.Time) *time.Time {
 	return &t
 }
 
+// A retry is a lower bound. Truncating a fractional microsecond would
+// permit dispatch before the owner's floor or before the slow slot opens.
+func retryTimestamp(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	t = t.Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
+	return &t
+}
+
 func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause *orchestration.Decision, now time.Time) error {
 	if pause != nil && !pause.PauseRoute() {
 		return analysis.ErrInvalid
@@ -364,9 +374,13 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 	}
 	data := make([]batchWorkRow, 0, len(results))
 	for _, result := range results {
+		due := batchTimestamp(result.Due)
+		if result.Due.After(now) {
+			due = retryTimestamp(result.Due)
+		}
 		data = append(data, batchWorkRow{
 			RestartDiscovery: result.RestartDiscovery,
-			Ordinal:          result.Ordinal, Stage: result.Stage, State: result.State, Due: batchTimestamp(result.Due),
+			Ordinal:          result.Ordinal, Stage: result.Stage, State: result.State, Due: due,
 			OwnerEnd: batchTimestamp(result.OwnerEnd), RetryStarted: batchTimestamp(result.RetryStarted),
 			RetryAttempts: result.RetryAttempts, Outcome: result.Outcome, Candidates: result.Candidates,
 			EvidenceVersion: result.EvidenceVersion, CompletedCount: result.CompletedCount, PublishedSolo: result.PublishedSolo,
@@ -436,7 +450,7 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 		}
 	}
 	if pause != nil {
-		if _, err = tx.Exec(ctx, extendBatchRoutePause, job.Route(), pause.Due()); err != nil {
+		if _, err = tx.Exec(ctx, extendBatchRoutePause, job.Route(), retryTimestamp(pause.Due())); err != nil {
 			return err
 		}
 	}

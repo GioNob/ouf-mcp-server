@@ -609,7 +609,8 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					if !ok || !pause.Due().After(time.Now()) || creates != 1 {
 						t.Fatal("lost create not paused", err)
 					}
-					// Restart while paused and after exhaustion must not dispatch.
+					// A restart cannot bypass the saved wait. After a day the
+					// opening slows down without losing the original admission.
 					savedOpen := store.Attempt(store.firstOpenID)
 					if !savedOpen.Observation.Due.Equal(pause.Due()) {
 						t.Fatal("missing recorded wait")
@@ -619,11 +620,11 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						t.Fatal("lost persisted clock", early, creates)
 					}
 					savedOpen.Observation.At = time.Now().Add(-25 * time.Hour)
-					_, expired := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
-					if !errors.Is(expired, analysis.ErrCapacity) || creates != 1 {
-						t.Fatal("budget renewed", expired, creates)
+					before := time.Now()
+					_, delayed := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
+					if slow, ok := delayed.(*analysis.CSVOpeningWait); !ok || slow.Due().Before(before.Add(orchestration.SlowRetry)) || creates != 1 {
+						t.Fatal("lost slow wait", delayed, creates)
 					}
-					savedOpen.Observation.At = time.Now().Add(-time.Minute)
 					savedOpen.Observation.Due = time.Time{}
 					// Reopen the prior admission as UNKNOWN after the saved wait.
 					start, err = coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})

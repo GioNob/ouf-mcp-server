@@ -821,6 +821,7 @@ var chatRuleCodes = map[string]struct{}{
 	"SEMANTIC_READ_WINDOW_BUDGET_EXHAUSTED":       {},
 	"SEMANTIC_RECEIPT_READ_REQUIRED":              {},
 	"SEMANTIC_VALUE_MAP_INVALID":                  {},
+	orchestration.ColumnAnswerInvalid:             {},
 	"SEM_ASSESS_BINDING_STALE":                    {},
 	"SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt": {},
 	"SEM_DISCOVERY_POLICY_DENIED":                          {},

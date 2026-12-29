@@ -571,7 +571,9 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 				if want := map[string]int{"zero": 7, "alcuni": 4, "tutti": 0}[published]; owner.approved != want {
 					t.Fatal("terms approved", owner.approved, want)
 				}
-				if wide && (store.window.stopAt != "" || !proposalStopped || cited != 3 || composed != 2) {
+				// Only the original continuation cites the saved plan. Neither
+				// legacy budget hold should ask the agent to submit it again.
+				if wide && (store.window.stopAt != "" || !proposalStopped || cited != 1 || composed != 2) {
 					t.Fatal("wide plan", store.window.stopAt, proposalStopped, cited, composed)
 				}
 				if !counted {

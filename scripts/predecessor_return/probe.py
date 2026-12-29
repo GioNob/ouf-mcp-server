@@ -22,6 +22,10 @@ IDENTITY = {
 }
 
 
+class NotReady(RuntimeError):
+    """The server answers, but its own startup checks have not passed yet."""
+
+
 def request(port, path, data=None, headers=None, expected=200):
     conn = HTTPConnection("127.0.0.1", port, timeout=5)
     try:
@@ -29,6 +33,8 @@ def request(port, path, data=None, headers=None, expected=200):
         conn.request("POST" if body is not None else "GET", path, body=body,
                      headers={"Content-Type": "application/json", **(headers or {})})
         response = conn.getresponse()
+        if path == "/health/ready" and response.status == 503:
+            raise NotReady(f"{path}: expected {expected}, received 503")
         if response.status != expected:
             raise RuntimeError(f"{path}: expected {expected}, received {response.status}")
         return json.load(response) if expected == 200 else None
@@ -44,7 +50,7 @@ def wait_ready(owner):
             else:
                 request(8080, "/health/ready", expected=204)
             return
-        except ConnectionRefusedError:
+        except (ConnectionRefusedError, NotReady):
             if attempt == 29:
                 raise
             time.sleep(1)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -181,7 +182,7 @@ func TestGatewayCSVRestart(t *testing.T) {
 	}
 	w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
 	now := time.Now()
-	_, err = w.searchColumns(ctx, i, "sum", d, q, limits)
+	_, err = w.searchColumns(ctx, i, "sum", d, q, limits, &columnSearchWindow{remaining: 2})
 	if calls != "PB" || err == nil || orchestration.DecisionFromError(err).Due().Before(now.Add(7*time.Second)) {
 		t.Fatal("expected fresh pin and scheduled retry", calls, err)
 	}
@@ -203,7 +204,7 @@ func TestGatewayCSVRestart(t *testing.T) {
 		return orchestration.GatewayResponse{Status: 403, Problem: &orchestration.Problem{Status: 403}}, nil
 	}
 	w = BatchWorker{Service: c.Service, Manifest: c.Manifest}
-	_, err = w.searchColumns(ctx, i, "sum", d, q, limits)
+	_, err = w.searchColumns(ctx, i, "sum", d, q, limits, &columnSearchWindow{remaining: 2})
 	p.columnFailures(p.Retry.Due, []error{err})
 	if calls != "PBPB" || err == nil || p.Retry.Stop == "" || p.Retry.Stop == unnamedCode {
 		t.Fatal("wrong practice did not stop", calls, err, p.Retry.Stop)
@@ -275,6 +276,68 @@ func (g profileGateway) Execute(ctx context.Context, r orchestration.GatewayRequ
 	return g(ctx, r), nil
 }
 
+func TestGatewayCSVProfileWindow(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now)) // The fixture pin has an eligibleFrom date.
+		data := gatewayCases(t)["mixed"]
+		s := gatewayStart(t, data)
+		c, _, i, ctx, _ := columnRun(t, 2)
+		i.TenantID = s.CSV.Pin.Tenant
+		cap, _ := Find(c.Manifest, BatchTool)
+		limits, err := PublishedLimits(cap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var items []TableReviewItem
+		for n, name := range s.CSV.snapshot().Projection.Header {
+			items = append(items, TableReviewItem{Ordinal: n, Name: name})
+		}
+		q, err := s.CSV.columnInputs("urn:test:row", items, limits.Languages)
+		if err != nil || len(q.Intents) < 2 {
+			t.Fatal("missing groups", err)
+		}
+		var calls, proof string
+		c.Service.Gateway = profileGateway(func(ctx context.Context, r orchestration.GatewayRequest) orchestration.GatewayResponse {
+			if r.RowOperation == orchestration.RowPin {
+				calls += "P"
+				now := time.Now().Unix()
+				proof = base64.RawURLEncoding.EncodeToString(wire255(csvObject{"iat": now, "exp": now + 30})) + "." + strings.Repeat("A", 43)
+				CaptureCSVProfile(ctx, []string{proof})
+				return orchestration.GatewayResponse{Status: 200, Body: data["PIN_CHAT"]}
+			}
+			calls += "B"
+			got, _, _, err := TakeCSVProfile(ctx, r.Arguments, s.ID)
+			if err != nil || got != proof || got == "" {
+				t.Fatal("wrong proof", err)
+			}
+			var batch columnRequest
+			if json.Unmarshal(r.Arguments, &batch) != nil || len(batch.Intents) != 1 {
+				t.Fatal("wrong group")
+			}
+			return columnReply(batch, []columnResult{{ID: batch.Intents[0].ID, State: "NONE", Complete: true, Hits: []columnHit{}}})
+		})
+		w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
+		window := columnSearchWindow{remaining: 6}
+		search := func(index int) error {
+			batch := q
+			batch.Intents = q.Intents[index : index+1]
+			_, err := w.searchColumns(ctx, i, "sum", TableDraft{Start: s}, batch, limits, &window)
+			return err
+		}
+		for n, delay := range []time.Duration{0, 29 * time.Second, time.Second} {
+			time.Sleep(delay)
+			if err := search(n % 2); err != nil {
+				t.Fatal(n, err)
+			}
+		}
+		time.Sleep(30 * time.Second)
+		if err := search(1); err != errColumnWindow || calls != "PBBPB" || window.remaining != 1 {
+			t.Fatal("pin lifetime or call limit", calls, window.remaining, err)
+		}
+	})
+}
+
 func TestGatewayCSVWorkerRefresh(t *testing.T) {
 	data := gatewayCases(t)["mixed"]
 	s := gatewayStart(t, data)
@@ -334,7 +397,7 @@ func TestGatewayCSVWorkerRefresh(t *testing.T) {
 			return columnReply(q, rows)
 		})
 		w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
-		rows, e := w.searchColumns(ctx, i, "sum", d, q, limits)
+		rows, e := w.searchColumns(ctx, i, "sum", d, q, limits, &columnSearchWindow{remaining: 2})
 		if calls != "PB" || turn < 2 && (e == nil || !p.columnFailures(time.Now(), []error{e}) || p.Retry.Stop != "" || !p.Retry.Due.After(time.Now())) || turn == 2 && (e != nil || len(rows) != len(items)) {
 			t.Fatal(turn, calls, e)
 		}

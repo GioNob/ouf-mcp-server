@@ -1082,7 +1082,13 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		if !due.Before(until) {
 			until = due.Add(24 * time.Hour)
 		}
-		if e.Summary != nil && !due.Before(e.Summary.Until) {
+		if e.Summary != nil && e.Summary.Optional {
+			localRetry = false
+			until = e.Summary.Until
+			if !due.Before(until) {
+				return CSVSummaryExpired()
+			}
+		} else if e.Summary != nil && !due.Before(e.Summary.Until) {
 			summary := *e.Summary
 			summary.Until = until
 			e.Summary = &summary
