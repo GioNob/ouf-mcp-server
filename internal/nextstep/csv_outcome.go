@@ -767,8 +767,12 @@ func (e Engine) PublicPractice(input, obs, next Object) Object {
 	}
 	if step["action"] == "WAIT_FOR_HUMAN" && next["action"] == "WAIT_FOR_HUMAN" && obs["rowOutcome"] != nil {
 		raw, _ := json.Marshal(obs["rowOutcome"])
-		if d := orchestration.PublicRows(raw, analysis.CSVMaxColumns); d != nil && d.Status == "PARTIAL" {
-			setWaitMessage(next, need("Alcune righe sono in quarantena. Controlla i motivi e le eventuali copie nella scheda THS."))
+		if d := orchestration.PublicRows(raw, analysis.CSVMaxColumns); d != nil && (d.Status == "PARTIAL" || d.LinksNotice() != "") {
+			rows := "Controlla la proposta nella scheda THS."
+			if d.Status == "PARTIAL" {
+				rows = "Alcune righe sono in quarantena. Controlla i motivi e le eventuali copie nella scheda THS."
+			}
+			setWaitMessage(next, need(rows), need(d.LinksNotice()))
 		}
 	}
 	if step["action"] == "DONE" && step["outcome"] == "SUCCEEDED" {

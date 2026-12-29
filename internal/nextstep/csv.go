@@ -546,7 +546,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			}
 		}
 	}
-	linked := ""
+	linked, links := "", ""
 	if station == "THS" && r.HasLinked() {
 		linked = csvLinkedNotice()
 	}
@@ -555,6 +555,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			if r.RowOutcome != nil && r.RowOutcome.Status == "PARTIAL" {
 				partial = "Alcune righe sono in quarantena. Controlla i motivi nella scheda THS."
 			}
+			if r.RowOutcome != nil {
+				links = r.RowOutcome.LinksNotice()
+			}
 			if r.State == "VISIBLE" {
 				msg = csvLoadMessage(r.LoadOutcome)
 			}
@@ -562,7 +565,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 				msg = "Rivedi la proposta per la regola " + r.FailedRules[0].Code + ". Controlla le colonne indicate, se presenti."
 			}
 		}
-		setWaitMessage(next, need(partial), need(msg), extra(linked), extra(vocabulary), extra(csvConfirmed(r)))
+		setWaitMessage(next, need(partial), need(links), need(msg), extra(linked), extra(vocabulary), extra(csvConfirmed(r)))
 	}
 	return station, next
 }

@@ -652,8 +652,10 @@ func (c Coordinator) withAnalysisSuccessor(ctx context.Context, scope Scope, id,
 	return task
 }
 
+// PermissionReasons includes the exact answers of the owners: work stopped by
+// one of them resumes after the rights return.
 func PermissionReasons() []string {
-	return []string{"NO_APPLICABLE_GRANT", "CAPABILITY_NOT_DECLARED", "SCOPE_MISSING", "ACTOR_NOT_ALLOWED", "EXPLICIT_DENY", "OWNER_AUTHORIZATION_DENIED"}
+	return append(orchestration.OwnerDenials(), "NO_APPLICABLE_GRANT", "CAPABILITY_NOT_DECLARED", "SCOPE_MISSING", "ACTOR_NOT_ALLOWED", "EXPLICIT_DENY", "OWNER_AUTHORIZATION_DENIED")
 }
 
 func PermissionHold(code string) bool {

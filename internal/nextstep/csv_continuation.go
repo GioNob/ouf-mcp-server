@@ -16,6 +16,16 @@ func CSVHuman(reason string) bool {
 	return reason == CSVAnomalies || reason == CSVPartial || reason == analysis.CSVAllRowsQuarantined
 }
 
+const csvPartialMessage = "Controlla nella scheda THS la proposta e le eventuali righe in quarantena. Dopo la decisione riprendo questa pratica."
+
+func csvLinksNotice(obs Object) string {
+	raw, err := json.Marshal(obs["rowOutcome"])
+	if d := orchestration.PublicRows(raw, analysis.CSVMaxColumns); err == nil && d != nil {
+		return d.LinksNotice()
+	}
+	return ""
+}
+
 func CSVFileChanged() Object {
 	return ManualBlock("CSV_FILE_CHANGED", "Il file è stato sostituito. Per riprendere questa pratica serve il file originale.", "AGENT")
 }
@@ -83,7 +93,11 @@ func (e Engine) csvHuman(c *orchestration.CSVContinuation, obs Object, tool stri
 			card[k] = v
 		}
 	}
-	return e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: reason, Actor: "HUMAN_THS", Decision: decision, Tool: tool}, args, card)
+	next := e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: reason, Actor: "HUMAN_THS", Decision: decision, Tool: tool}, args, card)
+	if notice := csvLinksNotice(obs); reason == CSVPartial && next["action"] == "WAIT_FOR_HUMAN" && notice != "" {
+		setWaitMessage(next, need(csvPartialMessage), need(notice))
+	}
+	return next
 }
 
 // The owner chooses the action. Only a read bound to the returned selector

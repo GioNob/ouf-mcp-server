@@ -73,3 +73,19 @@ func TestChatbotReceipts(t *testing.T) {
 		})
 	}
 }
+
+func TestHeldRelationsAreANumberOnly(t *testing.T) {
+	const rows = `{"status":"NONE","hasExcluded":false,"hasIdenticalCopies":false,"hasMoreQuestions":false,"reasons":[],"keyOrdinals":[0],"questions":[]`
+	for value, want := range map[string]string{"0": "", "1": "1 collegamento resta fuori", "3": "3 collegamenti restano fuori"} {
+		raw := CSVOutcomeFields("rowOutcome", json.RawMessage(rows+`,"heldRelations":`+value+`,"unlisted":"SENTINEL"}`))
+		d := PublicRows(raw, 3)
+		if d == nil || d.HeldRelations == nil || !strings.HasPrefix(d.LinksNotice(), want) || want == "" && d.LinksNotice() != "" {
+			t.Error(value, d)
+		}
+	}
+	for _, value := range []string{"-1", "1.5", `"A"`, `["A"]`, "null"} {
+		if PublicRows([]byte(rows+`,"heldRelations":`+value+`}`), 3) != nil {
+			t.Error(value)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/GioNob/ouf-mcp-server/internal/strictjson"
 	"slices"
 	"strings"
@@ -14,8 +15,21 @@ type RowDecision struct {
 	HasMoreQuestions   bool          `json:"hasMoreQuestions"`
 	Reasons            []string      `json:"reasons"`
 	KeyOrdinals        []int         `json:"keyOrdinals,omitzero"`
+	// HeldRelations counts the links without a destination. Their rows are in.
+	HeldRelations *int64 `json:"heldRelations,omitempty"`
 	Questions          []RowQuestion `json:"questions"`
 }
+// LinksNotice tells the person what stays out although every row is in.
+func (d RowDecision) LinksNotice() string {
+	if d.HeldRelations == nil || *d.HeldRelations == 0 {
+		return ""
+	}
+	if *d.HeldRelations == 1 {
+		return "1 collegamento resta fuori perché la sua destinazione non si trova. La riga entra comunque: il motivo è nella scheda THS."
+	}
+	return fmt.Sprintf("%d collegamenti restano fuori perché la loro destinazione non si trova. Le righe entrano comunque: i motivi sono nella scheda THS.", *d.HeldRelations)
+}
+
 type RowQuestion struct {
 	Code               string `json:"code"`
 	AnsweredIn         string `json:"answeredIn"`
@@ -71,6 +85,9 @@ func PublicRows(raw []byte, n int) *RowDecision {
 	if !exactPublic(raw, &d) || !slices.Contains([]string{"NONE", "PARTIAL", "ALL"}, d.Status) || d.Reasons == nil || d.Questions == nil || len(d.Questions) > 8 || !ordinalSet(d.KeyOrdinals, n) {
 		return nil
 	}
+	if d.HeldRelations != nil && *d.HeldRelations < 0 {
+		return nil
+	}
 	order := strings.Fields("COLUMN_COUNT HEADER_REPEATED NO_GROUP KEY_MISSING KEY_REPEATED NODE_KEY_MISSING")
 	last := -1
 	for _, s := range d.Reasons {
@@ -124,7 +141,7 @@ func CSVOutcomeFields(kind string, raw json.RawMessage) json.RawMessage {
 	var keys string
 	switch kind {
 	case "rowOutcome":
-		keys = "status hasExcluded hasIdenticalCopies hasMoreQuestions reasons keyOrdinals questions"
+		keys = "status hasExcluded hasIdenticalCopies hasMoreQuestions reasons keyOrdinals heldRelations questions"
 	case "loadOutcome":
 		keys = "hasExcluded hasAnomalies hasUnreadable hasBlocks hasPending anomalyOrdinals unreadableOrdinals pendingOrdinals"
 	case "rule":

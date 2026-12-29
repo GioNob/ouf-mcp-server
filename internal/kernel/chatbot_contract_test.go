@@ -178,13 +178,17 @@ func TestChatbotRead(t *testing.T) {
 	session := revisionSessionInProcess(t, service, analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}, "ouf.managed-source.onboarding.read ouf.wait")
 	practice := chatbotJSON(t, "csv-read")
 	args := nextstep.Object{"sourceId": practice["sourceId"], "onboardingVersionId": practice["onboardingVersionId"]}
-	for _, name := range []string{"csv-open", "csv-read", "csv-review-renew", "csv-quarantine-partial", "csv-visible-anomalies", "csv-visible-reviewed", "csv-quarantine-total", "active-partial", "drift-partial"} {
+	for _, name := range []string{"csv-open", "csv-read", "csv-review-renew", "csv-quarantine-partial", "csv-visible-anomalies", "csv-visible-reviewed", "csv-quarantine-total", "active-partial", "active-links", "drift-partial"} {
 		t.Run(name, func(t *testing.T) {
-			if name == "drift-partial" || name == "active-partial" {
+			if name == "drift-partial" || name == "active-partial" || name == "active-links" {
 				response = chatbotJSON(t, "csv-quarantine-partial")
 				end := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 				step := response["next"].(nextstep.Object)
 				response["expiresAt"], step["deadline"], step["human"].(nextstep.Object)["expiresAt"] = end, end, end
+				if name == "active-links" {
+					response["rowOutcome"] = nextstep.Object{"status": "NONE", "hasExcluded": false, "hasIdenticalCopies": false, "hasMoreQuestions": false,
+						"reasons": []any{}, "questions": []any{}, "keyOrdinals": []any{0.0}, "heldRelations": 2.0}
+				}
 				if name == "drift-partial" {
 					step["arguments"].(nextstep.Object)["practiceRef"] = unitAsset
 				}
@@ -210,6 +214,17 @@ func TestChatbotRead(t *testing.T) {
 				n := checkStep(t, result)
 				if n["action"] != "WAIT_FOR_HUMAN" || !strings.Contains(n["userMessage"].(string), "quarantena") {
 					t.Error(n)
+				}
+				return
+			}
+			if name == "active-links" {
+				n := checkStep(t, result)
+				msg, _ := n["userMessage"].(string)
+				if n["action"] != "WAIT_FOR_HUMAN" || !strings.Contains(msg, "2 collegamenti restano fuori") || strings.Count(msg, "Link: ") != 1 {
+					t.Error(n["action"], msg)
+				}
+				if rows, _ := got["rowOutcome"].(nextstep.Object); fmt.Sprint(rows["heldRelations"]) != "2" {
+					t.Error("lost", got["rowOutcome"])
 				}
 				return
 			}

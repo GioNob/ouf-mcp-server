@@ -729,7 +729,7 @@ func (r WaitRef) Next(token string) Object {
 		}
 		switch r.Reason {
 		case CSVPartial:
-			s["userMessage"] = "Controlla nella scheda THS la proposta e le eventuali righe in quarantena. Dopo la decisione riprendo questa pratica."
+			s["userMessage"] = csvPartialMessage
 		case CSVAnomalies:
 			s["userMessage"] = "I dati sono pubblicati con anomalie. Verificale nella scheda THS e scegli «Prosegui con i dati pubblicati» per continuare."
 		default:
