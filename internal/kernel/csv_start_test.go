@@ -431,12 +431,16 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					return batchDecisionOwnerReply(map[string]any{"practiceRef": practice, "version": store.head.OwnerVersion + 1, "state": "VERIFYING", "next": recordedCSVStep()})
 				case scopes[3]:
 					if r.RowOperation == orchestration.RowReconcile {
-						check("batchId", "analysisId", "commandKey", "operation", "requestHash")
+						check("batchId", "analysisId", "commandKey", "operation", "requestHash", "practiceRef")
 						if r.MaxResultBytes != 2<<20 {
 							t.Error("wrong reconciliation result limit")
 						}
-						if args["requestHash"] != store.head.RequestHash || args["commandKey"] != store.head.CommandKey || args["operation"] != "PROPOSE" {
+						if args["requestHash"] != store.head.RequestHash || args["commandKey"] != store.head.CommandKey || args["operation"] != "PROPOSE" || args["practiceRef"] != practice {
 							t.Fatal("wrong reconciliation")
+						}
+						if proposals == 0 { // the claim survived, the request never left
+							raw, _ := json.Marshal(map[string]any{"status": "UNKNOWN", "requestHash": args["requestHash"]})
+							return orchestration.GatewayResponse{Body: raw, Status: 200}, nil
 						}
 						raw, _ := json.Marshal(map[string]any{"status": "SUCCEEDED", "requestHash": args["requestHash"], "practiceRef": practice, "version": 2, "state": "VERIFYING"})
 						return orchestration.GatewayResponse{Body: raw, Status: 200}, nil

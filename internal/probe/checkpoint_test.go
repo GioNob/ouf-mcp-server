@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,17 +12,17 @@ import (
 
 type memoryProbe struct {
 	state   State
-	offline bool
+	offline atomic.Bool
 }
 
 func (m *memoryProbe) ReadProbe(context.Context) (State, error) {
-	if m.offline {
+	if m.offline.Load() {
 		return State{}, errors.New("offline")
 	}
 	return m.state, nil
 }
 func (m *memoryProbe) SaveProbe(_ context.Context, s State) (bool, error) {
-	if m.offline {
+	if m.offline.Load() {
 		return false, errors.New("offline")
 	}
 	if m.state.Version != s.Version-1 {
@@ -40,11 +41,10 @@ func TestProbeRestart(t *testing.T) {
 				if mode != "database" {
 					j.Shared = db
 				}
-				var calls int
+				var calls atomic.Int32
 				check := func(context.Context) error {
-					calls++
-					if calls == 1 {
-						db.offline = mode == "publication interrupted"
+					if calls.Add(1) == 1 {
+						db.offline.Store(mode == "publication interrupted")
 						return Failure{errors.New("PRIVATE"), "172800"}
 					}
 					return nil
@@ -64,29 +64,29 @@ func TestProbeRestart(t *testing.T) {
 				if mode == "iam" {
 					j.Path = t.TempDir() + "/other.json"
 				}
-				db.offline = false
+				db.offline.Store(false)
 				o, stop := run()
 				time.Sleep(4 * time.Hour)
 				synctest.Wait()
-				if !o.Open() || calls != 1 {
-					t.Fatal("lost original outage", calls)
+				if !o.Open() || calls.Load() != 1 {
+					t.Fatal("lost original outage", calls.Load())
 				}
 				time.Sleep(24*time.Hour - time.Second)
 				synctest.Wait()
-				if calls != 1 {
-					t.Fatal("early check", calls)
+				if calls.Load() != 1 {
+					t.Fatal("early check", calls.Load())
 				}
 				time.Sleep(time.Second)
 				synctest.Wait()
-				if calls != 2 || o.Open() {
-					t.Fatal("recovery", calls, o.Open())
+				if calls.Load() != 2 || o.Open() {
+					t.Fatal("recovery", calls.Load(), o.Open())
 				}
 				stop()
 				synctest.Wait()
 				_, stop = run()
 				stop()
 				synctest.Wait()
-				if calls != 3 {
+				if calls.Load() != 3 {
 					t.Fatal("stale wait after recovery")
 				}
 			})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -289,10 +290,10 @@ func TestCacheFreshnessImmutabilityAndRevocation(t *testing.T) {
 	}
 }
 
-type restartOutage struct{ calls int }
+type restartOutage struct{ calls atomic.Int32 }
 
 func (s *restartOutage) FetchActive(context.Context) (ActivePolicyBundle, error) {
-	s.calls++
+	s.calls.Add(1)
 	return ActivePolicyBundle{}, probe.Failure{Err: errors.New("IAM unavailable"), Hint: "172800"}
 }
 func TestRestartHonorsIAMRetryAfter(t *testing.T) {
@@ -305,12 +306,12 @@ func TestRestartHonorsIAMRetryAfter(t *testing.T) {
 			cache.Journal.Path = path
 			go cache.Keep(ctx, 30*time.Second, func(error, bool) {})
 			synctest.Wait()
-			if s.calls != 1 || cache.Ready() {
-				t.Fatalf("restart %d calls %d", n, s.calls)
+			if s.calls.Load() != 1 || cache.Ready() {
+				t.Fatalf("restart %d calls %d", n, s.calls.Load())
 			}
 			if n == 2 {
 				time.Sleep(4 * time.Hour)
-				if !cache.OutageOpen() || s.calls != 1 {
+				if !cache.OutageOpen() || s.calls.Load() != 1 {
 					t.Fatal("lost original outage")
 				}
 				time.Sleep(24 * time.Hour)
@@ -320,8 +321,8 @@ func TestRestartHonorsIAMRetryAfter(t *testing.T) {
 			synctest.Wait()
 			cancel()
 			synctest.Wait()
-			if s.calls != n {
-				t.Fatalf("burst %d", s.calls)
+			if int(s.calls.Load()) != n {
+				t.Fatalf("burst %d", s.calls.Load())
 			}
 		}
 	})
