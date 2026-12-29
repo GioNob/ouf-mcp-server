@@ -299,7 +299,7 @@ func (r CSVRevision) proposal(s BatchStart) csvObject {
 	}
 	// SaveCSV increments the discovery revision exactly once on preparation.
 	// Never take this selector from the current practice or a later draft.
-	if manifest.CodelistEnabled() && hasReaderProofs(r.Basis) {
+	if (s.CSV.Pin.public() || manifest.CodelistEnabled()) && hasReaderProofs(r.Basis) {
 		if s.CSV.ReaderRevision != nil {
 			if *s.CSV.ReaderRevision < 0 || *s.CSV.ReaderRevision > 2147483647 {
 				return nil
@@ -417,6 +417,15 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		reply.State == "VISIBLE" && (len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType)) {
 		return r, ErrProfile
 	}
+	if p.public() {
+		reply.Message = ""
+		step := previewObject(reply.Next)
+		delete(step, "userMessage")
+		reply.Next, _ = json.Marshal(step)
+	}
+	if p.public() && !r.publicOutcomes(result.Body, p.ColumnCount) {
+		return r, ErrProfile
+	}
 	if reply.MeaningRefresh != nil && !s.CSV.ReviewMeanings() {
 		return r, ErrProfile
 	}
@@ -448,7 +457,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	r.VersionCounts = versionCounts(result.Body, p)
 	r.Outcome = nil
 	if r.State == "VISIBLE" {
-		r.Outcome = csvOutcome(result.Body).withHeader(s.CSV.snapshot().Projection.Header)
+		if !p.public() {
+			r.Outcome = csvOutcome(result.Body).withHeader(s.CSV.snapshot().Projection.Header)
+		}
 	}
 	if reply.Revision != r.Revision || r.HasProposals() && reply.BasisHash != r.BasisHash {
 		r.CodelistSummaries, r.UnrecognizedColumns = nil, nil
@@ -462,14 +473,18 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	case CSVExecutionBlocked:
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		if r.ExecutionStop == CSVAllRowsQuarantined {
-			r.Outcome = csvOutcome(result.Body).withHeader(nil)
+			if !p.public() {
+				r.Outcome = csvOutcome(result.Body).withHeader(nil)
+			}
 			r.rememberReasons(p.PracticeRef, reply.ReviewURL)
 		}
 	case "HELD":
 		r.observeHold(reply.Next, reply.Message)
 	}
 	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
-		r.ReviewRows = csvReviewRows(result.Body)
+		if !p.public() {
+			r.ReviewRows = csvReviewRows(result.Body)
+		}
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
 	}
 	return r, nil
@@ -1713,6 +1728,22 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 }
 
 func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte) error {
+	next := *r
+	if s.CSV.Pin.public() {
+		if attested != s.CSV.Pin.Catalog {
+			return ErrConflict
+		}
+		if !next.publicOutcomes(body, s.CSV.Pin.ColumnCount) {
+			return ErrProfile
+		}
+	}
+	if e := next.verifyReply(s, attested, body); e != nil {
+		return e
+	}
+	*r = next
+	return nil
+}
+func (r *CSVRevision) verifyReply(s BatchStart, attested RowCatalog, body []byte) error {
 	var reply rowReadReply
 	fields := previewObject(body)
 	known := r.proposedFields()
@@ -1721,6 +1752,27 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	// Counts for the person, never evidence of the attested model.
 	for _, key := range []string{"openData", "heldRows", "rowCount", "rowOutcome"} {
 		delete(fields, key)
+	}
+	if s.CSV.Pin.public() {
+		if replyNext, _ := fields["next"].(csvObject); replyNext["action"] != "DONE" || replyNext["reasonCode"] != "ROW_MODEL_RECORDED" || replyNext["outcome"] != "SUCCEEDED" {
+			return ErrProfile
+		}
+		if fields["state"] == "BLOCKED" {
+			if r.FailedRules == nil {
+				return ErrProfile
+			}
+			r.Reasons = nil
+			for _, rule := range r.FailedRules {
+				r.Reasons = append(r.Reasons, rule.Code)
+			}
+			delete(fields, "failedRules")
+		}
+		if fields["state"] != "VERIFYING" {
+			catalog, _ := json.Marshal(fields["verifiedCatalog"])
+			if _, ok := closedFields(catalog, "hash", "version", "publicationSetId"); !ok {
+				return ErrProfile
+			}
+		}
 	}
 	for key := range fields {
 		switch key {
@@ -1747,7 +1799,7 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 		return ErrProfile
 	}
 	if len(known) > 0 {
-		if b.Pin.reduced() {
+		if b.Pin.reduced() && !b.Pin.public() {
 			expected := csvObject{"contract": "ouf.next-step.v1", "action": "DONE", "reasonCode": "ROW_MODEL_RECORDED", "userMessage": "Verifica della tabella.", "outcome": "SUCCEEDED"}
 			if reply.Version >= 1<<53 || Digest(previewObject(reply.Next)) != Digest(expected) || !slices.Contains([]string{"VERIFYING", "PASS", "BLOCKED"}, reply.State) {
 				return ErrProfile
@@ -1761,7 +1813,7 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	if !CanonicalUUID(reply.VerifiedReceiptRef) || !reply.EvidenceVerified || reply.VerifiedCatalog != attested || reply.State != "PASS" && reply.State != "VERIFIED" && reply.State != "BLOCKED" {
 		return ErrProfile
 	}
-	if _, ok := closedFields(reply.Model, "contract", "analysisId", "revision", "result"); ok && len(known) == 0 && manifest.CodelistEnabled() {
+	if _, ok := closedFields(reply.Model, "contract", "analysisId", "revision", "result"); ok && len(known) == 0 && (b.Pin.public() || manifest.CodelistEnabled()) {
 		return r.verifyPlain(b, reply)
 	}
 	if len(known) > 0 {
@@ -1774,6 +1826,9 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 			return ErrProfile
 		}
 		return r.verifySummaries(body, reply, known, b.Pin)
+	}
+	if b.Pin.public() {
+		return ErrProfile
 	}
 	basis, err := r.modelHash(b.Pin.Catalog, attested)
 	if err != nil {
@@ -1872,6 +1927,15 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	if r.HasProposals() {
 		reply.State = codelistPhase(reply.State)
 	}
+	if p.public() {
+		reply.Message = ""
+		step := previewObject(reply.Next)
+		delete(step, "userMessage")
+		reply.Next, _ = json.Marshal(step)
+	}
+	if p.public() && !r.publicOutcomes(body, p.ColumnCount) {
+		return ErrProfile
+	}
 	if reply.State == "STALE" && p.HasColumnAccess() && reply.ReceiptRef != "" {
 		return ErrProfile
 	}
@@ -1939,7 +2003,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		if r.ExecutionStop == CSVAllRowsQuarantined {
-			r.Outcome = csvOutcome(body).withHeader(nil)
+			if !p.public() {
+				r.Outcome = csvOutcome(body).withHeader(nil)
+			}
 			r.rememberReasons(p.PracticeRef, reply.ReviewURL)
 		}
 		return nil
@@ -1969,14 +2035,18 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 			r.PublicationRef, r.CanonicalType = reply.PublicationRef, reply.CanonicalType
 		}
 		if reply.State == "VISIBLE" {
-			r.Outcome = csvOutcome(body)
+			if !p.public() {
+				r.Outcome = csvOutcome(body)
+			}
 		}
 		r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, false
 		return nil
 	}
 	r.ReviewURL, r.ReviewEnd = "", time.Time{}
 	if reply.State == "IN_REVIEW" && r.Receipt != "" && reply.HumanReviewPending && reply.ChallengeStatus == "CREATED" && !reply.ChallengeExpired && time.Now().Before(reply.ExpiresAt) {
-		r.ReviewRows = csvReviewRows(body)
+		if !p.public() {
+			r.ReviewRows = csvReviewRows(body)
+		}
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
 	}
 	if r.State == "IN_REVIEW" && reply.State == "IN_REVIEW" {
@@ -2042,6 +2112,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		switch f.Section {
 		case "FIELD":
 			// impact checks the field against the frozen header.
+			if p.public() {
+				f.Comment = ""
+			}
 			if f.SearchHint == "COUNT" {
 				question = countQuestion(f.Target)
 			} else {
@@ -2064,7 +2137,12 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 			return ErrProfile
 		}
 		reply.ReviewFeedback[n].Comment = question
-		reply.ReviewFeedback[n].SearchHint = ""
+		if !p.public() || f.SearchHint != "COUNT" || f.Section != "FIELD" || f.Note == "" {
+			reply.ReviewFeedback[n].SearchHint = ""
+		}
+		if p.public() && f.Reason != "CHANGES_REQUESTED" {
+			return ErrProfile
+		}
 	}
 	updated := *r
 	updated.ChallengeRenewable = false
@@ -2341,6 +2419,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			if e != nil {
 				return rev, e
 			}
+			if s.CSV.Pin.public() && !rev.matchesPublic(refusal.Summary) {
+				return rev, ErrProfile
+			}
 			rev.CodelistSummaries = []CodelistSummary{refusal.Summary}
 			rev.UnrecognizedColumns = c.readRefusedColumns(ctx, i, sum, s, rev, known)
 			rev.refuse(ErrCSVVocabulary.Error())
@@ -2392,7 +2473,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			var reply struct{ ReviewURL string }
 			rev.ReviewURL = ""
 			if ValidEvidenceJSON(result.Body) && json.Unmarshal(result.Body, &reply) == nil {
-				rev.Outcome = csvOutcome(result.Body).withHeader(nil)
+				if !s.CSV.Pin.public() {
+					rev.Outcome = csvOutcome(result.Body).withHeader(nil)
+				}
 				rev.rememberReasons(s.CSV.Pin.PracticeRef, reply.ReviewURL)
 			}
 			return persist()

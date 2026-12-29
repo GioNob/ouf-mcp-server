@@ -1,6 +1,7 @@
 package fileprivacy
 
 import (
+	"encoding/json"
 	"net/url"
 	"reflect"
 )
@@ -56,6 +57,12 @@ func Problem(o, request Object, code string) Object {
 		out["diagnostics"] = Diagnostics(o["diagnostics"], request)
 	case "ONB_UNIT_REJECTED":
 		rejection(out, o)
+		if o["status"] == json.Number("422") && o["workflowState"] == "ERROR" && o["reasonCode"] == "OWNER_ERROR" {
+			out["status"], out["workflowState"], out["reasonCode"] = o["status"], "ERROR", "OWNER_ERROR"
+			if actions, ok := o["allowedActions"].([]any); ok && len(actions) == 1 && actions[0] == "NONE" {
+				out["allowedActions"] = actions
+			}
+		}
 	}
 	return out
 }

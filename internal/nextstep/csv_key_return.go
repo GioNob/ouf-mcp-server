@@ -148,6 +148,9 @@ func csvKeyPageOf(r analysis.CSVRevision) csvKeyPage {
 
 // csvKeyList asks these questions in few words, and tells how many are left.
 func csvKeyList(r analysis.CSVRevision, k orchestration.KeyReturn, columns, left int) []messagePart {
+	if r.RowOutcome != nil {
+		return csvKeyParts(r, k)
+	}
 	var keys, links []string
 	for _, c := range k.Keys {
 		where := ""
@@ -238,6 +241,16 @@ func csvQuestionGroups(r analysis.CSVRevision, c orchestration.KeyCount) string 
 }
 
 func csvKeyParts(r analysis.CSVRevision, k orchestration.KeyReturn) []messagePart {
+	if r.RowOutcome != nil {
+		var parts []messagePart
+		for _, c := range k.Keys {
+			parts = append(parts, need("Quale chiave identifica il record alla fonte, "+csvWholeKey(c.Key)+" o «"+csvQuestionName(c.Better)+"»?"))
+		}
+		for _, q := range k.Links {
+			parts = append(parts, need("La chiave collegata "+csvKeyNames(q.Key, 3)+" può essere facoltativa?"))
+		}
+		return parts
+	}
 	var parts []messagePart
 	switch {
 	case len(k.Keys) == 0:

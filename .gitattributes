@@ -6,3 +6,5 @@
 /contracts/ouf.codelist-exchange.v3/** -text
 /contracts/ouf.csv-reader-proofs.v2/** text eol=lf
 /contracts/ouf.csv-reader-proofs.v3/** text eol=lf
+/internal/testdata/chatbot/*.json -text
+/internal/testdata/chatbot/SHA256SUMS text eol=lf

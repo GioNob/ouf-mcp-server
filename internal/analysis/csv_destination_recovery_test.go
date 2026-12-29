@@ -172,8 +172,7 @@ func TestCSVVersionTransientStatuses(t *testing.T) {
 					fixtureDay()
 					o, store, run := versionFixture(t, profile)
 					item := listed("Primo")
-					source := item.Destination.SourceID
-					oldSource := response255(owner255(t), "PIN_CSV_MIXED")["sourceId"].(string)
+					item.Destination.SourceID = o.sourceID
 					normal := o.execute
 					failed := 0
 					fail := orchestration.GatewayResponse{Status: status, RetryAfter: "7", Body: []byte(`{"status":"WAITING","code":"SERVICE_UNAVAILABLE"}`)}
@@ -185,9 +184,7 @@ func TestCSVVersionTransientStatuses(t *testing.T) {
 						if r.RowOperation == orchestration.RowDestinations {
 							return orchestration.GatewayResponse{Status: 200, Body: wire255([]CSVList{item})}, nil
 						}
-						res, err := normal(r)
-						res.Body = []byte(strings.ReplaceAll(string(res.Body), oldSource, source))
-						return res, err
+						return normal(r)
 					}
 					_ = run("")
 					var wait *CSVOpeningWait

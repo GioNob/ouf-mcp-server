@@ -1,0 +1,26 @@
+{
+  "mode" : "CSV",
+  "projection" : {
+    "columns" : {
+      "Codice" : {
+        "type" : "string"
+      },
+      "Nota" : {
+        "type" : "string"
+      }
+    },
+    "delimiter" : ",",
+    "encoding" : "UTF-8",
+    "header" : [ "Codice", "Nota" ],
+    "quote" : "\""
+  },
+  "schemaHash" : "sha256:4570fcebaf275fcb4360e128577c0b84550b8a1f3221d6cbdb8204250601fc2c",
+  "schemaVersion" : "1",
+  "sourceId" : "csv-bf57c906-fa7d-3bb6-ad07-372e41585d96",
+  "unitProfileRef" : {
+    "profileId" : "7e195b7a-fd8f-335e-8c4c-209eba0430b9",
+    "profileVersion" : 1,
+    "schemaHash" : "sha256:3a5bb9d404496f0a4adec8feef38b195219c4ffad719ac2ff060504610d05967",
+    "unitRef" : "table:0"
+  }
+}

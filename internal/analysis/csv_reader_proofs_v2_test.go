@@ -244,7 +244,7 @@ func TestLargeFile446(t *testing.T) {
 }
 
 func largeFile446(t *testing.T, profile string) {
-	schema, err := contracts.ChatSourceSchema()
+	schema, err := contracts.HistoricalChatSource()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,6 +370,7 @@ func TestVocabularyDateStaysISO425(t *testing.T) {
 }
 
 type opening425 struct {
+	sourceID string
 	*tableAdoptionBridge
 	open     []csvObject
 	failPin  bool
@@ -412,7 +413,9 @@ func newOpening425(t *testing.T, profile string) *opening425 {
 		c.(csvObject)["partial"] = false
 	}
 	documents := map[string]csvObject{readerContract: proofs, contract425: italian, contract439: tolerant}
-	o := &opening425{tableAdoptionBridge: &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified", BundleID: "policy", BundleVersion: 1}}}
+	publicFixture(pin, source, proofs, italian, tolerant)
+	json.Unmarshal(wire255(pin["unitProfileRef"]), &unit)
+	o := &opening425{sourceID: pin["sourceId"].(string), tableAdoptionBridge: &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified", BundleID: "policy", BundleVersion: 1}}}
 	asset := pin["assetId"].(string)
 	key, ref := uuid.NewString(), uuid.NewString()
 	hash := strings.TrimPrefix(unit.SchemaHash, "sha256:")

@@ -233,8 +233,14 @@ func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator
 }
 
 func chatFeedback(f analysis.CSVFeedback) nextstep.Object {
-	// Never project a legacy free-form comment or a search hint.
+	// Never project a legacy free-form comment.
 	entry := nextstep.Object{"section": f.Section, "target": f.Target}
+	if f.Reason == "CHANGES_REQUESTED" {
+		entry["reason"] = f.Reason
+		if f.SearchHint == "COUNT" && f.Note != "" && f.Section == "FIELD" {
+			entry["searchHint"] = "COUNT"
+		}
+	}
 	switch f.Section {
 	case "IDENTITY":
 		entry["question"] = "Hai chiesto di cambiare come si riconoscono le righe. Quale codice assegna la fonte?"
@@ -275,6 +281,27 @@ func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchS
 		nextstep.CSVVersionReview(next, rev.VersionCounts)
 	}
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
+	if rev.RowOutcome != nil {
+		data["rowOutcome"] = rev.RowOutcome
+	}
+	if rev.LoadOutcome != nil {
+		data["loadOutcome"] = rev.LoadOutcome
+	}
+	if rev.FailedRules != nil {
+		data["failedRules"] = rev.FailedRules
+	}
+	if rev.State == "VISIBLE" {
+		data["publicationRef"], data["canonicalType"] = rev.PublicationRef, rev.CanonicalType
+	}
+	if rev.Receipt != "" {
+		data["verifiedReceiptRef"] = rev.Receipt
+	}
+	if rev.Access != nil && len(rev.Access.Changes) > 0 {
+		data["openOrdinals"] = rev.Access.Changes[len(rev.Access.Changes)-1].OpenOrdinals
+	}
+	if rev.AllRowsQuarantined() && analysis.CSVReasonsLink(start.CSV.Pin.PracticeRef, rev.ReasonsURL) {
+		data["reviewUrl"] = rev.ReasonsURL
+	}
 	if counts := rev.VersionCounts; (rev.State == "IN_REVIEW" || rev.State == "VISIBLE") && counts.For(start.CSV.Destination) {
 		data["confirmedCounts"] = nextstep.Object{"new": counts.New, "recognized": counts.Recognized, "returned": counts.Returned, "ceased": counts.Ceased, "kept": counts.Kept, "heldRows": counts.HeldRows}
 	}

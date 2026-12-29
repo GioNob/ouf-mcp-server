@@ -174,9 +174,8 @@ func TestCSVVersionSuccessfulOpening(t *testing.T) {
 		for _, mode := range []string{"NEW", "REPLACE"} {
 			t.Run(mode, func(t *testing.T) {
 				o, store, run := versionFixture(t, profile)
-				source := "csv-" + uuid.NewString()
+				source := o.sourceID
 				previous := CSVDestination{"REPLACE", source, uuid.NewString(), "bundle"}
-				oldSource := response255(owner255(t), "PIN_CSV_MIXED")["sourceId"].(string)
 				normal := o.execute
 				calls := 0
 				o.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
@@ -188,9 +187,7 @@ func TestCSVVersionSuccessfulOpening(t *testing.T) {
 						}
 						return orchestration.GatewayResponse{Status: 200, Body: wire255(lists)}, nil
 					}
-					res, err := normal(r)
-					res.Body = []byte(strings.ReplaceAll(string(res.Body), oldSource, source))
-					return res, err
+					return normal(r)
 				}
 				if err := run(""); !errors.Is(err, context.Canceled) {
 					t.Fatal(err)

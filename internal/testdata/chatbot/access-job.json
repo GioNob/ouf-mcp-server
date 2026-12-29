@@ -1,0 +1,28 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "assetId" : "7720b139-0dc4-380e-aea2-07f9fc782367",
+  "columns" : [ ],
+  "format" : "ACCESS",
+  "jobId" : "42641f81-d66a-32a8-923d-829afc1261d4",
+  "metadata" : {
+    "layers" : [ {
+      "columns" : [ {
+        "dataAccessLabel" : "RESTRICTED",
+        "dataType" : "STRING",
+        "name" : "IP"
+      } ]
+    } ]
+  },
+  "profileId" : "c9d85af5-cff9-3c0d-89c1-ae2271c23c88",
+  "profileVersion" : 1,
+  "reasonCode" : "PROFILE_READY",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "resultRef" : "c9d85af5-cff9-3c0d-89c1-ae2271c23c88",
+  "schemaHash" : "sha256:a4fb5073b725bf5d23c820df25abef87592e5e673c826b479f8e45f2356771a9",
+  "status" : "SUCCEEDED",
+  "unitSummary" : {
+    "readyUnits" : 0,
+    "unitCount" : 0
+  },
+  "workflowState" : "SUCCEEDED"
+}

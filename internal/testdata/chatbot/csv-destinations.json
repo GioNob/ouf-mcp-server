@@ -1,0 +1,9 @@
+[ {
+  "destination" : {
+    "basePracticeRef" : "2327346e-833e-3cd6-b2e7-b3f0a4df8ebb",
+    "basePublicationRef" : "urn:ouf:publication:1",
+    "mode" : "REPLACE",
+    "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398"
+  },
+  "visibleSince" : "2026-01-01T10:00:00Z"
+} ]

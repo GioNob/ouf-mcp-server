@@ -1,0 +1,298 @@
+{
+  "analysisId" : "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+  "basis" : {
+    "analysisId" : "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+    "catalog" : {
+      "hash" : "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e",
+      "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+      "version" : "prisma-2"
+    },
+    "contract" : "ouf.row-model.v2",
+    "evidence" : [ {
+      "id" : "file",
+      "kind" : "OBSERVED",
+      "ref" : "table:0"
+    }, {
+      "id" : "csv-typed-v1",
+      "kind" : "DECLARED",
+      "ref" : "ouf.csv-reader-proofs.v3"
+    }, {
+      "detail" : "sha256:386a767fc9e68847c0433b93030204ff2def454a3882f77cc91b3f9131ee8c6d",
+      "id" : "assessment-2",
+      "kind" : "DECLARED",
+      "ref" : "urn:receipt"
+    }, {
+      "id" : "reader-2",
+      "kind" : "DECLARED",
+      "ref" : "http://www.w3.org/2001/XMLSchema#date"
+    } ],
+    "plan" : {
+      "grain" : "Un modulo per record.",
+      "groups" : [ {
+        "action" : "INCLUDE",
+        "classIri" : "urn:fixture:prisma:Modulo",
+        "id" : "all",
+        "key" : [ "Codice" ],
+        "reason" : "Inventario di moduli ottici.",
+        "scope" : "LOT",
+        "when" : [ ]
+      } ],
+      "leaves" : [ {
+        "accessReason" : "Riservata per difetto.",
+        "action" : "INCLUDE",
+        "alternatives" : [ ],
+        "dataAccessLabel" : "RESTRICTED",
+        "dependsOn" : [ ],
+        "evidenceRefs" : [ "file" ],
+        "field" : "Codice",
+        "policyRef" : "urn:ouf:csv:access:v1",
+        "reader" : "IDENTITY",
+        "reason" : "Il tracciato indica sigla per record.",
+        "target" : {
+          "direction" : "FORWARD",
+          "node" : "record",
+          "propertyIri" : "urn:fixture:prisma:sigla",
+          "role" : "IDENTITY"
+        },
+        "verdict" : "FIT"
+      }, {
+        "accessReason" : "Riservata per difetto.",
+        "action" : "INCLUDE",
+        "alternatives" : [ ],
+        "dataAccessLabel" : "RESTRICTED",
+        "dependsOn" : [ ],
+        "evidenceRefs" : [ "file" ],
+        "field" : "Quantita",
+        "policyRef" : "urn:ouf:csv:access:v1",
+        "reader" : "IDENTITY",
+        "reason" : "Il tracciato indica titolo per record.",
+        "target" : {
+          "direction" : "FORWARD",
+          "node" : "record",
+          "propertyIri" : "urn:fixture:quantita",
+          "role" : "PROPERTY"
+        },
+        "verdict" : "FIT"
+      }, {
+        "accessReason" : "Riservata per difetto.",
+        "action" : "INCLUDE",
+        "alternatives" : [ ],
+        "dataAccessLabel" : "RESTRICTED",
+        "dependsOn" : [ ],
+        "evidenceRefs" : [ "file", "csv-typed-v1", "assessment-2", "reader-2" ],
+        "field" : "Data",
+        "policyRef" : "urn:ouf:csv:access:v1",
+        "reader" : "DATE_DMY_V1",
+        "reason" : "Il tracciato indica titolo per record.",
+        "target" : {
+          "direction" : "FORWARD",
+          "node" : "record",
+          "propertyIri" : "urn:fixture:prisma:titolo",
+          "role" : "PROPERTY"
+        },
+        "verdict" : "FIT"
+      } ],
+      "nodes" : [ ],
+      "roots" : {
+        "dataset" : "http://www.w3.org/ns/dcat#Dataset",
+        "record" : "urn:fixture:prisma:Modulo"
+      },
+      "valueMaps" : [ ]
+    },
+    "revision" : 1,
+    "source" : {
+      "mode" : "CSV",
+      "projection" : {
+        "columns" : {
+          "Codice" : {
+            "type" : "string"
+          },
+          "Data" : {
+            "type" : "string"
+          },
+          "Quantita" : {
+            "type" : "string"
+          }
+        },
+        "delimiter" : ",",
+        "encoding" : "UTF-8",
+        "header" : [ "Codice", "Quantita", "Data" ],
+        "quote" : "\""
+      },
+      "schemaHash" : "sha256:6e6594162f42c5d94c2b6cd47165170c7221083c32679095ad763e89757c3f67",
+      "schemaVersion" : "1",
+      "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "unitProfileRef" : {
+        "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:708e376875453441f3cd8046e2f26d88f6797d521b1298751771ce34e851671d",
+        "unitRef" : "table:0"
+      }
+    },
+    "tenant" : "tenant"
+  },
+  "batchId" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "commandKey" : "b70d2d62-2b4e-3549-82e8-aa4f221ffd0c",
+  "expectedRevision" : 0,
+  "expectedVersion" : 1,
+  "meaningOffers" : {
+    "columns" : [ {
+      "complete" : true,
+      "options" : [ {
+        "definition" : "B",
+        "evidence" : [ ],
+        "label" : "A",
+        "leaf" : {
+          "accessReason" : "Riservata per difetto.",
+          "action" : "INCLUDE",
+          "alternatives" : [ ],
+          "dataAccessLabel" : "RESTRICTED",
+          "dependsOn" : [ ],
+          "evidenceRefs" : [ "file" ],
+          "field" : "Codice",
+          "policyRef" : "urn:ouf:csv:access:v1",
+          "reader" : "IDENTITY",
+          "reason" : "Il tracciato indica sigla per record.",
+          "target" : {
+            "direction" : "FORWARD",
+            "node" : "record",
+            "propertyIri" : "urn:fixture:prisma:sigla",
+            "role" : "IDENTITY"
+          },
+          "verdict" : "FIT"
+        },
+        "nodes" : [ ],
+        "optionId" : "sha256:6d7d79fef2b9c3aefba69e134471f06f303ff3709a45f188fd530fe3a5d1b142",
+        "path" : [ ],
+        "reasons" : [ ]
+      } ],
+      "ordinal" : 0,
+      "state" : "READY",
+      "use" : "KEY"
+    }, {
+      "complete" : true,
+      "options" : [ {
+        "definition" : "B",
+        "evidence" : [ ],
+        "label" : "A",
+        "leaf" : {
+          "accessReason" : "Riservata per difetto.",
+          "action" : "INCLUDE",
+          "alternatives" : [ ],
+          "dataAccessLabel" : "RESTRICTED",
+          "dependsOn" : [ ],
+          "evidenceRefs" : [ "file" ],
+          "field" : "Quantita",
+          "policyRef" : "urn:ouf:csv:access:v1",
+          "reader" : "IDENTITY",
+          "reason" : "Il tracciato indica titolo per record.",
+          "target" : {
+            "direction" : "FORWARD",
+            "node" : "record",
+            "propertyIri" : "urn:fixture:quantita",
+            "role" : "PROPERTY"
+          },
+          "verdict" : "FIT"
+        },
+        "nodes" : [ ],
+        "optionId" : "sha256:b083195f888cd6a2d0d6bfec708559293c48b7b4f43826e0c5a13c0db9b6b482",
+        "path" : [ ],
+        "reasons" : [ ]
+      } ],
+      "ordinal" : 1,
+      "state" : "READY",
+      "use" : "VALUE"
+    }, {
+      "complete" : true,
+      "options" : [ {
+        "definition" : "B",
+        "evidence" : [ {
+          "id" : "csv-typed-v1",
+          "kind" : "DECLARED",
+          "ref" : "ouf.csv-reader-proofs.v3"
+        }, {
+          "detail" : "sha256:386a767fc9e68847c0433b93030204ff2def454a3882f77cc91b3f9131ee8c6d",
+          "id" : "assessment-2",
+          "kind" : "DECLARED",
+          "ref" : "urn:receipt"
+        }, {
+          "id" : "reader-2",
+          "kind" : "DECLARED",
+          "ref" : "http://www.w3.org/2001/XMLSchema#date"
+        } ],
+        "label" : "A",
+        "leaf" : {
+          "accessReason" : "Riservata per difetto.",
+          "action" : "INCLUDE",
+          "alternatives" : [ ],
+          "dataAccessLabel" : "RESTRICTED",
+          "dependsOn" : [ ],
+          "evidenceRefs" : [ "file", "csv-typed-v1", "assessment-2", "reader-2" ],
+          "field" : "Data",
+          "policyRef" : "urn:ouf:csv:access:v1",
+          "reader" : "DATE_DMY_V1",
+          "reason" : "Il tracciato indica titolo per record.",
+          "target" : {
+            "direction" : "FORWARD",
+            "node" : "record",
+            "propertyIri" : "urn:fixture:prisma:titolo",
+            "role" : "PROPERTY"
+          },
+          "verdict" : "FIT"
+        },
+        "nodes" : [ ],
+        "optionId" : "sha256:c0dd0ab300f1af2f279439629114dc7d34516c99748434142dfdaebef95ae797",
+        "path" : [ ],
+        "reasons" : [ ]
+      }, {
+        "definition" : "B",
+        "evidence" : [ {
+          "id" : "csv-typed-v1",
+          "kind" : "DECLARED",
+          "ref" : "ouf.csv-reader-proofs.v3"
+        }, {
+          "detail" : "sha256:386a767fc9e68847c0433b93030204ff2def454a3882f77cc91b3f9131ee8c6d",
+          "id" : "assessment-2",
+          "kind" : "DECLARED",
+          "ref" : "urn:receipt"
+        }, {
+          "id" : "reader-2",
+          "kind" : "DECLARED",
+          "ref" : "http://www.w3.org/2001/XMLSchema#date"
+        } ],
+        "label" : "Altra data",
+        "leaf" : {
+          "accessReason" : "Riservata per difetto.",
+          "action" : "INCLUDE",
+          "alternatives" : [ ],
+          "dataAccessLabel" : "RESTRICTED",
+          "dependsOn" : [ ],
+          "evidenceRefs" : [ "file", "csv-typed-v1", "assessment-2", "reader-2" ],
+          "field" : "Data",
+          "policyRef" : "urn:ouf:csv:access:v1",
+          "reader" : "DATE_DMY_V1",
+          "reason" : "Il tracciato indica titolo per record.",
+          "target" : {
+            "direction" : "FORWARD",
+            "node" : "record",
+            "propertyIri" : "urn:fixture:dataAlternativa",
+            "role" : "PROPERTY"
+          },
+          "verdict" : "FIT"
+        },
+        "nodes" : [ ],
+        "optionId" : "sha256:6f461dfebabbabfc0cc5875b48f8b1e7a2844877e145425973fa11450bad7443",
+        "path" : [ ],
+        "reasons" : [ ]
+      } ],
+      "ordinal" : 2,
+      "state" : "READY",
+      "use" : "VALUE"
+    } ],
+    "contract" : "ouf.csv-meaning-offers.v1",
+    "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+    "rowClassRef" : "urn:fixture:prisma:Modulo",
+    "ruleVersion" : "1"
+  },
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398"
+}

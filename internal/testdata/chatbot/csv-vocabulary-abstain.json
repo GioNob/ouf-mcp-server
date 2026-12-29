@@ -1,0 +1,20 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "code" : "CODELIST_ABSTAIN",
+  "codelistSummaries" : [ {
+    "contract" : "ouf.codelist.summary.v3",
+    "field" : "f1",
+    "reason" : "INCOMPATIBLE",
+    "status" : "ABSTAINED"
+  } ],
+  "next" : {
+    "action" : "BLOCKED",
+    "actor" : "AGENT",
+    "alternatives" : [ ],
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CODELIST_ABSTAIN",
+    "userMessage" : "Controlla la richiesta in ouf."
+  },
+  "reasonCode" : "OWNER_ERROR",
+  "workflowState" : "ERROR"
+}

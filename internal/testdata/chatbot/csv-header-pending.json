@@ -1,0 +1,31 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "assetId" : "7eb480a2-5bf1-3e28-9414-6e8a15380cc4",
+  "columns" : [ {
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "LONG"
+  }, {
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "LONG"
+  }, {
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "STRING",
+    "dateReader" : "DATE_DMY_V1"
+  } ],
+  "format" : "CSV",
+  "headerConfirmationRequired" : true,
+  "metadata" : {
+    "delimiter" : ",",
+    "encoding" : "UTF-8"
+  },
+  "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+  "profileVersion" : 1,
+  "reasonCode" : "PROFILE_READY",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "unitSummary" : {
+    "readyUnits" : 1,
+    "singleReadyUnitRef" : "table:0",
+    "unitCount" : 1
+  },
+  "workflowState" : "PROFILE_AVAILABLE"
+}

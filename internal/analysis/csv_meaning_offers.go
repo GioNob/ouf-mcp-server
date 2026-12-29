@@ -310,6 +310,9 @@ func (d TableDraft) compileMeaning(item TableReviewItem, field CSVField, key, pr
 	}
 	if refs, _ := leaf["evidenceRefs"].([]string); slices.Contains(refs, readerMarker) {
 		marker, _ := json.Marshal(csvObject{"id": readerMarker, "kind": "DECLARED", "ref": d.Start.CSV.Pin.readerContract(), "detail": d.Start.CSV.Pin.TypedColumns.ProofHash})
+		if d.Start.CSV.Pin.public() {
+			marker, _ = json.Marshal(csvObject{"id": readerMarker, "kind": "DECLARED", "ref": d.Start.CSV.Pin.readerContract()})
+		}
 		o.Evidence = append(o.Evidence, marker)
 	}
 	for _, e := range extra {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/rowjson"
 	"github.com/GioNob/ouf-mcp-server/internal/strictjson"
 	"github.com/google/uuid"
 )
@@ -83,6 +84,18 @@ const SummaryFields = "unitCount readyUnits singleReadyUnitRef"
 func valid(k string, v any) bool {
 	s, _ := v.(string)
 	switch k {
+	case "reasonCode":
+		return one(s, "PROFILE_READY COLUMN_PAGE PROFILE_PENDING PROFILE_FAILED ASSET_LIST UPLOAD_PENDING UPLOAD_STAGED OWNER_ERROR")
+	case "diagnosticCategory":
+		return one(s, "PROFILE_LIMIT_EXCEEDED PROFILE_FAILED")
+	case "scope":
+		return s == "VERIFIED_TENANT_OWNER"
+	case "historicalCoverage":
+		return s == "UPLOAD_OR_REVIEW_RECEIPTS"
+	case "delimiter":
+		return s == "," || s == ";" || s == "|" || s == "\t"
+	case "encoding":
+		return one(s, "UTF-8 ISO-8859-1 windows-1252")
 	case "assetId", "profileId", "handoffId", "jobId", "resultRef", "nextAfterAssetId", "challengeId", "onboardingVersionId", "parentVersionId":
 		return id(s)
 	case "schemaHash":
@@ -158,6 +171,10 @@ func fields(value any, keys string) Object {
 
 func Column(v any) Object { return fields(v, ColumnFields) }
 
+func publicColumn(v any) Object {
+	return fields(v, "ordinal name dataType baseType role dateReader dataAccessLabel")
+}
+
 func Handoff(o Object, base string) Object {
 	out := fields(o, "handoffId issuedAt waitUntil observationVersion state")
 	link, _ := o["pickerUrl"].(string)
@@ -188,8 +205,58 @@ func negativeHeader(o Object) bool {
 	return false
 }
 
+// An inventory never supplies headings. A page attests only its own names;
+// the consumer must also bind identity, offsets and hash across pages.
+func profileDigest(o Object) bool {
+	if o["reasonCode"] != "PROFILE_READY" || o["headerConfirmationRequired"] == true {
+		return true
+	}
+	cols, ok := o["columns"].([]any)
+	if !ok {
+		return false
+	}
+	public := make([]any, 0, len(cols))
+	for _, c := range cols {
+		public = append(public, publicColumn(c))
+	}
+	layers := []any{}
+	meta, _ := o["metadata"].(Object)
+	if rows, ok := meta["layers"].([]any); ok {
+		for _, v := range rows {
+			layer, ok := v.(Object)
+			if !ok {
+				return false
+			}
+			part := fields(layer, "unitRef status")
+			columns(part, layer)
+			layers = append(layers, part)
+		}
+	}
+	h, err := rowjson.Hash([]any{public, layers})
+	return err == nil && h == o["schemaHash"]
+}
+
+func positiveSchema(o Object) bool {
+	if !valid("schemaHash", o["schemaHash"]) || !valid("profileId", o["profileId"]) || !valid("profileVersion", o["profileVersion"]) {
+		return false
+	}
+	if o["reasonCode"] != "COLUMN_PAGE" && o["reasonCode"] != "PROFILE_READY" {
+		return false
+	}
+	rows, ok := o["columns"].([]any)
+	if !ok || len(rows) == 0 {
+		return false
+	}
+	for _, v := range rows {
+		col := Column(v)
+		if col["name"] == nil || col["dataType"] == nil {
+			return false
+		}
+	}
+	return true
+}
 func HeaderPending(o Object) bool {
-	if negativeHeader(o) {
+	if negativeHeader(o) || !profileDigest(o) {
 		return true
 	}
 	meta, _ := o["metadata"].(Object)
@@ -202,7 +269,13 @@ func HeaderPending(o Object) bool {
 			}
 		}
 	}
+	if rows, ok := o["columns"].([]any); (o["reasonCode"] == "COLUMN_PAGE" || o["reasonCode"] == "PROFILE_READY") && ok && (len(rows) > 0 || meta["layers"] == nil) {
+		return !positiveSchema(o)
+	}
 	if o["headerConfirmed"] == true {
+		return false
+	}
+	if o["schema"] == "ouf.source-unit-inventory.v1" && o["units"] != nil && o["columns"] == nil && o["metadata"] == nil {
 		return false
 	}
 	if o["columns"] == nil && o["units"] == nil && o["metadata"] == nil && o["unitSummary"] == nil {
@@ -234,7 +307,11 @@ func columns(out, src Object) {
 	if rows, ok := src["columns"].([]any); ok {
 		safe := make([]any, 0, len(rows))
 		for _, v := range rows {
-			safe = append(safe, Column(v))
+			if src["reasonCode"] == "COLUMN_PAGE" || src["reasonCode"] == "PROFILE_READY" {
+				safe = append(safe, publicColumn(v))
+			} else {
+				safe = append(safe, Column(v))
+			}
 		}
 		out["columns"] = safe
 	}
@@ -253,6 +330,8 @@ func Cached(o Object) (Object, bool) {
 	switch {
 	case o["newColumns"] != nil || o["compositions"] != nil || o["parentVersionId"] != nil || o["assetRef"] != nil && o["onboardingVersionId"] != nil:
 		return Revision(o, nil), true
+	case code == "ONB_UNIT_REJECTED":
+		return Problem(o, nil, code), true
 	case strings.HasPrefix(code, "ONB_REVISION_") || strings.HasPrefix(code, "ONB_FILE_") || code == "OWNER_REQUEST_FAILED" && o["diagnostics"] != nil:
 		return Problem(o, nil, code), true
 	case o["issuedAt"] != nil && o["observationVersion"] != nil || isProfile(o):
@@ -277,11 +356,30 @@ func isProfile(o Object) bool {
 }
 
 func Profile(o Object) Object {
-	out := fields(o, "schema sourceKind assetId profileId profileVersion jobId resultRef format view workflowState status state schemaHash columnCount offset limit hasMore nextOffset nextAfterAssetId unitRef unitKind recordModel handoffId observationVersion mediaType issuedAt legacy metadataTruncated inventoryComplete "+timing)
+	out := fields(o, "reasonCode diagnosticCategory scope historicalCoverage schema sourceKind assetId profileId profileVersion jobId resultRef format view workflowState status state schemaHash columnCount offset limit hasMore nextOffset nextAfterAssetId unitRef unitKind recordModel handoffId observationVersion mediaType issuedAt legacy metadataTruncated inventoryComplete "+timing)
 	for _, key := range []string{"code", "errorCode"} {
 		if v, exists := o[key]; exists {
 			out[key] = Code(v)
 		}
+	}
+	for _, k := range []string{"resultRef", "nextOffset"} {
+		if v, ok := o[k]; ok && v == nil {
+			out[k] = nil
+		}
+	}
+	if actions, ok := o["allowedActions"].([]any); ok && len(actions) == 1 && (actions[0] == "READ_AGAIN" || actions[0] == "NONE") {
+		out["allowedActions"] = actions
+	}
+	if out["code"] == "ONB_UNIT_REJECTED" && o["status"] == json.Number("422") {
+		out["status"] = o["status"]
+		out["workflowState"] = "ERROR"
+		rejection(out, o)
+	}
+	if summary := fields(o["unitSummary"], SummaryFields); summary != nil {
+		out["unitSummary"] = summary
+	}
+	if meta := fields(o["metadata"], "encoding delimiter"); meta != nil {
+		out["metadata"] = meta
 	}
 	if LimitReason(o) {
 		out["message"] = o["message"]
@@ -291,6 +389,13 @@ func Profile(o Object) Object {
 	}
 	if HeaderPending(o) {
 		out["headerConfirmationRequired"] = true
+		if o["headerConfirmationRequired"] == true && (o["reasonCode"] == "COLUMN_PAGE" || o["reasonCode"] == "PROFILE_READY") {
+			columns(out, o)
+			rows, _ := out["columns"].([]any)
+			for _, v := range rows {
+				delete(v.(Object), "name")
+			}
+		}
 	} else {
 		if o["headerConfirmed"] == true {
 			out["headerConfirmed"] = true
@@ -304,7 +409,7 @@ func Profile(o Object) Object {
 		}
 		meta, _ := o["metadata"].(Object)
 		if layers, ok := meta["layers"].([]any); ok {
-			var safe []any
+			safe := []any{}
 			for _, row := range layers {
 				if layer, ok := row.(Object); ok {
 					part := fields(layer, "unitRef status")

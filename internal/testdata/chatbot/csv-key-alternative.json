@@ -1,0 +1,28 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "code" : "KEY_UNIQUENESS_OR_MINIMALITY",
+  "next" : {
+    "action" : "BLOCKED",
+    "actor" : "AGENT",
+    "alternatives" : [ ],
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "KEY_UNIQUENESS_OR_MINIMALITY",
+    "userMessage" : "Controlla la richiesta in ouf."
+  },
+  "reasonCode" : "OWNER_ERROR",
+  "rowOutcome" : {
+    "hasExcluded" : false,
+    "hasIdenticalCopies" : false,
+    "hasMoreQuestions" : false,
+    "keyOrdinals" : [ 0 ],
+    "questions" : [ {
+      "alternativeOrdinal" : 1,
+      "answeredIn" : "CHAT",
+      "code" : "KEY_UNIQUENESS_OR_MINIMALITY",
+      "ordinals" : [ 0 ]
+    } ],
+    "reasons" : [ "KEY_MISSING", "KEY_REPEATED" ],
+    "status" : "ALL"
+  },
+  "workflowState" : "ERROR"
+}

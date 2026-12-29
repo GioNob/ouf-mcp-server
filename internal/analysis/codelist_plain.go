@@ -2,10 +2,7 @@ package analysis
 
 import "encoding/json"
 
-// A practice with vocabularies enabled never returns the retained plan. Without
-// proposals there are no summaries either: Onboarding answers with the identity,
-// revision, verdict and hashes of the checked model. Its basis hash covers the
-// private source, so compare the hashes of the plan and of the pinned source.
+// Verify the public basis against the proposal retained by MCP.
 func (r *CSVRevision) verifyPlain(b *CSVBinding, reply rowReadReply) error {
 	var model struct {
 		Contract, AnalysisID string
@@ -22,6 +19,17 @@ func (r *CSVRevision) verifyPlain(b *CSVBinding, reply rowReadReply) error {
 	}
 	if _, ok := closedFields(model.Result, "status", "binding"); !ok || json.Unmarshal(model.Result, &result) != nil {
 		return ErrProfile
+	}
+	if b.Pin.public() {
+		if _, ok := closedFields(result.Binding, "basisHash", "profileHash"); !ok || json.Unmarshal(result.Binding, &binding) != nil {
+			return ErrProfile
+		}
+		h, e := rowHash(previewObject(r.Basis))
+		if e != nil || h != r.BasisHash || binding.BasisHash != h || binding.ProfileHash != b.Pin.ProfileHash || model.Contract != rowV2 || model.AnalysisID != b.ModelID || model.Revision != r.Revision || result.Status != reply.State || !r.transition(result.Status) {
+			return ErrConflict
+		}
+		r.OwnerVersion, r.State, r.Receipt = reply.Version, result.Status, reply.VerifiedReceiptRef
+		return nil
 	}
 	if _, ok := closedFields(result.Binding, "basisHash", "planHash", "profileHash"); !ok || json.Unmarshal(result.Binding, &binding) != nil || !unitHash.MatchString(binding.BasisHash) {
 		return ErrProfile

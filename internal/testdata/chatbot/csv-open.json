@@ -1,0 +1,14 @@
+{
+  "next" : {
+    "action" : "DONE",
+    "contract" : "ouf.next-step.v1",
+    "outcome" : "SUCCEEDED",
+    "reasonCode" : "ROW_DRAFT_OPEN",
+    "userMessage" : "Operazione conclusa. I dettagli sono disponibili in ouf."
+  },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:be1a9dc51fc362d70a4878a79e3efa042b1dc127d8b64cc15fcabe98dc958514",
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "DRAFT",
+  "version" : 1
+}

@@ -184,7 +184,7 @@ func validateLocalPlan(doc csvObject) error {
 	for _, e := range m.Evidence {
 		if e.ID == "file" {
 			matches := e.Detail == m.Source.Observed.FileHash
-			if m.Source.Observed.FileHash == "" && manifest.CodelistEnabled() {
+			if m.Source.Observed.FileHash == "" && e.Detail != "" && manifest.CodelistEnabled() {
 				matches = unitHash.MatchString(e.Detail)
 			}
 			if file || e.Kind != "OBSERVED" || e.Ref != "table:0" || !matches {

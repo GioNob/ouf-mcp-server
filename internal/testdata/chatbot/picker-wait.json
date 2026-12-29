@@ -1,0 +1,10 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "issuedAt" : "2026-01-01T10:00:00Z",
+  "observationVersion" : "1",
+  "reasonCode" : "UPLOAD_PENDING",
+  "state" : "PENDING",
+  "status" : "PENDING",
+  "waitUntil" : "2026-01-01T10:15:00Z",
+  "workflowState" : "PENDING"
+}

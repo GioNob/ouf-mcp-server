@@ -1,0 +1,45 @@
+{
+  "allowedActions" : [ "WAIT_HUMAN_REVIEW", "READ_AGAIN" ],
+  "expiresAt" : "2026-01-01T10:15:00Z",
+  "humanReviewPending" : true,
+  "lockVersion" : 4,
+  "next" : {
+    "action" : "WAIT_FOR_HUMAN",
+    "arguments" : {
+      "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "view" : "OPEN"
+    },
+    "contract" : "ouf.next-step.v1",
+    "deadline" : "2026-01-01T10:15:00Z",
+    "human" : {
+      "decisionKind" : "APPROVE_OR_REJECT",
+      "expiresAt" : "2026-01-01T10:15:00Z",
+      "reviewUrl" : "https://ouf.example/trusted-human/onboarding/?challenge=b04ec0ad-e3d4-3b4a-879f-0e207d5e2821"
+    },
+    "reasonCode" : "SOURCE_REVIEW",
+    "tool" : "ouf.wait",
+    "userMessage" : "Apri la scheda in ouf e controlla la richiesta."
+  },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:4c5bfd7af20476525603683320bf5d633eaa248a8982c24b3e1561c98dfc5a55",
+  "reasonCode" : "HUMAN_DECISION_PENDING",
+  "reviewUrl" : "https://ouf.example/trusted-human/onboarding/?challenge=b04ec0ad-e3d4-3b4a-879f-0e207d5e2821",
+  "revision" : 1,
+  "rowOutcome" : {
+    "hasExcluded" : false,
+    "hasIdenticalCopies" : false,
+    "hasMoreQuestions" : false,
+    "keyOrdinals" : [ 0 ],
+    "questions" : [ {
+      "answeredIn" : "THS",
+      "code" : "IDENTICAL_ROWS",
+      "ordinals" : [ 0 ]
+    } ],
+    "reasons" : [ "KEY_REPEATED" ],
+    "status" : "PARTIAL"
+  },
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "IN_REVIEW",
+  "version" : 4,
+  "workflowState" : "IN_REVIEW"
+}

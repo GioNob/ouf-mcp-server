@@ -77,7 +77,7 @@ func TestCSVPrivateOwner(t *testing.T) {
 				raw, _ := json.Marshal(pin)
 				return orchestration.GatewayResponse{Status: 200, Body: raw}, nil
 			}
-			_, err := c.csvPin(t.Context(), actor, p, epoch, "sum")
+			_, err := c.csvPin(t.Context(), actor, p, epoch, "sum", d.Start)
 			if tc == "revoked" {
 				if err != nil {
 					t.Fatal(err)

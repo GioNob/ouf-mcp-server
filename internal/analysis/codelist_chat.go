@@ -12,6 +12,15 @@ func (s CodelistSummary) V2() bool { return s.V3() || s.Contract == codelistv2.C
 
 // Text is built from checked counts and closed codes, never owner prose.
 func (s CodelistSummary) VocabularyMessage() string {
+	if s.Public.Contract != "" {
+		switch s.Status {
+		case "VERIFIED":
+			return "Vocabolario verificato per la colonna."
+		case "VERIFIED_PARTIAL":
+			return "Verifica parziale. Controlla le decisioni pendenti nella scheda THS."
+		}
+		return "Il vocabolario non è verificato. Chiedi se mantenere la colonna come testo oppure escluderla, senza richiedere valori."
+	}
 	if s.V3() {
 		v := s.ThreeClasses
 		counts := func(label string, c codelistv2.CountsV3) string {

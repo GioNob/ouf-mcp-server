@@ -242,7 +242,7 @@ func OwnerDue(body map[string]any, now, floor time.Time, retryAfter string) (tim
 				}
 			}
 		}
-		for _, key := range []string{"pollAfterSeconds", "retryAfterSeconds", "Retry-After", "RetryAfter"} {
+		for _, key := range []string{"pollAfterSeconds", "retryAfterSeconds", "retryAfter", "Retry-After", "RetryAfter"} {
 			if v := obs[key]; v != nil && v != "" {
 				if !relative(v, origin, key == "RetryAfter" || key == "Retry-After") {
 					return time.Time{}, false

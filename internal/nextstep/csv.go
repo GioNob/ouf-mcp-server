@@ -269,6 +269,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	case r.State == analysis.CSVRefused && r.KeyReturn != nil && r.KeyReturn.Page && !r.Due.After(e.clock()) && len(r.Reasons) == 1:
 		return "PROPOSE", e.csvKeyReturn(id, p, r)
 	case r.AllRowsQuarantined():
+		if r.RowOutcome != nil && r.RowOutcome.Status == "ALL" && analysis.CSVReasonsLink(p.PracticeRef, r.ReasonsURL) {
+			return "BLOCKED", ManualBlock(analysis.CSVAllRowsQuarantined, "Nessuna riga è entrata. Controlla la quarantena e le eventuali copie da confermare nella scheda THS "+r.ReasonsURL, "HUMAN_THS")
+		}
 		if r.ReviewURL != "" {
 			return "BLOCKED", csvAllHeld(p.PracticeRef, r.ReviewURL, r.Outcome)
 		}
@@ -339,7 +342,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
 	case r.State == "BLOCKED" && slices.Contains(r.Reasons, analysis.CSVNodeKeyRepeated):
 		return "PROPOSE", e.repeatedNodeDecision(id, p, r)
-	case r.State == analysis.CSVRefused && r.KeyAgain && r.KeyReturn != nil && len(r.KeyReturn.Keys) == 1:
+	case r.State == analysis.CSVRefused && r.RowOutcome == nil && r.KeyAgain && r.KeyReturn != nil && len(r.KeyReturn.Keys) == 1:
 		station = "PROPOSE"
 		k := r.KeyReturn.Keys[0]
 		msg = fmt.Sprintf("Hai già confermato la chiave: per ora entrano %d righe su %d%s. Ripresento io la stessa proposta.", k.Entered, k.Rows, copyCondition(r.KeyReturn.Groups))
@@ -444,7 +447,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	}
 	partial := ""
 	if station == "THS" && slices.ContainsFunc(r.CodelistSummaries, func(s analysis.CodelistSummary) bool { return s.Status == "VERIFIED_PARTIAL" }) {
-		partial = "Copertura parziale. Mostra i conteggi di righe e distinti. La persona decide nella THS se accettare gli irrisolti."
+		partial = "Copertura parziale. La persona decide nella scheda THS come procedere."
 	}
 	vocabulary := ""
 	if p.CodelistV2() && (station == "THS" || station == "PROPOSE") {
@@ -464,6 +467,17 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		linked = csvLinkedNotice()
 	}
 	if next["action"] != "BLOCKED" {
+		if p.Verification == "PROFILE_VERIFIED" {
+			if r.RowOutcome != nil && r.RowOutcome.Status == "PARTIAL" {
+				partial = "Alcune righe sono in quarantena. Controlla i motivi nella scheda THS."
+			}
+			if r.State == "VISIBLE" {
+				msg = csvLoadMessage(r.LoadOutcome)
+			}
+			if r.State == "BLOCKED" && len(r.FailedRules) > 0 {
+				msg = "Rivedi la proposta per la regola " + r.FailedRules[0].Code + ". Controlla le colonne indicate, se presenti."
+			}
+		}
 		setWaitMessage(next, need(partial), need(msg), extra(linked), extra(vocabulary), extra(csvConfirmed(r)))
 	}
 	return station, next

@@ -56,6 +56,9 @@ func (s CodelistSummary) unrecognized() bool {
 	if s.V3() {
 		reason = s.ThreeClasses.Reason
 	}
+	if s.Public.Contract != "" {
+		reason = s.Public.Reason
+	}
 	switch reason {
 	case "INCOMPATIBLE", "NO_MATCH", "NO_COMPATIBLE_SCHEME", "AMBIGUOUS_SCHEME", "INSUFFICIENT_SUPPORT", "DIVERGENT_IRIS", "LIMIT",
 		"ORIGINAL_LIMIT", "DISTINCT_LIMIT", "EVIDENCE_LIMIT", "PAGE_LIMIT", "DATE_NOT_RECOGNIZED", "CODELIST_COVERAGE":

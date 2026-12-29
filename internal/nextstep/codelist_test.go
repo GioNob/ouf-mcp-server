@@ -14,7 +14,7 @@ func TestCodelistV16V17(t *testing.T) {
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	t.Setenv(manifest.CodelistSetting, "true")
 	e := Engine{Valid: func(string, Object) bool { return true }}
-	for status, word := range map[string]string{"VERIFIED": "verifica", "VERIFIED_PARTIAL": "conteggi", "AMBIGUOUS_SCHEME": "Che cosa", "NO_MATCH": "locale", "STALE": "nuova verifica"} {
+	for status, word := range map[string]string{"VERIFIED": "verifica", "VERIFIED_PARTIAL": "THS", "AMBIGUOUS_SCHEME": "Che cosa", "NO_MATCH": "locale", "STALE": "nuova verifica"} {
 		r := analysis.CSVRevision{State: "BLOCKED", CodelistSummaries: []analysis.CodelistSummary{{Field: "f1", Status: status}}}
 		if strings.HasPrefix(status, "VERIFIED") {
 			r.State = "PASS"

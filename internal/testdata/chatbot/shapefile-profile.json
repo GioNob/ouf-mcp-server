@@ -1,0 +1,29 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "assetId" : "4828d858-866c-3e1c-bea4-b4862dacad5c",
+  "columns" : [ ],
+  "format" : "SHAPEFILE",
+  "metadata" : {
+    "layers" : [ {
+      "columns" : [ {
+        "dataAccessLabel" : "RESTRICTED",
+        "dataType" : "GEOMETRY",
+        "name" : "the_geom"
+      }, {
+        "dataAccessLabel" : "RESTRICTED",
+        "dataType" : "STRING",
+        "name" : "CODE"
+      } ]
+    } ]
+  },
+  "profileId" : "1449e3cd-e235-3bd8-b854-2e8f374dd1b5",
+  "profileVersion" : 1,
+  "reasonCode" : "PROFILE_READY",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "schemaHash" : "sha256:c95d12a281256a31b84afed4d4c5253aed4c0bd0053c73c43db7e95c19dedd34",
+  "unitSummary" : {
+    "readyUnits" : 0,
+    "unitCount" : 0
+  },
+  "workflowState" : "PROFILE_AVAILABLE"
+}

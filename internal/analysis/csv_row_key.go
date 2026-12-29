@@ -33,6 +33,16 @@ func (s csvSource) rowKeyFault(groups []CSVGroup, key []string) rowKeyFault {
 	if len(groups) > 1 || len(groups) == 1 && (len(groups[0].When) != 0 || groups[0].Action == "EXCLUDE") || len(key) == 0 {
 		return 0
 	}
+	if s.Keys != nil {
+		if len(key) > 1 {
+			for _, name := range key {
+				if s.unique(name) {
+					return RowKeyRedundant
+				}
+			}
+		}
+		return 0
+	}
 	unique := false
 	for _, name := range key {
 		col, ok := s.Observed.Columns[name]
@@ -62,6 +72,11 @@ func (d TableDraft) ProjectKeyCounts(items []TableItem) {
 	}
 	src := b.snapshot()
 	for i, item := range items {
+		if src.Keys != nil {
+			items[i].KeyDecision = src.Keys[item.Name]
+			items[i].KeyCounts = nil
+			continue
+		}
 		if c, ok := src.Observed.Columns[item.Name]; ok && src.Observed.RowCount > 0 {
 			counts := &CSVKeyCounts{Rows: src.Observed.RowCount, Distinct: c.DistinctCount, Missing: c.NullCount}
 			if item.Disposition.Kind != "EXCLUDE" && (counts.Missing > 0 || counts.Distinct < counts.Rows) {
@@ -74,6 +89,7 @@ func (d TableDraft) ProjectKeyCounts(items []TableItem) {
 
 // CSVKeyQuestion contains profile hints only. Only Onboarding counts held rows.
 type CSVKeyQuestion struct {
+	Decision                               string
 	Rows, Missing, Distinct, OtherDistinct int64
 	Repeated                               bool
 	Other                                  string
@@ -117,6 +133,23 @@ func (s csvSource) keyQuestion(items []TableReviewItem, reading CSVReading) *CSV
 	key := reading.wholeKey()
 	if len(key) == 0 || len(key) > 3 || reading.hasLocalChoice() {
 		return nil
+	}
+	if s.Keys != nil {
+		if len(key) > 1 {
+			return nil
+		}
+		code := s.Keys[key[0]]
+		if code == "" {
+			return nil
+		}
+		q := &CSVKeyQuestion{Decision: code}
+		for _, item := range items {
+			if item.Name != key[0] && item.Disposition.Kind != "EXCLUDE" && s.unique(item.Name) {
+				q.Other = item.Name
+				break
+			}
+		}
+		return &CSVRowKey{Columns: []CSVColumnRef{{Name: key[0], Ordinal: slices.Index(s.Projection.Header, key[0])}}, Question: q}
 	}
 	q := &CSVKeyQuestion{Rows: s.Observed.RowCount}
 	row := &CSVRowKey{Question: q}
@@ -244,11 +277,19 @@ func (d TableDraft) rowKeyError(items []TableReviewItem, r CSVReading, prev *CSV
 		}
 	}
 	for _, item := range items {
-		if col := src.Observed.Columns[item.Name]; col.NullCount == 0 && col.DistinctCount == src.Observed.RowCount {
+		if src.unique(item.Name) {
 			row.Unique = append(row.Unique, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name})
 		}
 	}
 	e := &CSVKeyPropertyError{Cause: ErrCSVRowKey, RowKey: row, Combinable: d.Start.CSV.combinable(src, items)}
 	e.otherKey(d, items, r, prev, -1)
 	return e
+}
+
+func (s csvSource) unique(name string) bool {
+	if s.Keys != nil {
+		return s.Keys[name] == "COMPLETE_UNIQUE"
+	}
+	c, ok := s.Observed.Columns[name]
+	return ok && s.Observed.RowCount > 0 && c.NullCount == 0 && c.DistinctCount == s.Observed.RowCount
 }

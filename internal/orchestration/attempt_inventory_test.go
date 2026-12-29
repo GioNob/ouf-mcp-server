@@ -159,9 +159,9 @@ var reviewedConsumers = map[string]string{
 	// Other words: a bounded question to the agent, decided on saved state.
 	"analysis.TableDraft.OtherWords":  `TableDraft`,
 	"analysis.TableDraft.Refusals":    `TableDraft`,
-	"analysis.TableDraft.rowKeyError": `CSVKeyPropertyError*2 CSVRevision Observed*2 TableDraft`,
+	"analysis.TableDraft.rowKeyError": `CSVKeyPropertyError*2 CSVRevision TableDraft`,
 	// Only saved profile counts and the chosen key. No owner call or retry.
-	"analysis.csvSource.keyQuestion": `Observed*3`,
+	"analysis.csvSource.keyQuestion": `Decision Observed*3`,
 	"analysis.TableDraft.confirmKey": `CSVKeyPropertyError*3 CSVRevision TableDraft`,
 	// The person's answer on the draft. No decision, clock or owner call.
 	"analysis.Coordinator.keepConfirmedKey": `TableDraft`,
@@ -175,13 +175,13 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.SaveCSVKey":          `TableDraft readTableHead`,
 	"postgres.Store.DropCSVPlan":         `readTableHead`,
 	// A list without a code: the saved answer and the counts of the file. csv_row_number_test.go.
-	"analysis.csvSource.codeQuestion":       `Observed*2`,
+	"analysis.csvSource.codeQuestion":       `Decision*2 Observed*2`,
 	"analysis.CSVRevision.numbered":         `CSVRevision`,
 	"analysis.TableDraft.numberRows":        `CSVRevision TableDraft`,
 	"analysis.TableDraft.replacesKeySearch": `TableDraft`,
 	"analysis.Coordinator.replaceKeyPlan":   `TableDraft`,
 	"analysis.csvSource.rowKeyFault":        `Observed*2`,
-	"analysis.CSVKeyPropertyError.otherKey": `CSVKeyPropertyError CSVRevision Observed*2 SafeError TableDraft`,
+	"analysis.CSVKeyPropertyError.otherKey": `CSVKeyPropertyError CSVRevision SafeError TableDraft`,
 	"nextstep.Engine.csvRowKey":             `CSVKeyPropertyError`,
 	"nextstep.Engine.csvWaysOut":            `TableDraft`,
 	"nextstep.Engine.csvColumnWays":         `TableDraft`,
@@ -571,7 +571,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVBinding.Validate":       `Observed*5`,
 	"analysis.CSVBinding.classes":        `Observed*3`,
 	"analysis.CSVBinding.combinable":     `Observed*4`,
-	"analysis.CSVBinding.assessment":     `Observed*4`,
+	"analysis.CSVBinding.assessment":     `Observed*2`,
 
 	// Opening and idempotent admission | TestCSVOpeningRetainsScheduledClock
 	"analysis.CSVOpeningWait.Error":       `CSVOpeningWait`,
@@ -590,7 +590,12 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.Comparing":                `CSVRevision`,
 	"analysis.CSVRevision.Admit":                    `CSVRevision`,
 	"analysis.validateLocalPlan":                    `Observed*2`,
-	"analysis.csvSource.groupKeys":                  `Observed`,
+	"analysis.csvSource.unique":                     `Observed*3`,
+	"analysis.CSVRevision.matchesPublic":            `CSVRevision`,
+	"analysis.CSVRevision.verifyReply":              `BatchStart CSVRevision`,
+	"analysis.CSVRevision.publicOutcomes":           `CSVRevision`,
+	"nextstep.csvKeyPrompt":                         `Decision*2`,
+	"nextstep.Engine.csvNoCode":                     `Decision*2`,
 	"analysis.CSVKeyPropertyError.Error":            `CSVKeyPropertyError SafeError`,
 	"analysis.CSVKeyPropertyError.Unwrap":           `CSVKeyPropertyError`,
 	"analysis.CSVKeyPropertyError.searchOptions":    `CSVKeyPropertyError CSVRevision TableDraft`,

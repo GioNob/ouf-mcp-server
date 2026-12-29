@@ -194,6 +194,14 @@ type CodelistAbstention struct{ Summary CodelistSummary }
 func (*CodelistAbstention) Error() string { return "CODELIST_ABSTAIN" }
 
 func abstention(raw []byte, known map[string]bool, v2 ...bool) (*CodelistAbstention, error) {
+	if p, ok := codelistv2.PublicAbstention(raw); ok {
+		data, _ := json.Marshal(p)
+		s, e := parseSummary(data, known)
+		if e != nil || !s.matchesProfile(v2) {
+			return nil, ErrProfile
+		}
+		return &CodelistAbstention{s}, nil
+	}
 	fields, ok := closedFields(raw, "code", "next", "codelistSummaries")
 	var wire struct {
 		Code              string

@@ -1,0 +1,21 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "assetId" : "7eb480a2-5bf1-3e28-9414-6e8a15380cc4",
+  "columnCount" : 3,
+  "columns" : [ {
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "STRING",
+    "dateReader" : "DATE_DMY_V1",
+    "name" : "Data"
+  } ],
+  "format" : "CSV",
+  "hasMore" : false,
+  "nextOffset" : null,
+  "offset" : 2,
+  "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "schemaHash" : "sha256:b5ba6fa100bfe0a869dbff109a8b8d6a98c825c52ddeb58f132c5a3a5064ca25",
+  "view" : "COLUMNS",
+  "workflowState" : "PROFILE_COLUMNS"
+}

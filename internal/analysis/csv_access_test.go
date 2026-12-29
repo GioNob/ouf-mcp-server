@@ -43,7 +43,7 @@ func TestCSVAccessPin(t *testing.T) {
 		fields["accessPolicyRef"] = ref
 		body, _ := json.Marshal(fields)
 		bridge.reply = orchestration.GatewayResponse{Body: body, Status: 200}
-		got, err := c.csvPin(t.Context(), actor, d.Start.Profile, decisionEpoch(bridge.decision), "sum")
+		got, err := c.csvPin(t.Context(), actor, d.Start.Profile, decisionEpoch(bridge.decision), "sum", d.Start)
 		if (err == nil) != (ref == testPolicy) || err == nil && sameCSVPin(got, p) {
 			t.Errorf("policy %v: %v", ref, err)
 		}

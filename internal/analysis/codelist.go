@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
@@ -163,12 +164,13 @@ type Coverage struct {
 	Ambiguous int64 `json:"ambiguous"`
 }
 type CodelistSummary struct {
-	ThreeClasses codelistv2.SummaryV3 `json:"threeClasses,omitzero"`
-	Aggregate    codelistv2.Summary   `json:"aggregate,omitzero"`
-	Contract     string               `json:"contract"`
-	Field        string               `json:"field"`
-	Status       string               `json:"status"`
-	Distinct     Coverage             `json:"distinct"`
+	Public       codelistv2.PublicSummary `json:"public,omitzero"`
+	ThreeClasses codelistv2.SummaryV3     `json:"threeClasses,omitzero"`
+	Aggregate    codelistv2.Summary       `json:"aggregate,omitzero"`
+	Contract     string                   `json:"contract"`
+	Field        string                   `json:"field"`
+	Status       string                   `json:"status"`
+	Distinct     Coverage                 `json:"distinct"`
 	Rows         struct {
 		Coverage
 		Missing int64 `json:"missing"`
@@ -177,6 +179,13 @@ type CodelistSummary struct {
 
 func parseSummary(raw json.RawMessage, known map[string]bool) (CodelistSummary, error) {
 	var s CodelistSummary
+	if p, ok := codelistv2.ParsePublic(raw); ok {
+		if !known[p.Field] || !manifest.CodelistEnabled() || p.Contract == codelistv2.ContractV3 && !manifest.CodelistV3Enabled() || p.Contract == codelistv2.Contract && !manifest.CodelistV2Enabled() {
+			return s, ErrProfile
+		}
+		s.Contract, s.Field, s.Status, s.Public = p.Contract, p.Field, p.Status, p
+		return s, nil
+	}
 	if manifest.CodelistV3Enabled() && previewObject(raw)["contract"] == codelistv2.ContractV3 {
 		v, ok := codelistv2.ParseV3(raw)
 		if !ok || !known[v.Field] {
@@ -348,7 +357,12 @@ func (r CSVRevision) ValidateSummaries(b *CSVBinding) error {
 	}
 	for _, s := range r.CodelistSummaries {
 		raw, _ := json.Marshal(s)
-		if b.Pin.CodelistV3() {
+		if b.Pin.public() {
+			if !r.matchesPublic(s) {
+				return ErrProfile
+			}
+			raw, _ = json.Marshal(s.Public)
+		} else if b.Pin.CodelistV3() {
 			raw, _ = json.Marshal(s.ThreeClasses)
 		} else if b.Pin.CodelistV2() {
 			raw, _ = json.Marshal(s.Aggregate)
@@ -376,6 +390,13 @@ func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map
 	if err != nil {
 		return err
 	}
+	if pin.public() {
+		for _, s := range summaries {
+			if !r.matchesPublic(s) {
+				return ErrConflict
+			}
+		}
+	}
 	if len(r.CodelistSummaries) > 0 && (!sameSummaries(r.CodelistSummaries, summaries) || r.Receipt != reply.VerifiedReceiptRef) {
 		return ErrConflict
 	}
@@ -389,4 +410,35 @@ func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map
 	r.CodelistSummaries = summaries
 	r.OwnerVersion, r.State, r.Receipt = reply.Version, state, reply.VerifiedReceiptRef
 	return nil
+}
+
+func (r CSVRevision) matchesPublic(s CodelistSummary) bool {
+	if s.Public.Contract == "" {
+		return false
+	}
+	var basis struct {
+		Plan struct {
+			Leaves []struct {
+				Field    string
+				Codelist struct {
+					Contract, SchemeIRI string
+					Target              struct{ SchemeIRI string }
+				}
+			}
+		}
+	}
+	if json.Unmarshal(r.Basis, &basis) != nil {
+		return false
+	}
+	for _, l := range basis.Plan.Leaves {
+		if l.Field != s.Field {
+			continue
+		}
+		scheme := l.Codelist.Target.SchemeIRI
+		if scheme == "" {
+			scheme = l.Codelist.SchemeIRI
+		}
+		return l.Codelist.Contract == strings.Replace(s.Contract, ".summary.", ".proposal.", 1) && (s.Public.SchemeIRI == "" || s.Public.SchemeIRI == scheme)
+	}
+	return false
 }

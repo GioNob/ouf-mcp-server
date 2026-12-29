@@ -715,7 +715,11 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
 	if !failed && (c.NextPolicy == "profile" || c.NextPolicy == "preview") && analysis.HeaderPending(obs) {
-		return ManualBlock("HEADER_CONFIRMATION_REQUIRED", "Conferma le intestazioni nella pagina di caricamento di ouf prima di continuare.", "AGENT")
+		msg := "Conferma le intestazioni nella pagina di caricamento di ouf prima di continuare."
+		if obs["format"] == "XLSX" || obs["unitKind"] == "SHEET" || obs["units"] != nil {
+			msg = "Seleziona il foglio e conferma le intestazioni nella scheda THS. Riprendi dal nuovo profilo CSV della tabella."
+		}
+		return ManualBlock("HEADER_CONFIRMATION_REQUIRED", msg, "HUMAN_THS")
 	}
 	if c.ToolName == apiNotices && !failed {
 		return e.apiNoticePage(input, obs)

@@ -15,7 +15,14 @@ import (
 
 const CSVMaxColumns = 512
 
+type KeyDecision struct {
+	Ordinal int    `json:"ordinal"`
+	Code    string `json:"code"`
+}
 type CSVPin struct {
+	Verification    string            `json:"verification,omitempty"`
+	ColumnCount     int               `json:"columnCount,omitempty"`
+	KeyDecisions    []KeyDecision     `json:"keyDecisions,omitempty"`
 	TypedColumns    *readerPin        `json:"typedColumns,omitempty"`
 	Extensions      []string          `json:"extensions,omitempty"`
 	AccessPolicyRef string            `json:"accessPolicyRef,omitempty"`
@@ -25,7 +32,7 @@ type CSVPin struct {
 	AssetID         string            `json:"assetId"`
 	Unit            UnitProfileRef    `json:"unitProfileRef"`
 	ProfileHash     string            `json:"profileHash"`
-	FileHash        string            `json:"fileHash"`
+	FileHash        string            `json:"fileHash,omitempty"`
 	Contracts       []string          `json:"contracts"`
 	Catalog         RowCatalog        `json:"catalog"`
 	Generation      string            `json:"generation"`
@@ -33,8 +40,8 @@ type CSVPin struct {
 	State           string            `json:"state"`
 	EligibleFrom    time.Time         `json:"eligibleFrom"`
 	Classifications []json.RawMessage `json:"classifications"`
-	SharedLists     []json.RawMessage `json:"sharedLists"`
-	Points          []json.RawMessage `json:"points"`
+	SharedLists     []json.RawMessage `json:"sharedLists,omitzero"`
+	Points          []json.RawMessage `json:"points,omitzero"`
 }
 
 // Only the canonical source is retained. Neither a sample nor a user supplied
@@ -52,6 +59,7 @@ type CSVBinding struct {
 }
 
 type csvSource struct {
+	Keys                       map[string]string `json:"-"`
 	SourceID, Mode, SchemaHash string
 	UnitProfileRef             UnitProfileRef
 	Projection                 struct {
@@ -68,6 +76,14 @@ type csvSource struct {
 func (b CSVBinding) snapshot() csvSource {
 	var src csvSource
 	_ = json.Unmarshal(b.Source, &src)
+	if b.Pin.public() {
+		src.Keys = map[string]string{}
+		for _, d := range b.Pin.KeyDecisions {
+			if d.Ordinal >= 0 && d.Ordinal < len(src.Projection.Header) {
+				src.Keys[src.Projection.Header[d.Ordinal]] = d.Code
+			}
+		}
+	}
 	return src
 }
 
@@ -86,6 +102,23 @@ func (pin CSVPin) CodelistV2() bool {
 	return pin.CodelistV3() || manifest.CodelistV2Enabled() && slices.Equal(pin.Extensions, []string{"ouf.codelist.v2"})
 }
 
+func (pin CSVPin) public() bool { return pin.Verification == "PROFILE_VERIFIED" }
+func (pin CSVPin) validDecisions(n int) bool {
+	if !pin.public() || pin.ColumnCount != n || n < 1 || n > CSVMaxColumns || len(pin.KeyDecisions) != n {
+		return false
+	}
+	for i, d := range pin.KeyDecisions {
+		if d.Ordinal != i {
+			return false
+		}
+		switch d.Code {
+		case "COMPLETE_UNIQUE", "MISSING", "REPEATED", "MISSING_AND_REPEATED", "UNKNOWN":
+		default:
+			return false
+		}
+	}
+	return true
+}
 func (pin CSVPin) reduced() bool {
 	return pin.CodelistV2() || slices.Equal(pin.Extensions, []string{"ouf.codelist.v1"})
 }
@@ -94,7 +127,13 @@ func (pin CSVPin) validFor(tenant string, p Profile) bool {
 	if pin.AccessPolicyRef != "" && !pin.HasColumnAccess() {
 		return false
 	}
-	if pin.Extensions != nil {
+	if pin.public() {
+		if !pin.validDecisions(p.ColumnCount) || !pin.HasColumnAccess() || !csvSourceID(pin.SourceID) || pin.FileHash != "" || pin.Points != nil || pin.SharedLists != nil || len(pin.Classifications) != 0 || !generationIRI.MatchString(pin.Generation) || utf8.RuneCountInString(pin.Generation) > 256 || pin.Version >= 1<<53 || pin.Extensions != nil && (!manifest.CodelistEnabled() || !pin.reduced()) {
+			return false
+		}
+	} else if pin.Verification != "" || pin.ColumnCount != 0 || pin.KeyDecisions != nil {
+		return false
+	} else if pin.Extensions != nil {
 		if !manifest.CodelistEnabled() || !pin.reduced() || pin.FileHash != "" || pin.SharedLists != nil || pin.Points != nil || len(pin.Classifications) != 0 || !generationIRI.MatchString(pin.Generation) || utf8.RuneCountInString(pin.Generation) > 256 || pin.Version >= 1<<53 {
 			return false
 		}
@@ -121,27 +160,26 @@ func (b CSVBinding) Validate(tenant string, p Profile) error {
 		return ErrProfile
 	}
 	pin := b.Pin
-	if !manifest.RowModelV2Enabled() || !(ValidBatchAttempt(b.ModelID) || pin.reduced() && CanonicalUUID(b.ModelID) && b.ModelID != uuid.Nil.String()) || b.ModelID == pin.PracticeRef ||
+	if !manifest.RowModelV2Enabled() || !(ValidBatchAttempt(b.ModelID) || (pin.public() || pin.reduced()) && CanonicalUUID(b.ModelID) && b.ModelID != uuid.Nil.String()) || b.ModelID == pin.PracticeRef ||
 		b.PracticeVersion < 1 || !pin.validFor(tenant, p) || len(b.Source) > 2<<20 || !ValidEvidenceJSON(b.Source) {
 		return ErrProfile
 	}
 	var src csvSource
 	var obj map[string]any
 	resolve := contracts.CSVSourceSchema
-	if pin.reduced() {
+	if pin.public() {
 		resolve = contracts.ChatSourceSchema
+	} else if pin.reduced() {
+		resolve = contracts.HistoricalChatSource
 	}
 	schema, err := resolve()
 	if err != nil || json.Unmarshal(b.Source, &obj) != nil || schema.Validate(obj) != nil || json.Unmarshal(b.Source, &src) != nil {
 		return ErrProfile
 	}
-	// profileHash covers the owner's complete source, including private
-	// frequencies and column descriptions. Its projection hash and the
-	// native unit hash cover different material. Only compare like with like.
 	if !unitHash.MatchString(src.SchemaHash) || src.UnitProfileRef != pin.Unit || src.SourceID != pin.SourceID || src.Mode != "CSV" || src.Observed.FileHash != pin.FileHash {
 		return ErrProfile
 	}
-	if !pin.reduced() {
+	if pin.public() || !pin.reduced() {
 		doc := previewObject(b.Source)
 		hash, err := rowHash(doc)
 		if err != nil || hash != pin.ProfileHash {
@@ -153,6 +191,13 @@ func (b CSVBinding) Validate(tenant string, p Profile) error {
 		}
 
 	}
+	if pin.public() {
+		proj, _ := previewObject(b.Source)["projection"].(csvObject)
+		h, e := rowHash([]any{"TABLE", proj["delimiter"], proj["header"]})
+		if e != nil || h != pin.Unit.SchemaHash {
+			return ErrProfile
+		}
+	}
 	if _, err = b.readers(src); err != nil {
 		return err
 	}
@@ -160,11 +205,18 @@ func (b CSVBinding) Validate(tenant string, p Profile) error {
 	if n > CSVMaxColumns {
 		return UnitError("TABLE_COLUMN_LIMIT_EXCEEDED")
 	}
-	if n < 1 || p.ColumnCount != n || len(src.Projection.Columns) != n || len(src.Observed.Columns) != n {
+	if n < 1 || p.ColumnCount != n || len(src.Projection.Columns) != n || !pin.public() && len(src.Observed.Columns) != n {
 		return ErrProfile
 	}
 	seen := map[string]bool{}
 	for _, name := range src.Projection.Header {
+		if pin.public() {
+			if seen[name] || !UsableColumnName(name) || src.Projection.Columns[name].Type != "string" {
+				return ErrProfile
+			}
+			seen[name] = true
+			continue
+		}
 		stats, ok := src.Observed.Columns[name]
 		if pin.reduced() && src.Projection.Columns[name].Type != "string" || seen[name] || !ok || !csvDataType(src.Projection.Columns[name].Type) || stats.NullCount > src.Observed.RowCount || stats.DistinctCount > src.Observed.RowCount-stats.NullCount {
 			return ErrProfile
@@ -203,7 +255,13 @@ func (b CSVBinding) classes(id string) (json.RawMessage, error) {
 		if !csvDataType(src.Projection.Columns[name].Type) {
 			return nil, ErrProfile
 		}
-		cols[n] = map[string]any{"ordinal": n, "name": name, "dataType": strings.ToUpper(src.Projection.Columns[name].Type), "nonNullCount": src.Observed.RowCount - src.Observed.Columns[name].NullCount}
+		cols[n] = map[string]any{"ordinal": n, "name": name, "dataType": strings.ToUpper(src.Projection.Columns[name].Type)}
+		if !b.Pin.public() {
+			cols[n]["nonNullCount"] = src.Observed.RowCount - src.Observed.Columns[name].NullCount
+		}
+	}
+	if b.Pin.public() {
+		return json.Marshal(csvObject{"analysisId": id, "profile": b.profile(), "profileSummary": csvObject{"columns": cols}, "catalogHash": b.catalog(), "hints": []string{}})
 	}
 	return json.Marshal(map[string]any{"analysisId": id, "profile": b.profile(), "profileSummary": map[string]any{"rowCount": src.Observed.RowCount, "columns": cols}, "catalogHash": b.catalog(), "hints": []string{}})
 }
@@ -242,30 +300,39 @@ func (b CSVBinding) assessment(in TableAssessInput, opt TableWorkOption, invalid
 		return nil, nil, ErrInvalid
 	}
 	name := src.Projection.Header[t.Ordinal]
-	// CSV observations are typed by the frozen projection. Never estimate
-	// cardinality from the examples on the task.
-	var count int64
-	if invalid != nil {
-		count = *invalid
-	} else if !strings.EqualFold(src.Projection.Columns[name].Type, "string") {
+	typ := src.Projection.Columns[name].Type
+	if !csvDataType(typ) {
 		return nil, nil, ErrProfile
 	}
-	if !csvDataType(src.Projection.Columns[name].Type) || count < 0 || count > src.Observed.RowCount-src.Observed.Columns[name].NullCount {
-		return nil, nil, ErrProfile
+	target := map[string]any{"ordinal": t.Ordinal, "subjectRef": t.SubjectRef, "dataType": strings.ToUpper(typ)}
+	if !b.Pin.public() {
+		var count int64
+		if invalid != nil {
+			count = *invalid
+		} else if !strings.EqualFold(typ, "string") {
+			return nil, nil, ErrProfile
+		}
+		nonNull := src.Observed.RowCount - src.Observed.Columns[name].NullCount
+		if count < 0 || count > nonNull {
+			return nil, nil, ErrProfile
+		}
+		target["nonNullCount"], target["invalidCount"] = nonNull, count
 	}
-	target := map[string]any{"ordinal": t.Ordinal, "subjectRef": t.SubjectRef, "dataType": strings.ToUpper(src.Projection.Columns[name].Type), "nonNullCount": src.Observed.RowCount - src.Observed.Columns[name].NullCount, "invalidCount": count}
 	if t.Transform.typedCSV() {
 		if !negotiateReaders() || b.Pin.TypedColumns == nil || t.Transform.proofHash() != b.Pin.TypedColumns.ProofHash {
 			return nil, nil, ErrInvalid
 		}
 		p, err := b.readers(src)
-		if err != nil || *b.ReaderRevision < 1 || p.Columns[t.Ordinal].reader() != t.Transform.ID || src.Projection.Columns[name].Type != "string" {
+		if err != nil || *b.ReaderRevision < 0 || p.Columns[t.Ordinal].reader() != t.Transform.ID || src.Projection.Columns[name].Type != "string" {
 			return nil, nil, ErrProfile
 		}
 		in.ExpectedRevision = *b.ReaderRevision
 		c := p.Columns[t.Ordinal]
 		r, _ := findReader(b.Pin.readers(), t.Transform.ID)
-		target["dataType"], target["nonNullCount"], target["invalidCount"] = r.Type, c.NonNullCount, r.counts(c).InvalidCount
+		target["dataType"] = r.Type
+		if !b.Pin.public() {
+			target["nonNullCount"], target["invalidCount"] = c.NonNullCount, r.counts(c).InvalidCount
+		}
 	}
 	raw, _ := json.Marshal(target)
 	digest, err := rowHash(previewObject(raw))

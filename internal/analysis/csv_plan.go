@@ -52,6 +52,7 @@ type CSVGroup struct {
 	Reason   string         `json:"reason"`
 }
 type CSVFeedback struct {
+	Reason     string `json:"reason,omitempty"`
 	Note       string `json:"note,omitempty"`
 	SearchHint string `json:"searchHint,omitempty"`
 	Section    string `json:"section"`
@@ -80,12 +81,15 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
-	VersionCounts     *CSVVersionCounts   `json:",omitempty"`
-	DuplicateLink     string              `json:"-"`
-	MeaningOffers     *CSVMeaningOffers   `json:",omitempty"`
-	MeaningOffersHash string              `json:",omitempty"`
-	Meaning           *csvMeaningHistory  `json:",omitempty"`
-	MeaningReview     *CSVMeaningProgress `json:",omitempty"`
+	RowOutcome        *orchestration.RowDecision  `json:",omitempty"`
+	LoadOutcome       *orchestration.LoadDecision `json:",omitempty"`
+	FailedRules       []orchestration.FailedRule  `json:",omitempty"`
+	VersionCounts     *CSVVersionCounts           `json:",omitempty"`
+	DuplicateLink     string                      `json:"-"`
+	MeaningOffers     *CSVMeaningOffers           `json:",omitempty"`
+	MeaningOffersHash string                      `json:",omitempty"`
+	Meaning           *csvMeaningHistory          `json:",omitempty"`
+	MeaningReview     *CSVMeaningProgress         `json:",omitempty"`
 	// One durable open incident for this revision, cleared on recovery.
 	VocabularyIncident time.Time `json:",omitzero"`
 	// Vocabularies that did not recognize the values of a column.
@@ -360,7 +364,7 @@ func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, er
 		// Semantic can decide minimality of a local tuple.
 		seen := map[string]bool{}
 		for _, k := range g.Key {
-			_, ok := s.Observed.Columns[k]
+			_, ok := s.Projection.Columns[k]
 			if !ok || seen[k] {
 				return nil, ErrProfile
 			}
@@ -488,9 +492,9 @@ func (e *CSVKeyPropertyError) otherKey(d TableDraft, items []TableReviewItem, re
 	}
 	src := d.Start.CSV.snapshot()
 	for _, candidate := range items {
-		col := src.Observed.Columns[candidate.Name]
+
 		disp, _ := d.Start.CSV.csvColumn(candidate.Disposition)
-		if candidate.Ordinal == refused || !d.Start.CSV.role(candidate.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
+		if candidate.Ordinal == refused || !d.Start.CSV.role(candidate.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || !src.unique(candidate.Name) {
 			continue
 		}
 		reading.Key = []string{candidate.Name}
@@ -869,7 +873,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if err != nil {
 		return out, err
 	}
-	if b.Pin.TypedColumns != nil {
+	if b.Pin.public() {
+		detail = ""
+	} else if b.Pin.TypedColumns != nil {
 		detail = proofs.FileHash
 	} else if b.Pin.reduced() {
 		if local {
@@ -880,6 +886,11 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": detail}}
 	if b.Pin.TypedColumns != nil {
 		evidence = append(evidence, csvObject{"id": readerMarker, "kind": "DECLARED", "ref": b.Pin.readerContract(), "detail": b.Pin.TypedColumns.ProofHash})
+	}
+	if b.Pin.public() {
+		for _, e := range evidence {
+			delete(e, "detail")
+		}
 	}
 	receipts := map[string]bool{}
 	for n, item := range items {
@@ -954,7 +965,12 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if local {
 		resolve = contracts.LocalBasisSchema
 	}
-	if b.Pin.reduced() {
+	if b.Pin.reduced() && !b.Pin.public() {
+		resolve = contracts.HistoricalChatBasis
+		if local {
+			resolve = contracts.HistoricalChatLocalBasis
+		}
+	} else if b.Pin.public() {
 		resolve = contracts.ChatBasisSchema
 		if local {
 			resolve = contracts.ChatLocalBasisSchema

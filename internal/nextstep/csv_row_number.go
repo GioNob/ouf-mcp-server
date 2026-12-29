@@ -44,11 +44,16 @@ func (e Engine) csvNoCode(cmd analysis.CSVCommand, code string, q *analysis.CSVK
 	msg := "Non trovo una colonna con un codice assegnato dalla fonte. "
 	label := "Se la persona indica una colonna, riproponi il csvPlan precedente con quella in key al posto di rowNumbers. Le righe con il codice mancante o ripetuto restano in quarantena."
 	if q.Other == "" {
+		if q.Decision == "UNKNOWN" {
+			msg = "La chiave è da confermare. "
+		}
 		msg += "L’elenco ne ha uno? Se non c’è, ouf numera le righe."
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
 	} else {
 		name := csvColumnNames([]string{q.Other}, 1)
-		if q.OtherDistinct == q.Rows {
+		if q.Decision == "COMPLETE_UNIQUE" {
+			msg = name + " è completa e univoca."
+		} else if q.OtherDistinct == q.Rows {
 			msg += fmt.Sprintf("La più vicina è %s: ha un valore diverso in ogni riga, ma può essere un caso.", name)
 		} else {
 			msg += fmt.Sprintf("La più vicina è %s: %d valori diversi su %d righe.", name, q.OtherDistinct, q.Rows)

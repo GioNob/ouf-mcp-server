@@ -62,7 +62,7 @@ func (d TableDraft) planLeaf(r CSVReading, item TableReviewItem, key, preview bo
 	if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" && len(leaf["evidenceRefs"].([]string)) > 1 {
 		evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.receiptHash()})
 	}
-	if b.Pin.reduced() && b.Pin.typedReader(leaf["reader"]) {
+	if (b.Pin.public() || b.Pin.reduced()) && b.Pin.typedReader(leaf["reader"]) {
 		assessment := item.Disposition.Preferred
 		if b.Pin.TypedColumns == nil {
 			return nil, nil, ErrProfile

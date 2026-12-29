@@ -264,23 +264,29 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	if err != nil {
 		return pin, csvVersionError(res.Observation, err)
 	}
-	keys := []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "fileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "sharedLists", "points"}
-	if json.Unmarshal(res.Body, &pin) != nil {
-		return pin, ErrProfile
+	keys := []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "verification", "columnCount", "keyDecisions"}
+	if !ValidEvidenceJSON(res.Body) || json.Unmarshal(res.Body, &pin) != nil {
+		return CSVPin{}, ErrProfile
 	}
-	if manifest.CodelistEnabled() {
-		// OPEN accepts the owner's single selected extension. Subsequent
-		// reads, including catalog refreshes, must keep it.
-		if len(starts) == 1 && starts[0].CSV != nil && starts[0].CSV.Pin.Extensions != nil && !slices.Equal(starts[0].CSV.Pin.Extensions, pin.Extensions) {
-			return CSVPin{}, ErrEpochChanged
-		}
-		if !pin.reduced() {
+	// A historical checkpoint may be rechecked only against its own
+	// original shape. New openings and public pins cannot downgrade.
+	if !pin.public() {
+		if len(frozen) != 1 || frozen[0].public() || frozen[0].ProfileHash == "" || pin.ProfileHash != frozen[0].ProfileHash || pin.PracticeRef != frozen[0].PracticeRef || !slices.Equal(pin.Extensions, frozen[0].Extensions) {
 			return CSVPin{}, ErrProfile
 		}
-		keys = []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "extensions"}
+		keys = keys[:13]
+		if pin.Extensions == nil {
+			keys = append(keys, "fileHash", "sharedLists", "points")
+		}
+	}
+	if pin.Extensions != nil {
+		keys = append(keys, "extensions")
+	}
+	if len(frozen) > 0 && frozen[0].public() && (!slices.Equal(frozen[0].Extensions, pin.Extensions) || !slices.Equal(frozen[0].KeyDecisions, pin.KeyDecisions) || frozen[0].ProfileHash != pin.ProfileHash || frozen[0].PracticeRef != pin.PracticeRef) {
+		return CSVPin{}, ErrEpochChanged
 	}
 	if typed {
-		if pin.TypedColumns == nil || pin.TypedColumns.Contract != starts[0].CSV.Pin.readerContract() || !unitHash.MatchString(pin.TypedColumns.ProofHash) || !pin.reduced() || !pin.CodelistV2() && len(res.Body) > 65536 {
+		if pin.TypedColumns == nil || pin.TypedColumns.Contract != starts[0].CSV.Pin.readerContract() || !unitHash.MatchString(pin.TypedColumns.ProofHash) || !pin.CodelistV2() && len(res.Body) > 65536 {
 			return CSVPin{}, ErrProfile
 		}
 		keys = append(keys, "typedColumns")
@@ -291,6 +297,15 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	fields, ok := closedFields(res.Body, keys...)
 	if !ok {
 		return pin, ErrProfile
+	}
+	var decisions []json.RawMessage
+	if pin.public() && json.Unmarshal(fields["keyDecisions"], &decisions) != nil {
+		return CSVPin{}, ErrProfile
+	}
+	for _, item := range decisions {
+		if _, ok := closedFields(item, "ordinal", "code"); !ok || previewObject(item)["ordinal"] == nil {
+			return CSVPin{}, ErrProfile
+		}
 	}
 	if typed {
 		if _, ok = closedFields(fields["typedColumns"], "contract", "proofHash"); !ok {
@@ -364,10 +379,10 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 		return nil, err
 	}
 	var draft struct {
-		SourceID, OnboardingVersionID, State, ProfileHash string
-		Version, LockVersion                              int64
-		Revision                                          *int64
-		Next                                              json.RawMessage
+		SourceID, OnboardingVersionID, State, ProfileHash, WorkflowState string
+		Version, LockVersion                                             int64
+		Revision                                                         *int64
+		Next                                                             json.RawMessage
 	}
 	direct := !result.Replay
 	if direct {
@@ -406,24 +421,21 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 	if err != nil {
 		return nil, err
 	}
-	if json.Unmarshal(actual.Body, &draft) != nil || draft.ProfileHash != pin.ProfileHash || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
+	draft.Version, draft.State, draft.SourceID, draft.OnboardingVersionID, draft.ProfileHash, draft.Next = 0, "", "", "", "", nil
+	if !ValidEvidenceJSON(actual.Body) || json.Unmarshal(actual.Body, &draft) != nil || draft.ProfileHash != pin.ProfileHash || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
 		return nil, ErrConflict
 	}
 	if csvDuplicate(draft.Next) {
 		return nil, &CSVDuplicateError{Link: duplicatePage(actual.Body)}
 	}
-	if manifest.CSVMissingTermsEnabled() {
-		if draft.Version < 1 || draft.LockVersion != draft.Version || draft.Revision == nil || *draft.Revision != 0 || !csvDraftState(draft.State, *draft.Revision) {
-			return nil, ErrConflict
-		}
-	} else if draft.Version != 1 || draft.State != "DRAFT" {
+	if draft.Version < 1 || draft.LockVersion != draft.Version || draft.Revision == nil || *draft.Revision != 0 || draft.WorkflowState != "DRAFT" || !csvDraftState(draft.State, 0) {
 		return nil, ErrConflict
 	}
 	body, err := c.readOwnedProfilePage(ctx, i, sum, p.AssetID, p.ProfileID, p.unitProfileRef(), 0, 1)
 	if err != nil {
 		return nil, err
 	}
-	page, _, err := verifiedProfilePage(body, p.AssetID, p.ProfileID, p.unitProfileRef(), Profile{}, 0, 1, true)
+	page, first, err := verifiedProfilePage(body, p.AssetID, p.ProfileID, p.unitProfileRef(), Profile{}, 0, 1, true)
 	if err != nil || !matchesBatchProfile(page, p) {
 		return nil, ErrProfile
 	}
@@ -444,6 +456,9 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 	}
 	if err = b.Validate(i.TenantID, page); err != nil {
 		return nil, err
+	}
+	if len(first) != 1 || first[0].Name != b.snapshot().Projection.Header[0] {
+		return nil, ErrProfile
 	}
 	return b, nil
 }

@@ -327,6 +327,12 @@ func (b CSVBinding) combinable(src csvSource, items []TableReviewItem) bool {
 	usable, pairs := 0, int64(1)
 	for _, item := range items {
 		disp, _ := b.csvColumn(item.Disposition)
+		if src.Keys != nil {
+			if b.role(item.Disposition, CSVField{}).hasProperty() && disp.Kind != "CODELIST" {
+				usable++
+			}
+			continue
+		}
 		col := src.Observed.Columns[item.Name]
 		if !b.role(item.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount < 2 {
 			continue
@@ -336,7 +342,7 @@ func (b CSVBinding) combinable(src csvSource, items []TableReviewItem) bool {
 			pairs *= min(col.DistinctCount, src.Observed.RowCount)
 		}
 	}
-	return usable > 1 && pairs >= src.Observed.RowCount
+	return usable > 1 && (src.Keys != nil || pairs >= src.Observed.RowCount)
 }
 
 // Searchable matches the dispositions that REFORMULATE can improve.

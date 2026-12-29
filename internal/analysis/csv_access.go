@@ -187,7 +187,7 @@ func (r *CSVRevision) matchAccess(p CSVPin, raw json.RawMessage, revision, versi
 	}
 	// encoding/json would otherwise decode a null array element as ordinal zero.
 	var ordinals []json.RawMessage
-	if json.Unmarshal(fields["openOrdinals"], &ordinals) != nil {
+	if json.Unmarshal(fields["openOrdinals"], &ordinals) != nil || ordinals == nil {
 		return ErrProfile
 	}
 	for _, ordinal := range ordinals {

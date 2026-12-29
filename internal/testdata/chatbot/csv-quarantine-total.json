@@ -1,0 +1,28 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "code" : "CSV_ALL_ROWS_QUARANTINED",
+  "next" : {
+    "action" : "BLOCKED",
+    "actor" : "HUMAN",
+    "alternatives" : [ ],
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_ALL_ROWS_QUARANTINED",
+    "userMessage" : "Controlla nella scheda THS le righe in quarantena."
+  },
+  "reasonCode" : "OWNER_ERROR",
+  "reviewUrl" : "https://ouf.example/trusted-human/onboarding/?practice=8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "rowOutcome" : {
+    "hasExcluded" : false,
+    "hasIdenticalCopies" : false,
+    "hasMoreQuestions" : false,
+    "keyOrdinals" : [ 0 ],
+    "questions" : [ {
+      "answeredIn" : "THS",
+      "code" : "IDENTICAL_ROWS",
+      "ordinals" : [ 0 ]
+    } ],
+    "reasons" : [ "KEY_REPEATED" ],
+    "status" : "ALL"
+  },
+  "workflowState" : "ERROR"
+}

@@ -2,9 +2,11 @@ package nextstep
 
 import (
 	"cmp"
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -185,6 +187,11 @@ func init() {
 		ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
 			return e.unitSelection(Object{"offset": 1}, Object{"profileId": "profile", "unitSummary": Object{"readyUnits": 1}}, manifest.Rule{})
 		}})
+	registerOwnerProducer(Engine.PublicPractice, ownerProducerCase{target: "source.onboarding.review.prepare", run: func(e Engine) Object {
+		raw, _ := os.ReadFile("../testdata/chatbot/csv-review-renew.json")
+		obs := fileprivacy.Decode(raw)
+		return e.PublicPractice(Object{"sourceId": obs["sourceId"], "onboardingVersionId": obs["onboardingVersionId"]}, obs, nil)
+	}})
 	registerOwnerProducer(WaitRef.Refresh, ownerProducerCase{target: "semantic.proposal.read", run: func(e Engine) Object {
 		return (WaitRef{Read: "semantic.proposal.read", Args: Object{"commandKey": "key"}}).Refresh(e, nil)
 	}})

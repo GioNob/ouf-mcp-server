@@ -44,7 +44,9 @@ func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	if p.Code == "ONB_UNIT_REJECTED" {
 		var problem struct{ Rejection struct{ Code string } }
 		if json.Unmarshal(body, &problem) == nil && nextstep.UnitRejectionMessage(problem.Rejection.Code) != "" {
-			return workflowError(nextstep.Object{"code": p.Code, "retryable": false, "rejection": nextstep.Object{"code": problem.Rejection.Code}})
+			safe := fileprivacy.Problem(fileprivacy.Decode(body), nil, p.Code)
+			safe["retryable"] = false
+			return workflowError(safe)
 		}
 	}
 	return errorResult(p.Code, false)
@@ -150,6 +152,13 @@ func formatSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		return body, nil
 	}
 	out := scalarFields(obj, "schema sourceKind profileId profileVersion nextOffset hasMore readerVersion inventoryComplete headerConfirmed")
+	if !api {
+		for _, key := range []string{"reasonCode", "workflowState", "allowedActions"} {
+			if v, ok := obj[key]; ok {
+				out[key] = v
+			}
+		}
+	}
 	out["origin"] = origin
 	var field string
 	switch q.View {
@@ -230,7 +239,7 @@ func formatSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		if api {
 			row["distinctCount"] = nil
 		}
-		if compact {
+		if compact && (api || obj["reasonCode"] != "COLUMN_PAGE") {
 			// A maliciously long display field must still leave space for
 			// the profile reference, continuation and envelope.
 			for _, key := range []string{"name", "nativeType", "dataType", "baseType", "role"} {
@@ -249,7 +258,11 @@ func formatSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		for len(rows) > 0 {
 			end := q.Offset + len(rows)
 			out[field], out["hasMore"] = rows, end < meta.ColumnCount
-			delete(out, "nextOffset")
+			if value, present := obj["nextOffset"]; present && value == nil {
+				out["nextOffset"] = nil
+			} else {
+				delete(out, "nextOffset")
+			}
 			if end < meta.ColumnCount {
 				out["nextOffset"] = end
 			}

@@ -13,7 +13,7 @@ import (
 
 // openedPractice is the first read of a practice that nobody has worked on.
 func openedPractice(pin csvObject) csvObject {
-	return csvObject{"sourceId": pin["sourceId"], "onboardingVersionId": pin["practiceRef"], "profileHash": pin["profileHash"], "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}
+	return csvObject{"sourceId": pin["sourceId"], "onboardingVersionId": pin["practiceRef"], "profileHash": pin["profileHash"], "version": 1, "lockVersion": 1, "revision": 0, "workflowState": "DRAFT", "state": "PINNED", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}
 }
 
 func duplicateNext() csvObject {

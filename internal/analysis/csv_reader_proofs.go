@@ -27,7 +27,7 @@ type readerPin struct {
 	ProofHash string `json:"proofHash"`
 }
 
-// CSVReadings exposes counts from the frozen source, never cells or proof material.
+// CSVReadings describes the negotiated reader without exposing proof material.
 func (b *CSVBinding) CSVReadings(items []TableItem) []TableItem {
 	if b == nil || b.Pin.TypedColumns == nil || !negotiateReaders() {
 		return items
@@ -86,6 +86,26 @@ func (c readerColumn) missed() string {
 }
 
 func (c readerColumn) description(id string) string {
+	if c.Reader != "" {
+		if id == textReader {
+			return "testo"
+		}
+		r, ok := findReader(allReaders, id)
+		if !ok || id != c.Reader {
+			return ""
+		}
+		s := r.Name
+		if c.Partial {
+			s += ", le celle illeggibili resteranno vuote"
+		}
+		if c.RequiresConfirmation {
+			s += ", chiedi conferma del formato alla persona"
+		}
+		if c.RequiresBigInteger {
+			s += ", usa xsd:integer"
+		}
+		return s
+	}
 	name, read, note := "testo", c.NonNullCount, ""
 	if r, ok := findReader(allReaders, id); ok {
 		name = r.Name
@@ -134,6 +154,8 @@ func (b *CSVBinding) PlanReadings(basis json.RawMessage) []CSVReadingSummary {
 }
 
 type readerColumn struct {
+	Reader                                       string
+	RequiresConfirmation, RequiresBigInteger     bool
 	Ordinal, NullCount, BlankCount, NonNullCount int
 	ColumnHash                                   string
 	Partial                                      bool         // from the third contract on
@@ -143,6 +165,7 @@ type readerColumn struct {
 	Dash                                         readerCounts `json:"DATE_DMY_DASH_V1"`
 }
 type readerProofs struct {
+	ColumnCount                     int
 	Contract, FileHash, ProfileHash string
 	UnitProfileRef                  UnitProfileRef
 	RowCount                        int64
@@ -150,7 +173,7 @@ type readerProofs struct {
 }
 
 func negotiateReaders() bool {
-	return manifest.CodelistEnabled() && strings.EqualFold(os.Getenv(readerSetting), "true")
+	return manifest.RowModelV2Enabled() && strings.EqualFold(os.Getenv(readerSetting), "true")
 }
 
 // openingContract is empty for v1, the meaning of the field in openings saved
@@ -185,8 +208,11 @@ func (b CSVBinding) readers(src csvSource) (readerProofs, error) {
 		return p, nil
 	}
 	readers := csvReaders[marker.Contract]
-	if !b.Pin.reduced() || readers == nil || b.ReaderRevision == nil || *b.ReaderRevision < 0 || *b.ReaderRevision > 2147483647 || !ValidEvidenceJSON(b.ReaderProofs) {
+	if !b.Pin.public() && !b.Pin.reduced() || readers == nil || b.ReaderRevision == nil || *b.ReaderRevision < 0 || *b.ReaderRevision > 2147483647 || !ValidEvidenceJSON(b.ReaderProofs) {
 		return p, ErrProfile
+	}
+	if b.Pin.public() {
+		return b.publicReaders(src, readers)
 	}
 	partial := partialColumns(marker.Contract)
 	root := []string{"contract", "profileHash", "fileHash", "unitProfileRef", "rowCount", "columns"}
@@ -277,6 +303,9 @@ func (b *CSVBinding) mostlyTyped(n int) bool {
 }
 
 func (c readerColumn) mostlyTyped(readers []csvReader) bool {
+	if c.Reader != "" {
+		return c.Reader != textReader
+	}
 	// The proof guarantees disjoint formats. Require at least 90% dates
 	// or 90% numbers, excluding integer readings that may represent codes.
 	dates, numbers := 0, 0
@@ -295,6 +324,9 @@ func (c readerColumn) mostlyTyped(readers []csvReader) bool {
 }
 
 func (c readerColumn) reader() string {
+	if c.Reader != "" {
+		return c.Reader
+	}
 	found := textReader
 	for _, r := range allReaders {
 		if !r.applies(c) {
@@ -311,7 +343,7 @@ func (c readerColumn) reader() string {
 func (c readerColumn) matchesType(iri string) bool {
 	r, ok := findReader(allReaders, c.reader())
 	name, xsd := strings.CutPrefix(iri, readerXSD)
-	return ok && xsd && slices.Contains(r.Ranges, name)
+	return ok && xsd && !(c.RequiresBigInteger && name == "int") && slices.Contains(r.Ranges, name)
 }
 
 func (t TableTransform) typedCSV() bool {
@@ -430,12 +462,24 @@ func (c readerColumn) provenRange(a TableCandidate, marker readerPin) string {
 		d, _ := e["details"].(csvObject)
 		if iri != "" || e["ordinal"] != json.Number(strconv.Itoa(c.Ordinal)) || d["contract"] != marker.Contract ||
 			d["reader"] != a.Transform.ID || d["readerVersion"] != json.Number("1") || d["physicalType"] != "string" ||
-			d["dataType"] != reader.Type || d["columnHash"] != c.ColumnHash || d["proofHash"] != hash ||
-			d["nonNullCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["validCount"] != json.Number(strconv.Itoa(counts.ValidCount)) || d["invalidCount"] != json.Number(strconv.Itoa(counts.InvalidCount)) {
+			d["dataType"] != reader.Type || d["proofHash"] != hash || c.Reader == "" && (d["columnHash"] != c.ColumnHash || d["proofHash"] != hash ||
+			d["nonNullCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["validCount"] != json.Number(strconv.Itoa(counts.ValidCount)) || d["invalidCount"] != json.Number(strconv.Itoa(counts.InvalidCount))) {
 			return ""
 		}
+		if c.Reader != "" {
+			for k := range d {
+				switch k {
+				case "contract", "reader", "readerVersion", "physicalType", "dataType", "proofHash", "rangeIri", "requiresConfirmation":
+				default:
+					return ""
+				}
+			}
+			if c.RequiresConfirmation && d["requiresConfirmation"] != true || !c.RequiresConfirmation && d["requiresConfirmation"] != nil {
+				return ""
+			}
+		}
 		// A doubt about day and month must reach the person who confirms.
-		if doubt := counts.AmbiguousCount; slices.Contains(reader.Counters, ambiguousCounter) {
+		if doubt := counts.AmbiguousCount; c.Reader == "" && slices.Contains(reader.Counters, ambiguousCounter) {
 			if said, ok := d[ambiguousCounter]; ok && said != json.Number(strconv.Itoa(doubt)) || !ok && doubt > 0 {
 				return ""
 			}
@@ -465,6 +509,9 @@ func (p readerProofs) evidence(n int, leaf csvObject, assessment *TableCandidate
 	}
 	id := fmt.Sprintf("reader-%d", n)
 	leaf["evidenceRefs"] = []string{"file", readerMarker, fmt.Sprintf("assessment-%d", n), id}
+	if c.Reader != "" {
+		return csvObject{"id": id, "kind": "DECLARED", "ref": datatype}, nil
+	}
 	return csvObject{"id": id, "kind": "DECLARED", "ref": datatype, "detail": c.ColumnHash}, nil
 }
 
@@ -478,4 +525,53 @@ func (c TableCandidate) receiptHash() string {
 // Use the selectors frozen at OPEN, also after a practice revision.
 func (b CSVBinding) readerContext(batch string) csvObject {
 	return csvObject{"practiceRef": b.Pin.PracticeRef, "analysisId": b.ModelID, "batchId": batch, "expectedRevision": *b.ReaderRevision}
+}
+
+// Bind the decision document itself. IDENTITY has no partial flag, and
+// the two positive-only flags cannot be supplied as false or null.
+func (b CSVBinding) publicReaders(src csvSource, readers []csvReader) (readerProofs, error) {
+	var p readerProofs
+	raw := b.ReaderProofs
+	h, e := rowHash(previewObject(raw))
+	fields, ok := closedFields(raw, "contract", "profileHash", "columnCount", "columns")
+	if !ok || e != nil || len(raw) > 256<<10 || h != b.Pin.TypedColumns.ProofHash || json.Unmarshal(raw, &p) != nil || p.Contract != b.Pin.readerContract() || p.ProfileHash != b.Pin.ProfileHash || p.ColumnCount != len(src.Projection.Header) || len(p.Columns) != p.ColumnCount {
+		return p, ErrProfile
+	}
+	var cols []json.RawMessage
+	if json.Unmarshal(fields["columns"], &cols) != nil {
+		return p, ErrProfile
+	}
+	for i, c := range p.Columns {
+		v := previewObject(cols[i])
+		if c.Ordinal != i || v["ordinal"] == nil || v["reader"] != c.Reader {
+			return p, ErrProfile
+		}
+		if c.Reader == textReader {
+			if len(v) != 2 {
+				return p, ErrProfile
+			}
+			continue
+		}
+		rd, ok := findReader(readers, c.Reader)
+		if !ok || v["partial"] != c.Partial || c.Partial && !partialColumns(p.Contract) {
+			return p, ErrProfile
+		}
+		keys := []string{"ordinal", "reader", "partial"}
+		if c.RequiresConfirmation {
+			if rd.Type != "DATE" {
+				return p, ErrProfile
+			}
+			keys = append(keys, "requiresConfirmation")
+		}
+		if c.RequiresBigInteger {
+			if rd.Type != "INTEGER" {
+				return p, ErrProfile
+			}
+			keys = append(keys, "requiresBigInteger")
+		}
+		if _, ok := closedFields(cols[i], keys...); !ok {
+			return p, ErrProfile
+		}
+	}
+	return p, nil
 }

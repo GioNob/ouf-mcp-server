@@ -44,8 +44,11 @@ var RowBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { retu
 // modules. Onboarding applies the lower ceiling of the installation.
 const MaxFileRows = 1_000_000
 
-// The chat projection retains counts. The owner alone can reconstruct
-// fileHash and frequenciesHash. Keep both legacy schemas unchanged.
+// Public proposals exclude all observations and private proof details.
+// The historical schemas are only for previously frozen bindings.
+var HistoricalChatSource = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(rowModelV2JSON, true, true, true) })
+var HistoricalChatBasis = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(rowModelV2JSON, false, true, true) })
+var HistoricalChatLocalBasis = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(localRowJSON, false, true, true) })
 var ChatSourceSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(rowModelV2JSON, true, true) })
 var ChatBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(rowModelV2JSON, false, true) })
 var ChatLocalBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(localRowJSON, false, true) })
@@ -54,12 +57,26 @@ func producerSchema(document []byte, source bool) (*jsonschema.Resolved, error) 
 	return resolveProducer(document, source, false)
 }
 
-func resolveProducer(document []byte, source, chat bool) (*jsonschema.Resolved, error) {
+func resolveProducer(document []byte, source, chat bool, historical ...bool) (*jsonschema.Resolved, error) {
 	var root map[string]any
 	if err := json.Unmarshal(document, &root); err != nil {
 		return nil, err
 	}
-	if chat {
+	if chat && len(historical) == 0 {
+		type obj = map[string]any
+		defs := root["$defs"].(obj)
+		defs["scalar"] = obj{"type": "object", "additionalProperties": false, "required": []string{"type"}, "properties": obj{"type": obj{"const": "string"}}}
+		src := defs["source"].(obj)
+		delete(src["properties"].(obj), "observed")
+		src["properties"].(obj)["mode"] = obj{"const": "CSV"}
+		delete(src["allOf"].([]any)[0].(obj)["then"].(obj), "required")
+		e := defs["evidence"].(obj)
+		e["required"] = []string{"id", "kind", "ref"}
+		detail := obj{"required": []string{"detail"}}
+		e["if"] = obj{"properties": obj{"id": obj{"pattern": "^(file|csv-typed-v1|reader-(0|[1-9][0-9]*))$"}}}
+		e["then"] = obj{"not": detail}
+		e["else"] = detail
+	} else if chat {
 		type obj = map[string]any
 		defs := root["$defs"].(obj)
 		defs["scalar"] = obj{"type": "object", "additionalProperties": false, "required": []string{"type", "nullable"}, "properties": obj{"type": obj{"const": "string"}, "nullable": obj{"type": "boolean"}}}

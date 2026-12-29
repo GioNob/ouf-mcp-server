@@ -565,14 +565,16 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 					if offset+n >= len(source.Projection.Header) || source.Projection.Header[offset+n] != col.Name {
 						return Profile{}, ErrProfile
 					}
-					stats := source.Observed.Columns[col.Name]
-					columns[n].DataType = source.Projection.Columns[col.Name].Type
-					if strings.EqualFold(columns[n].DataType, "string") {
-						columns[n].InvalidCount = new(int64)
-					}
-					k := TableKeyEvidence{Scope: "FULL_PROFILE", Rows: source.Observed.RowCount, Distinct: stats.DistinctCount, Nulls: &stats.NullCount}
-					if k.FullUnique() {
-						columns[n].KeyEvidence = &k
+					if !csv.Pin.public() {
+						stats := source.Observed.Columns[col.Name]
+						columns[n].DataType = source.Projection.Columns[col.Name].Type
+						if strings.EqualFold(columns[n].DataType, "string") {
+							columns[n].InvalidCount = new(int64)
+						}
+						k := TableKeyEvidence{Scope: "FULL_PROFILE", Rows: source.Observed.RowCount, Distinct: stats.DistinctCount, Nulls: &stats.NullCount}
+						if k.FullUnique() {
+							columns[n].KeyEvidence = &k
+						}
 					}
 				} else if evidence, err := json.Marshal(metadata["keyEvidence"]); err == nil {
 					var k TableKeyEvidence

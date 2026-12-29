@@ -1,0 +1,21 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "assetId" : "62f64472-613c-381c-abfc-56194a694820",
+  "columns" : [ ],
+  "format" : "XLSX",
+  "headerConfirmationRequired" : true,
+  "jobId" : "0b8a0f29-01b0-3e8f-a4bb-0f9326d43da5",
+  "metadata" : { },
+  "profileId" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+  "profileVersion" : 1,
+  "reasonCode" : "PROFILE_READY",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "resultRef" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+  "status" : "SUCCEEDED",
+  "unitSummary" : {
+    "readyUnits" : 1,
+    "singleReadyUnitRef" : "sheet:0",
+    "unitCount" : 1
+  },
+  "workflowState" : "SUCCEEDED"
+}

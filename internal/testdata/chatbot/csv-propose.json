@@ -1,0 +1,12 @@
+{
+  "next" : {
+    "action" : "DONE",
+    "contract" : "ouf.next-step.v1",
+    "outcome" : "SUCCEEDED",
+    "reasonCode" : "ROW_MODEL_RECORDED",
+    "userMessage" : "Rileggi lo stato della pratica."
+  },
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "VERIFYING",
+  "version" : 2
+}

@@ -1,0 +1,10 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "diagnosticCategory" : "PROFILE_LIMIT_EXCEEDED",
+  "errorCode" : "ONB_FILE_LIMIT_EXCEEDED",
+  "jobId" : "1b60d4f5-2252-3b8a-8410-4d6aa25f2d0d",
+  "reasonCode" : "PROFILE_FAILED",
+  "resultRef" : null,
+  "status" : "FAILED",
+  "workflowState" : "FAILED"
+}

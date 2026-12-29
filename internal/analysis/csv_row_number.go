@@ -115,9 +115,18 @@ func describesRow(leaves []csvObject) bool {
 	})
 }
 
-// codeQuestion names the column nearest to a code: the one with most different
-// values in the whole file. The counts are a hint, only the person knows.
+// A technical candidate cannot establish that the source assigns a code.
 func (s csvSource) codeQuestion(items []TableReviewItem) *CSVRowKey {
+	if s.Keys != nil {
+		q := &CSVKeyQuestion{NoCode: true, Decision: "UNKNOWN"}
+		for _, item := range items {
+			if item.Disposition.Kind != "EXCLUDE" && s.unique(item.Name) {
+				q.Decision, q.Other = "COMPLETE_UNIQUE", item.Name
+				break
+			}
+		}
+		return &CSVRowKey{Question: q}
+	}
 	q := &CSVKeyQuestion{Rows: s.Observed.RowCount, NoCode: true}
 	for _, item := range items {
 		if n := s.Observed.Columns[item.Name].DistinctCount; n > max(q.OtherDistinct, 1) {

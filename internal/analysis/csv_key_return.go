@@ -10,12 +10,12 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
-// Onboarding counts the rows that a key lets in. When another column would let
-// more in, or a linked object lacks its code, it sends the proposal back and
+// Onboarding checks the key. If it finds a better column or a linked
+// object lacks its code, it sends the proposal back and
 // records nothing. The person answers each question, and only the answers send
 // a proposal again.
 //
-//	SENT_UNCERTAIN -422 with the counts-----> REFUSED, KeyReturn set
+//	SENT_UNCERTAIN -422 with questions------> REFUSED, KeyReturn set
 //	SENT_UNCERTAIN -422, key confirmed before> REFUSED, KeyAgain set
 //	REFUSED, KeyAgain -the next reading-----> same proposal, new command key
 //	REFUSED -a plan that leaves one open----> REFUSED, the questions again
@@ -39,7 +39,7 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 	if r.State == CSVRefused && code == orchestration.IdenticalRows {
 		r.Reasons = []string{code}
 	}
-	if r.State != CSVRefused || r.Reading == nil || !ValidEvidenceJSON(body) {
+	if r.State != CSVRefused || !ValidEvidenceJSON(body) {
 		return
 	}
 	var card struct {
@@ -47,7 +47,35 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 		ReviewURL string
 		KeyReturn *orchestration.KeyReturn
 	}
-	if json.Unmarshal(body, &card) != nil || card.Code != code || card.KeyReturn == nil {
+	if json.Unmarshal(body, &card) != nil || card.Code != code {
+		return
+	}
+	if b.Pin.public() {
+		if !r.publicOutcomes(body, b.Pin.ColumnCount) || r.RowOutcome == nil || r.Reading == nil || r.RowOutcome.HasMoreQuestions {
+			return
+		}
+		names := b.snapshot().Projection.Header
+		if len(names) != b.Pin.ColumnCount {
+			return
+		}
+		k := &orchestration.KeyReturn{}
+		for _, q := range r.RowOutcome.Questions {
+			var key []string
+			for _, n := range q.Ordinals {
+				key = append(key, names[n])
+			}
+			switch q.Code {
+			case "KEY_UNIQUENESS_OR_MINIMALITY":
+				k.Keys = append(k.Keys, orchestration.KeyCount{Key: strings.Join(key, "» e «"), Better: names[*q.AlternativeOrdinal]})
+			case "KEY_INCOMPLETE":
+				k.Links = append(k.Links, orchestration.LinkCount{Key: key})
+			default:
+				return
+			}
+		}
+		card.KeyReturn = k
+	}
+	if r.Reading == nil || card.KeyReturn == nil {
 		return
 	}
 	k := card.KeyReturn
@@ -59,7 +87,7 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 	}
 	for _, c := range k.Keys {
 		group := r.Reading.groupOf(c.Key)
-		if group < 0 || !valid(c.Better) || c.Rows != source.Observed.RowCount || c.Entered < 0 || c.Entered >= c.BetterRows || c.BetterRows > c.Rows {
+		if group < 0 || !valid(c.Better) || !b.Pin.public() && (c.Rows != source.Observed.RowCount || c.Entered < 0 || c.Entered >= c.BetterRows || c.BetterRows > c.Rows) {
 			return
 		}
 		key := r.Reading.keys()[group]
@@ -103,7 +131,7 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 	}
 	k.Page = false
 	r.KeyReturn = k
-	if len(k.Keys) == 1 && len(confirmed) > 0 && slices.Equal(r.Reading.wholeKey(), confirmed) {
+	if !b.Pin.public() && len(k.Keys) == 1 && len(confirmed) > 0 && slices.Equal(r.Reading.wholeKey(), confirmed) {
 		if len(k.Links) == 0 {
 			// With no row at all the practice would close: the person sees it first.
 			r.KeyAgain = k.Keys[0].Entered > 0

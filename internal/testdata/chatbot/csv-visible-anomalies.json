@@ -1,0 +1,25 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "canonicalType" : "CSV_C96C6FAD20B46DDB",
+  "loadOutcome" : {
+    "anomalyOrdinals" : [ 1, 2 ],
+    "hasAnomalies" : true,
+    "hasBlocks" : false,
+    "hasExcluded" : true,
+    "hasPending" : true,
+    "hasUnreadable" : true,
+    "pendingOrdinals" : [ 1 ],
+    "unreadableOrdinals" : [ 2 ]
+  },
+  "next" : {
+    "action" : "DONE",
+    "contract" : "ouf.next-step.v1",
+    "outcome" : "SUCCEEDED",
+    "reasonCode" : "CSV_VISIBLE",
+    "userMessage" : "Operazione conclusa. I dettagli sono disponibili in ouf."
+  },
+  "publicationRef" : "081d3475-6a9c-4a8c-99aa-456f007ee132:1:sha256:95b2cc7f74adea6dd2e446959c59a9a750c45a080e3c10039c3ff923b4ebe7c5",
+  "reasonCode" : "PUBLICATION_ACTIVE",
+  "state" : "VISIBLE",
+  "workflowState" : "ACTIVE"
+}

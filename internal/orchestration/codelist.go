@@ -81,9 +81,10 @@ func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
 }
 
 type refusalCard struct {
-	Code      string     `json:"code"`
-	ReviewURL string     `json:"reviewUrl,omitempty"`
-	KeyReturn *KeyReturn `json:"keyReturn,omitempty"`
+	RowOutcome *RowDecision `json:"rowOutcome,omitempty"`
+	Code       string       `json:"code"`
+	ReviewURL  string       `json:"reviewUrl,omitempty"`
+	KeyReturn  *KeyReturn   `json:"keyReturn,omitempty"`
 }
 
 // Only the structured v1 questions are authoritative. Never decode a
@@ -92,8 +93,23 @@ func RefusalCard(op RowOperation, status int, code string, body []byte) []byte {
 	if op != RowPropose || status != 422 || CSVRejection(op, status, code) == nil || !strictjson.Valid(body) {
 		return nil
 	}
-	var reply struct{ ReviewURL string }
+	var reply struct {
+		ReviewURL  string
+		RowOutcome json.RawMessage
+		Code       string
+		Next       struct{ Actor, Action, ReasonCode string }
+	}
 	card := refusalCard{Code: code, KeyReturn: readKeyReturn(code, body)}
+	if json.Unmarshal(body, &reply) == nil && reply.Code == code && reply.Next.Action == "BLOCKED" && reply.Next.ReasonCode == code && reply.RowOutcome != nil && card.KeyReturn == nil {
+		card.RowOutcome = PublicRows(reply.RowOutcome, 512)
+		if card.RowOutcome == nil {
+			return nil
+		}
+		if code == "CSV_ALL_ROWS_QUARANTINED" && reply.Next.Actor == "HUMAN" && card.RowOutcome.Status == "ALL" {
+			card.ReviewURL = reply.ReviewURL
+		}
+		return encodeCard(card)
+	}
 	if code == IdenticalRows && card.KeyReturn == nil {
 		card.KeyReturn = &KeyReturn{Page: true}
 	}
@@ -102,7 +118,7 @@ func RefusalCard(op RowOperation, status int, code string, body []byte) []byte {
 			card.ReviewURL = reply.ReviewURL
 		}
 	}
-	if card.KeyReturn == nil && card.ReviewURL == "" {
+	if card.RowOutcome == nil && card.KeyReturn == nil && card.ReviewURL == "" {
 		return nil
 	}
 	return encodeCard(card)
@@ -131,7 +147,7 @@ func savedRefusal(code string, body, args []byte) []byte {
 			card.ReviewURL = ""
 		}
 	}
-	if card.KeyReturn == nil && card.ReviewURL == "" {
+	if card.RowOutcome == nil && card.KeyReturn == nil && card.ReviewURL == "" {
 		return nil
 	}
 	return encodeCard(card)

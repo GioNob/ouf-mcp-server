@@ -1,0 +1,37 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "basisHash" : "sha256:dbb256578a740cc14068dff78523d7739ffd32d384a76cce4463609dcb2e3827",
+  "changesRequested" : true,
+  "lockVersion" : 5,
+  "next" : {
+    "action" : "DONE",
+    "contract" : "ouf.next-step.v1",
+    "outcome" : "SUCCEEDED",
+    "reasonCode" : "ROW_MODEL_RECORDED",
+    "userMessage" : "Operazione conclusa. I dettagli sono disponibili in ouf."
+  },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:be1a9dc51fc362d70a4878a79e3efa042b1dc127d8b64cc15fcabe98dc958514",
+  "reasonCode" : "CSV_REQUIREMENTS_REMAIN",
+  "receiptRef" : "1e11b989-ba2f-3e16-9cda-d604bf3de90b",
+  "reviewFeedback" : [ {
+    "note" : "Numero di persone",
+    "reason" : "CHANGES_REQUESTED",
+    "searchHint" : "COUNT",
+    "section" : "FIELD",
+    "target" : "Quantita"
+  }, {
+    "reason" : "CHANGES_REQUESTED",
+    "section" : "FIELD",
+    "target" : "Codice"
+  }, {
+    "reason" : "CHANGES_REQUESTED",
+    "section" : "FIELD",
+    "target" : "Data"
+  } ],
+  "revision" : 1,
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "CHANGES_REQUESTED",
+  "version" : 5,
+  "workflowState" : "CHANGES_REQUESTED"
+}

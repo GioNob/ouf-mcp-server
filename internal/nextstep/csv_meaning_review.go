@@ -48,6 +48,19 @@ func csvKeySummary(d analysis.TableDraft) string {
 	}
 	items := slices.Clone(d.Items)
 	d.ProjectKeyCounts(items)
+	if len(items) > 0 && items[0].KeyDecision != "" {
+		var names []string
+		for _, item := range items {
+			if item.KeyDecision == "COMPLETE_UNIQUE" && item.Disposition.Kind != "EXCLUDE" {
+				names = append(names, item.Name)
+			}
+		}
+		msg := "Quale codice identifica il record alla fonte? Non inviare valori."
+		if len(names) > 0 {
+			msg = "Candidate complete e univoche: " + csvColumnNames(names, 4) + ". " + msg
+		}
+		return msg
+	}
 	var unique, other []string
 	for _, item := range items {
 		c := item.KeyCounts

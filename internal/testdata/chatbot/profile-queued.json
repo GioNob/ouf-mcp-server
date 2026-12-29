@@ -1,0 +1,7 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "jobId" : "1b60d4f5-2252-3b8a-8410-4d6aa25f2d0d",
+  "reasonCode" : "PROFILE_PENDING",
+  "status" : "QUEUED",
+  "workflowState" : "QUEUED"
+}

@@ -1,0 +1,13 @@
+{
+  "allowedActions" : [ "WAIT_HUMAN_REVIEW", "READ_AGAIN" ],
+  "challengeId" : "b04ec0ad-e3d4-3b4a-879f-0e207d5e2821",
+  "expiresAt" : "2026-01-01T10:15:00Z",
+  "humanReviewPending" : true,
+  "lockVersion" : 2,
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "reasonCode" : "HUMAN_DECISION_PENDING",
+  "reviewUrl" : "https://ouf.example/trusted-human/onboarding/?challenge=b04ec0ad-e3d4-3b4a-879f-0e207d5e2821",
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "IN_REVIEW",
+  "workflowState" : "IN_REVIEW"
+}

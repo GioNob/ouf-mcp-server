@@ -240,6 +240,14 @@ func runCSVLive(t *testing.T, trace termTrace) {
 			bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
 			d.Start.Epoch = decisionEpoch(bridge.decision)
 			if domain == "Parziale" {
+				publicPin := previewObject(wire255(pin))
+				publicFixture(publicPin, src)
+				pin = CSVPin{}
+				json.Unmarshal(wire255(publicPin), &pin)
+				d.ConfirmedKey = reading.Key
+				d.Start.Profile.SchemaHash = pin.Unit.SchemaHash
+				d.Start.CSV.Source = wire255(src)
+				d.Start.CSV.Pin = pin
 				sum, _ := snap.Checksum()
 				open := Coordinator{Manifest: snap, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
 				bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
@@ -530,6 +538,10 @@ func runCSVLive(t *testing.T, trace termTrace) {
 							ownerVersion++
 							pass := (!generated || observed == len(trace.events)) && (domain != "ScadutaPoiBlocked" || proposals != 1)
 							verified = previewObject(csvReply(t, store.draft.Start, *store.rev, pass))
+							if pin.public() {
+								model := verified["model"].(csvObject)
+								verified["model"] = csvObject{"contract": rowV2, "analysisId": model["analysisId"], "revision": model["revision"], "result": csvObject{"status": verified["state"], "binding": csvObject{"basisHash": store.rev.BasisHash, "profileHash": pin.ProfileHash}}}
+							}
 							verified["next"] = practiceDone("ROW_MODEL_RECORDED", "Verifica della tabella.")
 							verified["version"] = ownerVersion
 						}

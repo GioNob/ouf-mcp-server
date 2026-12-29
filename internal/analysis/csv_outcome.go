@@ -101,6 +101,9 @@ type CSVReviewRows struct {
 func csvReviewRows(body []byte) CSVReviewRows {
 	var reply struct{ RowOutcome json.RawMessage }
 	if json.Unmarshal(body, &reply) == nil {
+		if orchestration.PublicRows(reply.RowOutcome, CSVMaxColumns) != nil {
+			return CSVReviewRows{}
+		}
 		if told, ok := orchestration.ReadRowOutcome(reply.RowOutcome); ok {
 			if told.Rows == told.Entered {
 				return CSVReviewRows{}
@@ -276,4 +279,19 @@ func heldReasons(raw json.RawMessage, held int64) []HeldReason {
 		return nil
 	}
 	return data.Reasons
+}
+
+func (r *CSVRevision) publicOutcomes(body []byte, n int) bool {
+	var w struct{ RowOutcome, LoadOutcome, FailedRules json.RawMessage }
+	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &w) != nil {
+		return false
+	}
+	rows := orchestration.PublicRows(w.RowOutcome, n)
+	load := orchestration.PublicLoad(w.LoadOutcome, n)
+	rules := orchestration.PublicRules(w.FailedRules, n)
+	if w.RowOutcome != nil && rows == nil || w.LoadOutcome != nil && load == nil || w.FailedRules != nil && rules == nil {
+		return false
+	}
+	r.RowOutcome, r.LoadOutcome, r.FailedRules = rows, load, rules
+	return true
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
@@ -17,7 +18,28 @@ import (
 
 const vocabularyPending = "Copertura del vocabolario da verificare."
 
+// The JSON copy loses the local type witness. Only the producer of a
+// revision-bound summary can supply it, never a gateway or a cached map.
+func retainPublicSummaries(original any, copy nextstep.Object) {
+	body, _ := original.(nextstep.Object)
+	source, _ := body["items"].([]any)
+	target, _ := copy["items"].([]any)
+	if len(source) == len(target) {
+		for i, v := range source {
+			if s, ok := v.(codelistv2.PublicSummary); ok {
+				target[i] = s
+			}
+		}
+	}
+	if data, ok := copy["data"].(nextstep.Object); ok {
+		retainPublicSummaries(body["data"], data)
+	}
+}
+
 func chatSummary(s analysis.CodelistSummary) any {
+	if s.Public.Contract != "" {
+		return s.Public
+	}
 	if s.V3() {
 		return nextstep.Object{"field": s.Field, "status": s.Status, "rows": s.ThreeClasses.Rows, "distinct": s.ThreeClasses.Distinct, "explanation": s.VocabularyMessage()}
 	}
@@ -279,7 +301,14 @@ func restrictHistory(obj nextstep.Object, kind string) {
 				obj[key] = value
 			}
 			if kind == "page" && next != nil {
-				obj["next"] = next
+				if step, ok := next.(nextstep.Object); ok {
+					restrictHistory(step, "next")
+					obj["next"] = step
+				}
+			}
+			// The shared filter already closed every field in these file shapes.
+			if obj["reasonCode"] != nil && obj["allowedActions"] != nil {
+				return
 			}
 		}
 	}
@@ -388,6 +417,27 @@ func restrictHistory(obj nextstep.Object, kind string) {
 				delete(obj, key)
 			}
 			continue
+		}
+		if kind == "page" || kind == "observation" || kind == "data" {
+			switch key {
+			case "rowOutcome", "loadOutcome", "failedRules":
+				if !validPublicOutcome(key, value) {
+					delete(obj, key)
+				}
+				continue
+			case "challengeId":
+				if id, _ := value.(string); !analysis.CanonicalUUID(id) {
+					delete(obj, key)
+				}
+				continue
+			case "missingSections":
+				if list, ok := value.([]any); ok {
+					obj[key] = nextstep.ProposalSections(list)
+				} else {
+					delete(obj, key)
+				}
+				continue
+			}
 		}
 		// Only action codes participate in the policy. Never copy arbitrary lists.
 		if key == "allowedActions" && (kind == "page" || kind == "observation") {
@@ -809,6 +859,15 @@ func projectChatPage(value any, freshDetail bool) {
 				obj["next"] = next
 			}
 			projectReviewProblem(obj, raw)
+		} else if code == "ONB_UNIT_REJECTED" && httpStatus {
+			safe := fileprivacy.Problem(obj, nil, code)
+			if n, ok := obj["next"].(nextstep.Object); ok {
+				safe["next"] = n
+			}
+			clear(obj)
+			for key, v := range safe {
+				obj[key] = v
+			}
 		} else if obj["Status"] != nil && obj["Code"] != nil || httpStatus && obj["code"] != nil {
 			for key := range obj {
 				switch key {
@@ -842,15 +901,23 @@ func projectChatPage(value any, freshDetail bool) {
 			return
 		}
 		if (obj["headerConfirmed"] != nil || obj["headerUncertain"] != nil || obj["headerConfirmationRequired"] != nil || obj["format"] != nil || obj["view"] == "COLUMNS" || obj["view"] == "UNIT" && obj["sourceKind"] != "API") && analysis.HeaderPending(obj) {
+			safe := fileprivacy.Profile(obj)
 			obj["headerConfirmationRequired"] = true
-			delete(obj, "columns")
-			delete(obj, "metadata")
 			delete(obj, "layers")
-			delete(obj, "unitSummary")
+			for _, key := range []string{"columns", "metadata", "unitSummary"} {
+				if safe[key] == nil {
+					delete(obj, key)
+				} else {
+					obj[key] = safe[key]
+				}
+			}
 		}
 		for key, child := range obj {
 			switch strings.ToLower(key) {
-			case "rowoutcome", "message", "detail", "error", "title":
+			case "rowoutcome", "loadoutcome", "failedrules":
+				stripRowOutcomes(obj)
+				continue
+			case "message", "detail", "error", "title":
 				if key != "message" || !fileprivacy.LimitReason(obj) {
 					delete(obj, key)
 				}

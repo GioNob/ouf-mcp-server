@@ -1,6 +1,7 @@
 package nextstep
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -745,4 +746,75 @@ func columnSummary(v analysis.CSVVisibility) piece {
 		return piece{rank: rankCells, full: 1, forms: []string{full, count}}
 	}
 	return piece{rank: rankCells, full: 2, forms: []string{full, strings.Join(parts[1:], " "), count}}
+}
+func csvLoadMessage(d *orchestration.LoadDecision) string {
+	if d == nil {
+		return "La pubblicazione è visibile. L’esito delle colonne non è disponibile."
+	}
+	msg := "La pubblicazione è visibile."
+	if d.HasAnomalies || d.HasUnreadable || d.HasExcluded || d.HasBlocks || d.HasPending != nil && *d.HasPending {
+		msg += " Controlla le segnalazioni di caricamento nella scheda THS."
+	}
+	if d.HasPending == nil {
+		msg += " Le decisioni pendenti non sono note."
+	}
+	return msg
+}
+
+// A direct read may have a terminal public receipt without a model binding.
+// It describes that read only and cannot advance a local model revision.
+func (e Engine) PublicPractice(input, obs, next Object) Object {
+	step, _ := obs["next"].(Object)
+	if step["contract"] != Contract && obs["challengeStatus"] != "EXPIRED" {
+		return next
+	}
+	for _, key := range []string{"sourceId", "onboardingVersionId", "analysisId"} {
+		if obs[key] != nil && input[key] != nil && obs[key] != input[key] {
+			return ManualBlock("OWNER_STATE_UNKNOWN", "Rileggi la pratica richiesta prima di continuare.", "AGENT")
+		}
+	}
+	if step["action"] == "WAIT_FOR_HUMAN" && next["action"] == "WAIT_FOR_HUMAN" && obs["rowOutcome"] != nil {
+		raw, _ := json.Marshal(obs["rowOutcome"])
+		if d := orchestration.PublicRows(raw, analysis.CSVMaxColumns); d != nil && d.Status == "PARTIAL" {
+			setWaitMessage(next, need("Alcune righe sono in quarantena. Controlla i motivi e le eventuali copie nella scheda THS."))
+		}
+	}
+	if step["action"] == "DONE" && step["outcome"] == "SUCCEEDED" {
+		switch {
+		case obs["state"] == "VISIBLE" && obs["workflowState"] == "ACTIVE" && obs["reasonCode"] == "PUBLICATION_ACTIVE" && step["reasonCode"] == "CSV_VISIBLE":
+			pub, _ := obs["publicationRef"].(string)
+			typ, _ := obs["canonicalType"].(string)
+			if !analysis.CSVPublicationRef(pub) || typ == "" {
+				return next
+			}
+			raw, _ := json.Marshal(obs["loadOutcome"])
+			return apiDone("CSV_VISIBLE", csvLoadMessage(orchestration.PublicLoad(raw, analysis.CSVMaxColumns)), "SUCCEEDED")
+		case obs["state"] == "PINNED" && obs["workflowState"] == "DRAFT" && step["reasonCode"] == "ROW_MODEL_RECORDED" && input["analysisId"] == nil:
+			return apiDone("ROW_MODEL_RECORDED", "Pratica aperta. Riprendi l’analisi del file per preparare la proposta.", "SUCCEEDED")
+		}
+	}
+	if obs["challengeStatus"] == "EXPIRED" && obs["state"] == "IN_REVIEW" {
+		const tool = "source.onboarding.review.prepare"
+		args, _ := step["arguments"].(Object)
+		id, _ := args["analysisId"].(string)
+		key, _ := args["commandKey"].(string)
+		actions, _ := obs["allowedActions"].([]any)
+		ref, _ := args["unitProfileRef"].(Object)
+		raw, _ := json.Marshal(ref)
+		var unit analysis.UnitProfileRef
+		if step["contract"] == Contract && step["action"] == "CALL_TOOL" && step["tool"] == tool && step["reasonCode"] == "PREPARE_SOURCE_REVIEW" && obs["challengeExpired"] == true && obs["challengeRenewable"] == true && len(actions) == 1 && actions[0] == "RENEW_REVIEW" &&
+			len(args) == 6 && len(ref) == 4 && json.Unmarshal(raw, &unit) == nil && unit.Valid() && unit.UnitRef == "table:0" && analysis.ValidateID(id) == nil && (input["analysisId"] == nil || input["analysisId"] == id) && analysis.CanonicalUUID(key) &&
+			args["sourceId"] == obs["sourceId"] && args["onboardingVersionId"] == obs["onboardingVersionId"] && args["expectedVersion"] == obs["lockVersion"] && e.Valid != nil && e.Valid(tool, args) {
+			// ExpiresAt belongs to the old card, not to the renewal command.
+			bounds := maps.Clone(obs)
+			delete(bounds, "expiresAt")
+			n := e.ownerCall("PREPARE_SOURCE_REVIEW", tool, args, bounds)
+			if n["action"] == "CALL_TOOL" {
+				n["userMessage"] = "La scheda è scaduta. Richiedi il rinnovo indicato da Onboarding."
+			}
+			return n
+		}
+		return ManualBlock("CHALLENGE_EXPIRED", "La scheda è scaduta. Rileggi la pratica per verificare se il rinnovo è disponibile.", "AGENT")
+	}
+	return next
 }

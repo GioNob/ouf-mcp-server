@@ -91,6 +91,14 @@ func csvKeyPrompt(cols []string, q *analysis.CSVKeyQuestion) string {
 		name = shortNames([]string{name}, 42)[0]
 		return "«" + name + "»"
 	}
+	if q.Decision != "" {
+		reason := map[string]string{"COMPLETE_UNIQUE": "è completa e univoca", "MISSING": "ha codici mancanti", "REPEATED": "ha codici ripetuti", "MISSING_AND_REPEATED": "ha codici mancanti e ripetuti", "UNKNOWN": "non è stata verificata"}[q.Decision]
+		msg := quote(cols[0]) + " " + reason + ". "
+		if q.Other != "" {
+			msg += quote(q.Other) + " è una candidata completa e univoca. "
+		}
+		return msg + "Quale codice identifica il record alla fonte? Chiedi conferma senza richiedere valori."
+	}
 	other := quote(q.Other)
 	if len(cols) > 1 {
 		var parts []string

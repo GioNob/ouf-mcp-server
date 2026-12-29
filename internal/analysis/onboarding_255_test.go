@@ -320,6 +320,9 @@ func TestReaderOpen255(t *testing.T) {
 	json.Unmarshal(wire255(pin["unitProfileRef"]), &unit)
 	d.Start.Profile = Profile{AssetID: pin["assetId"].(string), ProfileID: unit.ProfileID, Version: unit.Version, SchemaHash: unit.SchemaHash, UnitRef: "table:0", ColumnCount: 3}
 	source := v["PROPOSE_MIXED"].(csvObject)["request"].(csvObject)["body"].(csvObject)["Arguments"].(csvObject)["basis"].(csvObject)["source"]
+	publicFixture(pin, source.(csvObject), proofs.(csvObject))
+	json.Unmarshal(wire255(pin["unitProfileRef"]), &unit)
+	d.Start.Profile.SchemaHash = unit.SchemaHash
 	var open csvObject
 	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
 	c := Coordinator{Manifest: m, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32)}}

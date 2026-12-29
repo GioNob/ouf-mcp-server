@@ -14,6 +14,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -210,6 +211,12 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		})
 		tool.InputSchema = &public
 		schema = &public
+	}
+	switch name {
+	case "source.file.upload", "source.file.profile", "source.file.preview", "source.file.upload.status":
+		tool.Description += " Usa solo lo schema pubblico. Con headerConfirmationRequired sospendi la ricerca e chiedi la conferma in THS. Per Excel seleziona il foglio in THS e riparti dai riferimenti del nuovo CSV. Leggi tutte le pagine della stessa versione."
+	case "source.analysis.plan", "source.analysis.read", "source.analysis.decide", "source.onboarding.read", "source.onboarding.review.prepare":
+		tool.Description += " Usa intestazioni confermate, tipi e ordinali da zero. Non chiedere valori o conteggi. COMPLETE_UNIQUE indica una candidata, UNKNOWN non prova nulla. Chiedi quale chiave usa la fonte e conferma i formati incerti. Per rowOutcome segui answeredIn, mostra alla persona solo il link THS ricevuto. Con CODELIST_ABSTAIN proponi testo o esclusione. VISIBLE da solo non esclude anomalie."
 	}
 	compiled := s.toolInputs.compile(schema)
 	var budget struct{ HardMaxResultBytes int }
@@ -487,6 +494,7 @@ func ownerObject(result *mcp.CallToolResult) nextstep.Object {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if decoder.Decode(&obj) == nil {
+		retainPublicSummaries(result.StructuredContent, obj)
 		if at, ok := result.Meta["ouf/ownerNotBefore"].(string); ok && obj != nil {
 			obj["transportNotBefore"] = at
 		}
@@ -627,6 +635,23 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 	return s.decorateResult(ctx, t, args, result, false)
 }
 
+// An invitation to decide on a partial quarantine is bound to the same
+// practice, challenge and deadline in both parts of the public reply.
+func sameQuarantineReview(input, obs nextstep.Object) bool {
+	step, _ := obs["next"].(nextstep.Object)
+	args, _ := step["arguments"].(nextstep.Object)
+	human, _ := step["human"].(nextstep.Object)
+	practice, _ := obs["onboardingVersionId"].(string)
+	url, _ := obs["reviewUrl"].(string)
+	expires, _ := obs["expiresAt"].(string)
+	_, challenge, ok := strings.Cut(url, "/trusted-human/onboarding/?challenge=")
+	return ok && analysis.CanonicalUUID(challenge) && analysis.AtReviewOrigin(analysis.TableReviewOrigin(), url) &&
+		analysis.CanonicalUUID(practice) && input["onboardingVersionId"] == practice && obs["sourceId"] == input["sourceId"] &&
+		step["contract"] == nextstep.Contract && step["action"] == "WAIT_FOR_HUMAN" && step["tool"] == "ouf.wait" &&
+		args["practiceRef"] == practice && args["view"] == "OPEN" && human["decisionKind"] == "APPROVE_OR_REJECT" &&
+		human["reviewUrl"] == url && expires != "" && step["deadline"] == expires && human["expiresAt"] == expires
+}
+
 // resultNext uses a private owner observation. Wait readers may share result
 // through singleflight, so only the direct caller consumes its metadata.
 func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, result *mcp.CallToolResult, batch bool) (nextstep.Object, nextstep.Object, bool) {
@@ -665,8 +690,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			delete(obs, "userMessage")
 			delete(obs, "reviewFeedback")
 			raw, _ := json.Marshal(obs)
-			obs = nil
-			_ = json.Unmarshal(projectCSVOnboarding(raw), &obs)
+			obs = fileprivacy.Decode(projectCSVOnboarding(raw))
 			if practiceState.Comparison != "" && obs["reasonCode"] == "CSV_REQUIREMENTS_COMPILED" {
 				delete(obs, "reasonCode")
 			}
@@ -792,6 +816,18 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			next = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, false)
 			next["userMessage"] = "Rileggo la scheda CSV per continuare la pratica."
 		}
+	}
+	if onboarding && c.ToolName == "source.onboarding.read" {
+		rows, _ := obs["rowOutcome"].(nextstep.Object)
+		if rows["status"] == "PARTIAL" && obs["humanReviewPending"] == true && !sameQuarantineReview(args, obs) {
+			delete(structured, "reviewUrl")
+			next = nextstep.ManualBlock("OWNER_STATE_UNKNOWN", "Rileggi la pratica per verificare la scheda di quarantena prima di proseguire.", "AGENT")
+		} else {
+			next = engine.PublicPractice(args, obs, next)
+		}
+	}
+	if onboarding && (next["reasonCode"] == "WAIT_DEADLINE_EXPIRED" || obs["challengeExpired"] == true) {
+		delete(structured, "reviewUrl")
 	}
 	if c.ToolName == "source.file.upload" || c.ToolName == "source.file.upload.status" {
 		id, _ := obs["handoffId"].(string)
@@ -1033,11 +1069,35 @@ func waitBinding(ctx context.Context) []byte {
 	return b
 }
 
+func validPublicOutcome(key string, value any) bool {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return false
+	}
+	switch key {
+	case "rowOutcome":
+		return orchestration.PublicRows(raw, analysis.CSVMaxColumns) != nil
+	case "loadOutcome":
+		return orchestration.PublicLoad(raw, analysis.CSVMaxColumns) != nil
+	case "failedRules":
+		return orchestration.PublicRules(raw, analysis.CSVMaxColumns) != nil
+	}
+	return false
+}
+
 func stripRowOutcomes(value any) (removed bool) {
 	switch obj := value.(type) {
 	case nextstep.Object:
 		for key, v := range obj {
-			if strings.EqualFold(key, "rowOutcome") {
+			if key == "rowOutcome" || key == "loadOutcome" || key == "failedRules" {
+				if validPublicOutcome(key, v) {
+					continue
+				}
+				delete(obj, key)
+				removed = true
+				continue
+			}
+			if strings.EqualFold(key, "rowOutcome") || strings.EqualFold(key, "loadOutcome") || strings.EqualFold(key, "failedRules") {
 				delete(obj, key)
 				removed = true
 				continue

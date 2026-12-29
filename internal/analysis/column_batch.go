@@ -41,7 +41,7 @@ type columnRequest struct {
 	Contract    string         `json:"contract"`
 	Publication string         `json:"publicationSetId"`
 	Class       string         `json:"rowClassRef"`
-	Rows        int64          `json:"rowCount"`
+	Rows        int64          `json:"rowCount,omitempty"`
 	Depth       int            `json:"maxDepth"`
 	Limit       int            `json:"limitPerIntent"`
 	Intents     []columnIntent `json:"intents"`
@@ -56,7 +56,20 @@ type columnIntent struct {
 	Summary   columnSummary `json:"summary"`
 }
 
+func (s columnSummary) MarshalJSON() ([]byte, error) {
+	if s.Public {
+		v := csvObject{"dataType": s.Type}
+		if s.Readers != nil {
+			v["readers"] = s.Readers
+		}
+		return json.Marshal(v)
+	}
+	type wire columnSummary
+	return json.Marshal(wire(s))
+}
+
 type columnSummary struct {
+	Public   bool      `json:"-"`
 	Type     string    `json:"dataType"`
 	Null     int64     `json:"nullCount"`
 	Distinct int64     `json:"distinctCount"`
@@ -106,10 +119,25 @@ func (b CSVBinding) columnInputs(root string, items []TableReviewItem, languages
 		title := columnTitle(item)
 		stats, ok := src.Observed.Columns[name]
 		summary := columnSummary{Type: strings.ToUpper(src.Projection.Columns[name].Type), Null: stats.NullCount, Distinct: stats.DistinctCount}
-		if !ok || title == "" || !csvDataType(summary.Type) || summary.Null < 0 || summary.Distinct < 0 || summary.Distinct > req.Rows-summary.Null {
+		if !ok && !b.Pin.public() || title == "" || !csvDataType(summary.Type) || summary.Null < 0 || summary.Distinct < 0 || summary.Distinct > req.Rows-summary.Null {
 			return req, ErrProfile
 		}
-		if proofs.Columns != nil {
+		if b.Pin.public() {
+			summary.Public = true
+			if proofs.Columns != nil {
+				c := proofs.Columns[n]
+				summary.Readers = csvObject{"reader": c.Reader}
+				if c.Reader != textReader {
+					summary.Readers["partial"] = c.Partial
+				}
+				if c.RequiresBigInteger {
+					summary.Readers["requiresBigInteger"] = true
+				}
+				if c.RequiresConfirmation {
+					summary.Readers["requiresConfirmation"] = true
+				}
+			}
+		} else if proofs.Columns != nil {
 			summary.Readers = columnCounts(req.readers, proofs.Columns[n])
 			if partialColumns(proofs.Contract) {
 				summary.Readers["partial"] = proofs.Columns[n].Partial

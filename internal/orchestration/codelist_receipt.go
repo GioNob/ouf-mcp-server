@@ -47,14 +47,23 @@ func aggregateReceipt(raw, args []byte) []byte {
 	if json.Unmarshal(raw, &body) != nil || body.Code != "CODELIST_ABSTAIN" || len(body.CodelistSummaries) != 1 {
 		return nil
 	}
+	public, reduced := codelistv2.PublicAbstention(raw)
 	next, _ := json.Marshal(body.Next)
-	if string(next) != `{"action":"BLOCKED","actor":"AGENT","alternatives":[],"contract":"ouf.next-step.v1","reasonCode":"CODELIST_ABSTAIN","userMessage":"Rivedi la proposta e richiedi una nuova verifica."}` {
+	if !reduced && string(next) != `{"action":"BLOCKED","actor":"AGENT","alternatives":[],"contract":"ouf.next-step.v1","reasonCode":"CODELIST_ABSTAIN","userMessage":"Rivedi la proposta e richiedi una nuova verifica."}` {
 		return nil
 	}
 	summary := body.CodelistSummaries[0]
 	proposal := "ouf.codelist.proposal.v1"
 	v3 := manifest.CodelistV3Enabled() && summary["contract"] == codelistv2.ContractV3
-	if v3 || summary["contract"] == codelistv2.Contract && manifest.CodelistV2Enabled() {
+	if reduced {
+		if v3 {
+			proposal = codelistv2.ProposalV3
+		} else if public.Contract == codelistv2.Contract && manifest.CodelistV2Enabled() {
+			proposal = codelistv2.Proposal
+		} else if public.Contract != "ouf.codelist.summary.v1" {
+			return nil
+		}
+	} else if v3 || summary["contract"] == codelistv2.Contract && manifest.CodelistV2Enabled() {
 		var original struct{ CodelistSummaries []json.RawMessage }
 		if json.Unmarshal(raw, &original) != nil || len(original.CodelistSummaries) != 1 {
 			return nil
@@ -90,7 +99,10 @@ func aggregateReceipt(raw, args []byte) []byte {
 			Plan struct {
 				Leaves []struct {
 					Field    string
-					Codelist struct{ Contract string }
+					Codelist struct {
+						Contract, SchemeIRI string
+						Target              struct{ SchemeIRI string }
+					}
 				}
 			}
 		}
@@ -102,6 +114,9 @@ func aggregateReceipt(raw, args []byte) []byte {
 	known := false
 	for _, l := range intent.Basis.Plan.Leaves {
 		if l.Codelist.Contract == proposal && l.Field == summary["field"] {
+			if reduced && public.SchemeIRI != "" && public.SchemeIRI != l.Codelist.Target.SchemeIRI && public.SchemeIRI != l.Codelist.SchemeIRI {
+				return nil
+			}
 			known = true
 		}
 	}
@@ -112,6 +127,10 @@ func aggregateReceipt(raw, args []byte) []byte {
 	}
 	if !known {
 		return nil
+	}
+	if reduced {
+		safe, _ := json.Marshal(map[string]any{"code": body.Code, "workflowState": "ERROR", "reasonCode": "OWNER_ERROR", "allowedActions": []string{"NONE"}, "codelistSummaries": []any{public}, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "AGENT", "reasonCode": body.Code, "alternatives": []any{}, "userMessage": "Rivedi la proposta e richiedi una nuova verifica."}})
+		return safe
 	}
 	safe, _ := json.Marshal(map[string]any{"code": body.Code, "next": body.Next, "codelistSummaries": body.CodelistSummaries})
 	var original map[string]any

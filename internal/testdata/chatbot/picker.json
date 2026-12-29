@@ -1,0 +1,8 @@
+{
+  "handoffId" : "b2c22e3c-b9cb-3703-9ec8-5906602928ff",
+  "issuedAt" : "2026-01-01T10:00:00Z",
+  "observationVersion" : "1",
+  "pickerUrl" : "https://ouf.example/trusted-human/managed-files/?handoff=b2c22e3c-b9cb-3703-9ec8-5906602928ff",
+  "state" : "PENDING",
+  "waitUntil" : "2026-01-01T10:15:00Z"
+}

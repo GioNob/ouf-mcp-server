@@ -82,7 +82,7 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, refresh, progress 
 	}
 	// The draft of a correction may already use a newer catalog than the
 	// card it answers. That card stays bound to its own saved basis.
-	same := r.MeaningOffers.PublicationSetID == pin.Catalog.PublicationSetID && r.MeaningOffers.RuleVersion == pin.SearchVersion()
+	same := r.MeaningOffers.PublicationSetID == pin.Catalog.PublicationSetID && (r.MeaningOffers.RuleVersion == pin.SearchVersion() || pin.public() && r.MeaningOffers.RuleVersion == "1")
 	if access != nil || !pin.HasColumnAccess() || !same && r.State != "CHANGES_REQUESTED" {
 		return ErrProfile
 	}
@@ -91,7 +91,11 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, refresh, progress 
 		if change != nil {
 			return ErrProfile
 		}
-		fields, ok := closedFields(refresh, "originRevision", "originBasisHash", "revision", "basisHash", "basis", "retired")
+		keys := []string{"originRevision", "originBasisHash", "revision", "basisHash", "retired"}
+		if !pin.public() {
+			keys = append(keys, "basis")
+		}
+		fields, ok := closedFields(refresh, keys...)
 		var m csvMeaningChange
 		var entries []json.RawMessage
 		if !ok || json.Unmarshal(refresh, &m) != nil || m.Revision != rev || m.BasisHash != hash || json.Unmarshal(fields["retired"], &entries) != nil {
@@ -112,7 +116,11 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, refresh, progress 
 		}
 	} else {
 		var m csvMeaningChange
-		if _, ok := closedFields(change, "originRevision", "originBasisHash", "revision", "basisHash", "basis", "columns"); !ok || json.Unmarshal(change, &m) != nil || m.Columns == nil || m.Revision != rev || m.BasisHash != hash {
+		keys := []string{"originRevision", "originBasisHash", "revision", "basisHash", "columns"}
+		if !pin.public() {
+			keys = append(keys, "basis")
+		}
+		if _, ok := closedFields(change, keys...); !ok || json.Unmarshal(change, &m) != nil || m.Columns == nil || m.Revision != rev || m.BasisHash != hash {
 			return ErrProfile
 		}
 		var fields struct{ Columns []json.RawMessage }
@@ -133,7 +141,7 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, refresh, progress 
 	if progress != nil {
 		var p CSVMeaningProgress
 		fields := previewObject(progress)
-		if fields["confirmed"] == nil || fields["settled"] == nil || json.Unmarshal(progress, &p) != nil || !p.Valid() || p.Total != len(r.MeaningOffers.Columns) {
+		if len(fields) != 3 || fields["confirmed"] == nil || fields["settled"] == nil || json.Unmarshal(progress, &p) != nil || !p.Valid() || p.Total != len(r.MeaningOffers.Columns) {
 			return ErrProfile
 		}
 		next.MeaningReview = &p
@@ -142,9 +150,7 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, refresh, progress 
 	return nil
 }
 
-// Validate membership directly on the owner's immutable document. No
-// local composition, order assumptions on shared proofs, or re-hashing
-// of a reconstructed basis is used to attest the owner revision.
+// Verify the reconstructed revision before moving the durable receipt fence.
 func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64, retired []retiredColumn) error {
 	origin, hash := r.Revision, r.BasisHash
 	proposal := r.Basis
@@ -158,6 +164,13 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64, retired []
 	}
 	if m.OriginRevision != origin || m.OriginBasisHash != hash || m.Revision <= origin || m.Revision < r.Revision || version < r.OwnerVersion || r.Delivery != CSVReceived {
 		return ErrConflict
+	}
+	if m.Basis == nil {
+		reconstructed, err := r.MeaningOffers.compose(proposal, m, retired)
+		if err != nil {
+			return err
+		}
+		m.Basis = reconstructed
 	}
 	if !ValidEvidenceJSON(m.Basis) {
 		return ErrProfile
@@ -388,6 +401,9 @@ func (a CSVMeaningOffers) verifyChange(old, doc csvObject, choices []meaningSele
 		p := v["plan"].(csvObject)
 		delete(p, "nodes")
 		delete(p, "leaves")
+		if source, _ := v["source"].(csvObject); source["observed"] == nil {
+			delete(p, "valueMaps")
+		}
 	}
 	if !reflect.DeepEqual(old, doc) {
 		return ErrProfile
