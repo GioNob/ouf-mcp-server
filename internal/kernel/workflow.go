@@ -786,8 +786,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		}
 		if csvRead {
 			practice, _ := obs["onboardingVersionId"].(string)
-			var fault error
-			fault = s.csvPlanDetails(ctx, practice, obs, &practiceState, practiceBody)
+			fault := s.csvPlanDetails(ctx, practice, obs, &practiceState, practiceBody)
 			var wait nextstep.Object
 			if fault != nil {
 				wait = engine.CSVPlanWait(args, obs, practiceState)
