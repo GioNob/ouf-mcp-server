@@ -60,7 +60,7 @@ func (s *batchSDKStore) LookupBatchStartCommand(_ context.Context, scope analysi
 func (s *batchSDKStore) SaveBatchStart(_ context.Context, scope analysis.Scope, _, key, digest string, start analysis.BatchStart) (analysis.BatchStart, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	start.Seeded = true
+	start.Seeded = !start.ReaderOpening
 	start.CreatedAt = time.Now()
 	s.scope, s.key, s.digest, s.start = scope, key, digest, start
 	return start, nil
@@ -114,11 +114,12 @@ func TestBatchPreviewStartAndLegacyWire(t *testing.T) {
 	const profile = "22222222-2222-4222-8222-222222222222"
 	const granted = "ouf.managed-source.preview"
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
-	pin := analysis.Profile{AssetID: asset, ProfileID: profile, Version: 1, SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: 1024}
+	owner := analysisSDKProfile(asset, profile)
+	pin := owner.Pin
 	legacyID := analysis.AnalysisID(scope, pin)
 	store := &batchSDKStore{legacy: analysis.View{ID: legacyID, Profile: pin, Budget: analysis.Budget{PlannedCalls: 1}, Tasks: []analysis.Task{}}}
 	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store,
-		FingerprintKey: make([]byte, 32), Gateway: &analysisSDKGateway{asset: asset, profile: profile}}
+		FingerprintKey: make([]byte, 32), Gateway: &analysisSDKGateway{preview: owner}}
 	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted))
 	contract := nextContract(t)
 	call := func(session *mcp.ClientSession, tool string, args nextstep.Object) *mcp.CallToolResult {

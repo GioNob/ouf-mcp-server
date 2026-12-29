@@ -33,6 +33,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -365,8 +366,8 @@ type mandatePostgresFixture struct {
 func newMandatePostgresFixture(t *testing.T, width int, loseIssue bool) *mandatePostgresFixture {
 	t.Helper()
 	f := openMandatePostgresFixture(t, loseIssue)
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: width}
-	profile := &mandateProfileFixture{pin}
+	profile := newMandateProfile(width)
+	pin := profile.preview.Pin
 	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
 		Admission: f.store, Gateway: profile, FingerprintKey: make([]byte, 32)}
 	session := revisionSessionForScope(t, service, f.scope, batchWorkerScopes, mandateTestIngress(t, f.client, f.scope, batchWorkerScopes))
@@ -421,7 +422,18 @@ func openMandatePostgresFixture(t *testing.T, loseIssue bool) *mandatePostgresFi
 	return f
 }
 
-type mandateProfileFixture struct{ pin analysis.Profile }
+type mandateProfileFixture struct{ preview onboarding.Profile }
+
+func newMandateProfile(width int) *mandateProfileFixture {
+	names := onboarding.Names(width, func(ordinal int) string {
+		prefix := "published"
+		if ordinal < 2 {
+			prefix = "residual"
+		}
+		return fmt.Sprintf("%s_%d", prefix, ordinal)
+	})
+	return &mandateProfileFixture{onboarding.Flat(uuid.NewString(), uuid.NewString(), 1, names)}
+}
 
 type unavailableIssue struct {
 	analysis.BatchMandateGateway
@@ -439,12 +451,13 @@ func (g *unavailableIssue) Issue(ctx context.Context, in analysis.BatchMandateIs
 func TestBatchMandatePostgresResumeWithProof(t *testing.T) {
 	f := openMandatePostgresFixture(t, false)
 	g := &unavailableIssue{BatchMandateGateway: f.client}
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: 2}
+	profile := newMandateProfile(2)
+	pin := profile.preview.Pin
 	f.id = analysis.BatchAnalysisID(f.scope, pin, mandateTestEpoch)
 	args := map[string]string{"mode": analysis.BatchMode, "assetId": pin.AssetID, "profileId": pin.ProfileID, "schemaHash": strings.TrimPrefix(pin.SchemaHash, "sha256:"), "commandKey": uuid.NewString()}
 	plan := func(wantError bool) {
 		t.Helper()
-		svc := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}}, Admission: f.store, Gateway: &mandateProfileFixture{pin}, FingerprintKey: make([]byte, 32)}
+		svc := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}}, Admission: f.store, Gateway: profile, FingerprintKey: make([]byte, 32)}
 		session := revisionSessionForScope(t, svc, f.scope, batchWorkerScopes, mandateTestIngress(t, g, f.scope, batchWorkerScopes))
 		defer session.Close()
 		out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.plan", Arguments: args})
@@ -487,23 +500,11 @@ func (f *mandateProfileFixture) Execute(_ context.Context, in orchestration.Gate
 	if in.CapabilityID != "ouf.managed-source.preview" {
 		return orchestration.GatewayResponse{}, fmt.Errorf("unexpected interactive operation %s", in.CapabilityID)
 	}
-	columns := make([]map[string]any, f.pin.ColumnCount)
-	for ordinal := range columns {
-		prefix := "published"
-		if ordinal < 2 {
-			prefix = "residual"
-		}
-		columns[ordinal] = map[string]any{"ordinal": ordinal, "name": fmt.Sprintf("%s_%d", prefix, ordinal), "inferredType": "string"}
+	var page struct{ Offset, Limit int }
+	if err := json.Unmarshal(in.Arguments, &page); err != nil {
+		return orchestration.GatewayResponse{}, err
 	}
-	raw, _ := json.Marshal(struct {
-		analysis.Profile
-		View       string           `json:"view"`
-		Offset     int              `json:"offset"`
-		NextOffset int              `json:"nextOffset"`
-		HasMore    bool             `json:"hasMore"`
-		Columns    []map[string]any `json:"columns"`
-	}{f.pin, "COLUMNS", 0, f.pin.ColumnCount, false, columns})
-	return orchestration.GatewayResponse{Status: 200, Body: raw}, nil
+	return batchDecisionOwnerReply(f.preview.Page(page.Offset, page.Limit))
 }
 
 func (f *mandatePostgresFixture) startState(t *testing.T) {

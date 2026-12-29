@@ -64,7 +64,9 @@ func (s *unitPlanStore) ReadAnalysis(_ context.Context, _ analysis.Scope, id, _ 
 }
 
 type unitPageOwner struct {
-	offsets []int
+	offsets  []int
+	flatHash string
+	pending  bool
 }
 
 func (o *unitPageOwner) Execute(_ context.Context, r orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
@@ -83,7 +85,7 @@ func (o *unitPageOwner) Execute(_ context.Context, r orchestration.GatewayReques
 		return orchestration.GatewayResponse{}, errors.New("unexpected preview")
 	}
 	o.offsets = append(o.offsets, q.Offset)
-	page := railObject{"view": q.View, "profileId": q.ProfileID, "profileVersion": 2, "columnCount": 3, "offset": q.Offset,
+	page := railObject{"headerConfirmed": true, "view": q.View, "profileId": q.ProfileID, "profileVersion": 2, "columnCount": 3, "offset": q.Offset,
 		"columns": []railObject{{"ordinal": q.Offset, "name": fmt.Sprintf("column_%d", q.Offset)}}, "nextOffset": q.Offset + 1, "hasMore": q.Offset+1 < 3}
 	switch q.View {
 	case "COLUMNS":
@@ -91,6 +93,12 @@ func (o *unitPageOwner) Execute(_ context.Context, r orchestration.GatewayReques
 			return orchestration.GatewayResponse{}, errors.New("wrong asset")
 		}
 		page["assetId"], page["schemaHash"] = unitAsset, columnsHash
+		if o.flatHash != "" {
+			page["schemaHash"] = o.flatHash
+		}
+		if o.pending {
+			page["headerConfirmationRequired"] = true
+		}
 	case "UNIT":
 		if q.AssetID != "" {
 			return orchestration.GatewayResponse{}, errors.New("client supplied an asset")
@@ -160,6 +168,10 @@ func TestUnitPlansUseVerifiedPagesAndResume(t *testing.T) { // MCP-62E-04
 				t.Fatal("missing verified headers", s.saved)
 			}
 			want := []int{0, 1, 2}
+			if name == "table:0" {
+				// First bind the UNIT, then verify the flat profile independently.
+				want = []int{0, 0, 1, 2}
+			}
 			if name == "sheet:1" || name == "collection:0" {
 				want = []int{1, 2}
 				id := analysis.Digest([]any{analysis.ProfileVersion, analysis.IdentityScope(i), "unit", unitProfile, name})
@@ -179,6 +191,35 @@ func TestUnitPlansUseVerifiedPagesAndResume(t *testing.T) { // MCP-62E-04
 				}
 			}
 		})
+	}
+}
+
+func TestRetainedFlatCSVPlanRequiresVerifiedOwner(t *testing.T) {
+	m, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := analysis.Scope{Service: "mcp", Principal: "reader", Tenant: "tenant"}
+	identity := orchestration.Identity{ServicePrincipalID: scope.Service, PrincipalID: scope.Principal, TenantID: scope.Tenant, ActorType: "HUMAN", Delegation: "fixture"}
+	pin := analysis.Profile{AssetID: unitAsset, ProfileID: unitProfile, Version: 2, SchemaHash: columnsHash, ColumnCount: 3}
+	id := analysis.AnalysisID(scope, pin)
+	work := []analysis.Work{{Tool: "semantic.search", Arguments: json.RawMessage(`{"q":"column_2"}`), Columns: []int{2}}}
+	store := &unitPlanStore{saved: analysis.Plan{ID: id, Profile: pin}}
+	owner := &unitPageOwner{}
+	c := analysis.Coordinator{Manifest: m, Store: store, PreviewPageSize: 1, Service: &orchestration.Service{Auth: analysisSDKAuth{}, Admission: store, Gateway: owner, FingerprintKey: make([]byte, 32)}}
+	for _, tc := range []struct {
+		hash    string
+		pending bool
+	}{{structuralHash, false}, {columnsHash, true}, {columnsHash, false}} {
+		owner.flatHash, owner.pending = tc.hash, tc.pending
+		_, err := c.PlanUnit(t.Context(), identity, fixtureUnit("table:0"), 1, work)
+		if tc.pending || tc.hash != columnsHash {
+			if !errors.Is(err, analysis.ErrProfile) || store.plans != 0 {
+				t.Fatal("unverified profile advanced", err)
+			}
+		} else if err != nil || store.plans != 1 || store.saved.ID != id || store.saved.Profile != pin {
+			t.Fatal("predecessor changed", err)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ if [[ -n "${ROW_D080_PROBE:-}" ]]; then
   [[ -f "$ROW_D080_PROBE" && -z "${TABLE_DRAFT_PROBE:-}" ]]
 fi
 dir=$(cd "$(dirname "$0")" && pwd)
+preview=$(cd "$dir/../.." && CGO_ENABLED=0 go run ./scripts/predecessor_return/profile)
 # Fixed-width migration numbers sort in schema order.
 migrations=("$dir"/../../internal/adapter/postgres/migrations/*.sql)
 head_migration=${migrations[-1]##*/}
@@ -40,6 +41,7 @@ alter default privileges for role postgres grant select,insert,update,delete on 
 alter default privileges for role postgres grant usage on sequences to mcp_app;
 SQL
 docker run "${shared[@]}" -d --name "$fixture" -v "$dir:/test:ro" \
+  -e "OUF_TEST_PREVIEW=$preview" \
   -v "$dir/../../contracts/ouf-next-step-v1.json:/contracts/ouf-next-step-v1.json:ro" \
   python:3.12-alpine python -B /test/owner.py >/dev/null
 probe() { docker exec "$fixture" python -B /test/probe.py "$@"; }

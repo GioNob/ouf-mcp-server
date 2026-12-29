@@ -46,7 +46,7 @@ func Code(value any) string {
 		"ONB_READ_OPTIONS_UNSUPPORTED", "ONB_FILE_PROFILE_NOT_FOUND", "ONB_FILE_PROFILE_FAILED", "ONB_PROFILE_LEASE_EXHAUSTED",
 		"ONB_HEADER_NOT_CONFIRMED", "ONB_HANDOFF_UNKNOWN", "ONB_BAD_REQUEST", "ONB_REVISION_CSV_INCOMPATIBLE",
 		"ONB_REVISION_PRECONDITION", "ONB_REVISION_PARENT_DRIFT", "ONB_REVISION_ASSET_SOURCE_CONFLICT", "ONB_SCHEMA_ISSUE_NOT_OPEN",
-		"SOURCE_REVIEW_READ_REQUIRED", "SOURCE_UNAVAILABLE", "ANALYSIS_AUTHORITY_UNAVAILABLE", "IDEMPOTENCY_KEY_REUSE",
+		"OWNER_MAPPING_INVALID", "SOURCE_REVIEW_READ_REQUIRED", "SOURCE_UNAVAILABLE", "ANALYSIS_AUTHORITY_UNAVAILABLE", "IDEMPOTENCY_KEY_REUSE",
 		"DELEGATION_REQUIRED", "TENANT_MISMATCH", "CAPABILITY_NOT_DECLARED", "ACTOR_NOT_ALLOWED", "SCOPE_MISSING",
 		"DATA_LABEL_REQUIRED", "HUMAN_REQUIRED", "EXPLICIT_DENY", "NO_APPLICABLE_GRANT", "STALE_POLICY_BUNDLE", "NO_POLICY_BUNDLE",
 		"NOT_AUTHORIZED", "FILE_FORMAT_REFUSED", "FILE_SIZE_REFUSED", "FILE_SELECTION_PENDING",
@@ -76,7 +76,7 @@ func one(s, values string) bool {
 
 const types = "STRING TEXT LONG INTEGER INT DOUBLE FLOAT DECIMAL NUMBER BOOLEAN DATE DATETIME TIMESTAMP TIME GEOMETRY BINARY UNKNOWN"
 const timing = "expiresAt waitUntil deadline createdAt startedAt notBefore nextAttemptAt budgetDeadline retryAfterSeconds pollAfterSeconds retryable"
-const states = "PENDING STAGED PROFILED QUARANTINED REJECTED CANCELLED EXPIRED FAILED READY QUEUED RUNNING RETRY_WAIT SUCCEEDED BLOCKED PROFILE_AVAILABLE PROFILE_COLUMNS ASSETS"
+const states = "AWAITING_FILE_SELECTION PENDING STAGED PROFILED QUARANTINED REJECTED CANCELLED EXPIRED FAILED READY QUEUED RUNNING RETRY_WAIT SUCCEEDED BLOCKED PROFILE_AVAILABLE PROFILE_COLUMNS ASSETS"
 const ColumnFields = "ordinal name nativeType dataType inferredType inferredDataType type baseType role dataAccessLabel accessLabel redacted dateReader"
 const InventoryFields = "unitRef unitKind hidden status columnCount hasGeometry"
 const SummaryFields = "unitCount readyUnits singleReadyUnitRef"
@@ -327,8 +327,13 @@ func rejection(out, src Object) {
 // can have neither a view discriminator nor a continuation on their last page.
 func Cached(o Object) (Object, bool) {
 	code, _ := o["code"].(string)
+	// An execution draft also binds the asset and onboarding version.
+	// Keep it on the onboarding projection so deferred checks remain visible.
+	_, checks := o["deferredReaderChecks"].([]any)
+	executionDraft := checks && o["reasonCode"] == "EXECUTION_PROPOSAL_REQUIRED" &&
+		(o["workflowState"] == "DRAFT" || o["state"] == "DRAFT") && o["allowedActions"] != nil
 	switch {
-	case o["newColumns"] != nil || o["compositions"] != nil || o["parentVersionId"] != nil || o["assetRef"] != nil && o["onboardingVersionId"] != nil:
+	case o["newColumns"] != nil || o["compositions"] != nil || o["parentVersionId"] != nil || o["assetRef"] != nil && o["onboardingVersionId"] != nil && !executionDraft:
 		return Revision(o, nil), true
 	case code == "ONB_UNIT_REJECTED":
 		return Problem(o, nil, code), true

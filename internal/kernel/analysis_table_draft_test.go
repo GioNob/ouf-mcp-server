@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
+
 	"net/url"
 	"reflect"
 	"strings"
@@ -17,6 +17,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -347,23 +348,14 @@ func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
 	db, _ := summaryTestStore(t, isolatedSummaryTestDSN(t))
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "table-plan", Tenant: "fixture"}
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), UnitRef: "table:0",
-		Version: 1, SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: 32}
+	preview := onboarding.Table(uuid.NewString(), uuid.NewString(), 1, ",", onboarding.Names(32, func(i int) string { return fmt.Sprintf("col%d", i) }))
+	pin := preview.Pin
 	gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		var args struct{ Offset, Limit int }
 		if r.CapabilityID != "ouf.managed-source.preview" || json.Unmarshal(r.Arguments, &args) != nil {
 			return orchestration.GatewayResponse{}, fmt.Errorf("unexpected profile request")
 		}
-		end := min(args.Offset+args.Limit, pin.ColumnCount)
-		var columns []nextstep.Object
-		for ordinal := args.Offset; ordinal < end; ordinal++ {
-			columns = append(columns, nextstep.Object{"ordinal": ordinal, "name": fmt.Sprintf("col%d", ordinal), "dataType": "string"})
-		}
-		raw, err := json.Marshal(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY",
-			"origin": nextstep.Object{"assetId": pin.AssetID}, "profileId": pin.ProfileID, "profileVersion": pin.Version, "unitRef": pin.UnitRef,
-			"unitKind": "TABLE", "schemaHash": pin.SchemaHash, "columnsHash": "sha256:" + strings.Repeat("b", 64),
-			"columnCount": pin.ColumnCount, "offset": args.Offset, "hasMore": end < pin.ColumnCount, "nextOffset": end, "columns": columns})
-		return orchestration.GatewayResponse{Status: http.StatusOK, Body: raw}, err
+		return batchDecisionOwnerReply(preview.Page(args.Offset, args.Limit))
 	})
 	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
 		Admission: db, Gateway: gateway, FingerprintKey: make([]byte, 32)}

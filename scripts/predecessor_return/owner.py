@@ -1,11 +1,14 @@
 """Loopback-only Authorization and Gateway fixtures for the D-080 database test."""
 
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from threading import Event, Lock
 from uuid import uuid4
+
+
+PREVIEW = json.loads(os.environ["OUF_TEST_PREVIEW"])
 
 
 def encode(value):
@@ -77,10 +80,7 @@ class Owner(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         args = request["Arguments"]
         if self.path == "/execute/managed.file/preview" and args["view"] == "COLUMNS":
-            self.reply({"assetId": args["assetId"], "profileId": args["profileId"],
-                        "profileVersion": 1, "schemaHash": "sha256:" + "a" * 64,
-                        "columnCount": 1, "view": "COLUMNS", "offset": 0, "hasMore": False,
-                        "columns": [{"name": "tipologia"}]})
+            self.reply({**PREVIEW, "assetId": args["assetId"], "profileId": args["profileId"]})
         elif self.path == "/execute/semantic/search":
             self.reply({"items": []})
         elif self.path == "/execute/semantic/discovery/request":

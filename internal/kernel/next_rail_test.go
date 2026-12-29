@@ -421,6 +421,7 @@ func runNextCSV(t *testing.T, injectRefusals bool) {
 	for _, name := range f.ProfileColumns {
 		columns = append(columns, railObject{"name": name})
 	}
+	profile["headerConfirmed"] = true
 	profile["columns"], profile["format"], profile["rowCount"] = columns, "CSV", 13
 	profile["sizeBytes"] = 4096
 	preview := call("source.file.preview", profile, false)

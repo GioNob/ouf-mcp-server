@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
+
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +15,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -38,7 +39,7 @@ func (publishedPETStore) Reconcile(context.Context, uuid.UUID, orchestration.Cos
 
 type publishedPETOwner struct {
 	mu      sync.Mutex
-	columns []string
+	preview onboarding.Profile
 	store   *postgres.Store
 	plan    string
 	batches int
@@ -59,13 +60,10 @@ func (o *publishedPETOwner) Execute(ctx context.Context, r orchestration.Gateway
 	var body any
 	switch r.CapabilityID {
 	case "ouf.managed-source.preview":
-		end := min(args.Offset+args.Limit, len(o.columns))
-		var columns []nextstep.Object
-		for n := args.Offset; n < end; n++ {
-			columns = append(columns, nextstep.Object{"ordinal": n, "name": o.columns[n]})
+		if args.AssetID != o.preview.Pin.AssetID || args.ProfileID != o.preview.Pin.ProfileID {
+			return orchestration.GatewayResponse{}, fmt.Errorf("wrong profile")
 		}
-		body = nextstep.Object{"assetId": args.AssetID, "profileId": args.ProfileID, "profileVersion": 1, "schemaHash": "sha256:" + strings.Repeat("a", 64),
-			"view": "COLUMNS", "format": "CSV", "workflowState": "PROFILE_COLUMNS", "columnCount": len(o.columns), "columns": columns, "offset": args.Offset, "nextOffset": end, "hasMore": end < len(o.columns)}
+		body = o.preview.Page(args.Offset, args.Limit)
 	case "ouf.semantic.search.batch":
 		o.batches++
 		var b analysis.Batch
@@ -155,7 +153,6 @@ func TestPublishedNextOnlyRoundTrips(t *testing.T) { // MCP-50T-05, MCP-50T-06
 		width int
 		t1    bool
 	}{{18, false}, {18, true}, {1000, true}} {
-		p := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), Version: 1, SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: tc.width}
 		scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
 		names := make([]string, tc.width)
 		var work []analysis.Work
@@ -174,7 +171,9 @@ func TestPublishedNextOnlyRoundTrips(t *testing.T) { // MCP-50T-05, MCP-50T-06
 				work = append(work, analysis.Work{Tool: "semantic.discovery.request", Arguments: args, Columns: []int{n}})
 			}
 		}
-		owner := &publishedPETOwner{columns: names, store: db, plan: analysis.AnalysisID(scope, p), t1: tc.t1, jobs: map[string]string{}}
+		preview := onboarding.Flat(uuid.NewString(), uuid.NewString(), 1, names)
+		p := preview.Pin
+		owner := &publishedPETOwner{preview: preview, store: db, plan: analysis.AnalysisID(scope, p), t1: tc.t1, jobs: map[string]string{}}
 		service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: publishedPETStore{db}, Gateway: owner, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
 		session := revisionSession(t, service, "ouf.managed-source.preview ouf.semantic.search ouf.semantic.discovery ouf.semantic.discovery.status ouf.semantic.discovery.candidates")
 		name := "source.analysis.plan"

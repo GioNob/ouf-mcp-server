@@ -315,6 +315,11 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	if _, ok = closedFields(fields["unitProfileRef"], "profileId", "profileVersion", "unitRef", "schemaHash"); !ok {
 		return pin, ErrProfile
 	}
+	// An untyped opening knows the unit but not its width until the first
+	// page. Validate the decision vector now and bind it to that page below.
+	if pin.public() && p.ColumnCount == 0 && len(starts) == 1 && starts[0].CSV != nil && starts[0].CSV.Pin.ProfileHash == "" {
+		p.ColumnCount = pin.ColumnCount
+	}
 	if _, ok = closedFields(fields["catalog"], "hash", "version", "publicationSetId"); !ok || !pin.validFor(i.TenantID, p) {
 		return CSVPin{}, ErrProfile
 	}
@@ -436,7 +441,7 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 		return nil, err
 	}
 	page, first, err := verifiedProfilePage(body, p.AssetID, p.ProfileID, p.unitProfileRef(), Profile{}, 0, 1, true)
-	if err != nil || !matchesBatchProfile(page, p) {
+	if err != nil || !matchesBatchProfile(page, p) || pin.public() && page.ColumnCount != pin.ColumnCount {
 		return nil, ErrProfile
 	}
 	frozen, err := c.csvCall(ctx, i, sum, epoch, pinRead, orchestration.RowSource, map[string]any{"profileId": p.ProfileID, "profileVersion": p.Version}, pin)

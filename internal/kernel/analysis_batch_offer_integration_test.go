@@ -16,12 +16,13 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type batchProfileGateway struct {
-	pin     analysis.Profile
+	preview onboarding.Profile
 	mu      sync.Mutex
 	offsets []int
 	paused  bool
@@ -50,29 +51,7 @@ func (g *batchProfileGateway) Execute(_ context.Context, r orchestration.Gateway
 		g.paused = true
 		return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE"}}, nil
 	}
-	end := min(page.Offset+page.Limit, g.pin.ColumnCount)
-	columns := make([]nextstep.Object, end-page.Offset)
-	for n := range columns {
-		ordinal := page.Offset + n
-		columns[n] = nextstep.Object{"ordinal": ordinal, "name": "schoolAddress", "inferredType": "string"}
-		if ordinal == 990 {
-			columns[n]["dataAccessLabel"] = "OPEN"
-			columns[n]["distinctValues"] = []any{"street fixture", true, 42, nextstep.Object{"value": "not a scalar"}}
-		}
-		if ordinal == 991 {
-			columns[n]["distinctValues"] = []any{"restricted"}
-			columns[n]["dataAccessLabel"] = "RESTRICTED"
-		}
-	}
-	body, err := json.Marshal(struct {
-		analysis.Profile
-		View       string            `json:"view"`
-		Offset     int               `json:"offset"`
-		NextOffset int               `json:"nextOffset"`
-		HasMore    bool              `json:"hasMore"`
-		Columns    []nextstep.Object `json:"columns"`
-	}{g.pin, "COLUMNS", page.Offset, end, end < g.pin.ColumnCount, columns})
-	return orchestration.GatewayResponse{Status: 200, Body: body}, err
+	return batchDecisionOwnerReply(g.preview.Page(page.Offset, page.Limit))
 }
 
 func TestBatchPostgresResumeFromAnalysisID(t *testing.T) {
@@ -81,9 +60,11 @@ func TestBatchPostgresResumeFromAnalysisID(t *testing.T) {
 	t.Setenv("OUF_ANALYSIS_PREVIEW_PAGE_SIZE", "128")
 	ctx := t.Context()
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "fixture", Tenant: "fixture"}
-	profile := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), Version: 1,
-		SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: 1000}
-	gateway := &batchProfileGateway{pin: profile}
+	preview := onboarding.Flat(uuid.NewString(), uuid.NewString(), 1, onboarding.Names(1000, func(int) string { return "schoolAddress" }), 990)
+	preview.Columns[990]["distinctValues"] = []any{"street fixture", true, 42, nextstep.Object{"value": "not a scalar"}}
+	preview.Columns[991]["distinctValues"] = []any{"restricted"}
+	profile := preview.Pin
+	gateway := &batchProfileGateway{preview: preview}
 	auth := &batchProfileAuth{}
 	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{auth}, Admission: db, Gateway: gateway, FingerprintKey: make([]byte, 32)}
 	const scopes = "ouf.managed-source.preview ouf.semantic.discovery.status ouf.semantic.discovery.candidates"

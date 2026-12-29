@@ -15,6 +15,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -120,8 +121,9 @@ func (s *csvStore) ApplyTableCommand(_ context.Context, scope analysis.Scope, id
 	return analysis.TableReceipt{AnalysisID: id, ReviewID: d.ReviewID, Revision: d.Revision, Phase: d.Phase}, nil
 }
 
-func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *analysis.CSVPin, header []string, class, prop analysis.PublishedMatch, scopes []string, scenario string) {
+func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *analysis.CSVPin, header []string, preview onboarding.Profile, class, prop analysis.PublishedMatch, scopes []string, scenario string) {
 	search := strings.HasPrefix(scenario, "search")
+	local := scenario == "local-path" || scenario == "search-local"
 	synctest.Test(t, func(t *testing.T) {
 		type obj = nextstep.Object
 		p.EligibleFrom = time.Now().Add(-time.Hour)
@@ -133,7 +135,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 			}
 			store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 		}
-		if p.HasColumnAccess() {
+		if local {
 			store.items[1].Search.PublishedSearch = true
 		}
 		if search {
@@ -148,10 +150,10 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 		version := 1
 		state := "DRAFT"
 		proposals, approvals := 0, 0
-		var lostBody, lostKey string
+		var receipt, lostBody, lostKey string
 		unknown := false
 		publication := uuid.NewString() + ":1:sha256:" + strings.Repeat("a", 64)
-		done := obj{"action": "DONE", "contract": "ouf.next-step.v1"}
+		done := recordedCSVStep()
 		svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 			var a obj
 			json.Unmarshal(r.Arguments, &a)
@@ -171,11 +173,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					return batchDecisionOwnerReply(obj{"scope": "VERIFIED_TENANT_OWNER", "items": []obj{{"assetId": unitAsset, "workLabel": "CSV · 12:00 · 100 B", "status": "PROFILED"}}, "hasMore": false})
 				}
 				if a["offset"] == nil {
-					var cols []obj
-					for n, name := range header {
-						cols = append(cols, obj{"ordinal": n, "name": name})
-					}
-					return batchDecisionOwnerReply(obj{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "headerConfirmed": true, "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": obj{"assetId": unitAsset}, "unitRef": "table:0", "profileId": p.Unit.ProfileID, "profileVersion": p.Unit.Version, "schemaHash": p.Unit.SchemaHash, "offset": 0, "columnCount": len(header), "columns": cols, "hasMore": false})
+					return batchDecisionOwnerReply(preview.Page(0, len(header)))
 				}
 			case "ouf.managed-source.onboarding.review.prepare":
 				if r.RowOperation == orchestration.RowPropose {
@@ -210,21 +208,24 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					unknown = true
 					return batchDecisionOwnerReply(obj{"status": "UNKNOWN", "requestHash": h.RequestHash})
 				}
-				if r.RowOperation == orchestration.RowRead {
+				if state == "VERIFYING" {
 					version++
+					state = "VERIFIED"
+					receipt = uuid.NewString()
+				}
+				if r.RowOperation == orchestration.RowRead {
 					state = "PASS"
 					var model obj
 					json.Unmarshal(h.Basis, &model)
-					plan, _ := json.Marshal(model["plan"])
-					model["result"] = obj{"status": "PASS", "rules": []obj{{"code": "CSV_MAPPING", "owner": "SEMANTIC", "phase": "FIELDS", "fields": []string{}, "status": "PASS", "severity": "INFO", "proof": []string{"file"}}}, "binding": obj{"planHash": "sha256:" + analysis.BatchEvidenceHash(plan), "basisHash": h.BasisHash, "profileHash": p.ProfileHash}}
-					return batchDecisionOwnerReply(obj{"analysisId": store.start.ID, "practiceRef": p.PracticeRef, "model": model, "version": version, "next": done, "evidenceVerified": true, "verifiedReceiptRef": uuid.NewString(), "verifiedCatalog": p.Catalog, "state": state})
+					model = onboarding.Model(model, p.ProfileHash, "PASS")
+					return batchDecisionOwnerReply(obj{"analysisId": store.start.ID, "practiceRef": p.PracticeRef, "model": model, "version": version, "next": done, "evidenceVerified": true, "verifiedReceiptRef": receipt, "verifiedCatalog": p.Catalog, "state": state})
 				}
-				v := obj{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "state": state, "version": version, "lockVersion": version, "basisHash": h.BasisHash, "revision": h.Revision, "profileHash": p.ProfileHash, "receiptRef": h.Receipt, "next": done}
+				v := obj{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "workflowState": state, "state": state, "version": version, "lockVersion": version, "basisHash": h.BasisHash, "revision": h.Revision, "profileHash": p.ProfileHash, "receiptRef": receipt, "next": done}
 				switch state {
 				case "IN_REVIEW":
 					v["reviewUrl"], v["expiresAt"], v["challengeStatus"], v["humanReviewPending"] = "https://review.invalid/card", time.Now().Add(time.Hour), "CREATED", true
 				case "CHANGES_REQUESTED":
-					v["reviewFeedback"] = []obj{{"section": "SEMANTIC", "target": "grain"}}
+					v["reviewFeedback"] = []obj{{"section": "SEMANTIC", "target": "grain", "reason": "CHANGES_REQUESTED"}}
 				case "VISIBLE":
 					v["publicationRef"], v["canonicalType"] = publication, "MOD"
 				}
@@ -286,6 +287,37 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 		plans := 0
 		resumed, feedback := false, false
 		keys := map[string]bool{}
+		call := func(tool string, args obj) (*mcp.CallToolResult, error) {
+			t.Helper()
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			if err != nil || !res.IsError || args["rowAction"] != "PROPOSE" {
+				return res, err
+			}
+			body := ownerObject(res)
+			if body["code"] != "CSV_PLAN_REQUIRED" {
+				return res, nil
+			}
+			var next obj
+			wire, _ := json.Marshal(body["next"])
+			if json.Unmarshal(wire, &next) != nil || contract.Validate(next) != nil || next["action"] != "BLOCKED" {
+				t.Fatal(body)
+			}
+			// The text projection masks column names but must preserve the choice.
+			textChoice := textError(t, res)["next"].(obj)["alternatives"].([]any)[0].(obj)
+			choice := next["alternatives"].([]any)[0].(obj)
+			if choice["action"] != "WAIT_FOR_HUMAN" || choice["tool"] != tool || choice["reasonCode"] != "CSV_PLAN_REQUIRED" {
+				t.Fatal(choice)
+			}
+			confirmed := choice["arguments"].(obj)
+			if textChoice["arguments"].(obj)["commandKey"] != confirmed["commandKey"] || textChoice["tool"] != tool {
+				t.Fatal(textChoice)
+			}
+			confirmed["csvPlan"] = args["csvPlan"]
+			if confirmed["commandKey"] == args["commandKey"] || schemas[tool].Validate(confirmed) != nil {
+				t.Fatal(confirmed)
+			}
+			return session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: confirmed})
+		}
 		for n := 0; n < 40; n++ {
 			tool, _ := step["tool"].(string)
 			args, _ := step["arguments"].(obj)
@@ -311,7 +343,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					t.Fatal("plan key, body or wait changed")
 				}
 			}
-			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			res, err := call(tool, args)
 			if err != nil || res.IsError {
 				t.Fatalf("step %d %s: %v %v", n, tool, err, res)
 			}
@@ -326,7 +358,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				session.Close()
 				return
 			}
-			if p.HasColumnAccess() && proposals == 1 {
+			if local && proposals == 1 {
 				if tool != "source.analysis.decide" || store.head == nil || !strings.Contains(string(store.head.Basis), "LOCAL_KEY") || strings.Contains(string(store.head.Basis), "discarded") {
 					t.Fatal("missing local choice")
 				}
@@ -353,7 +385,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 			}
 			if data, ok := body["data"].(obj); ok && data["status"] == "CHANGES_REQUESTED" {
 				items := data["items"].([]any)
-				feedback = len(items) > 0 && items[0].(obj)["comment"] != ""
+				feedback = len(items) > 0 && items[0].(obj)["question"] == "Hai chiesto di cambiare cosa rappresenta una riga. Che cosa descrive?" && items[0].(obj)["reason"] == "CHANGES_REQUESTED" && items[0].(obj)["comment"] == nil
 			}
 			switch step["action"] {
 			case "BLOCKED":
@@ -408,12 +440,12 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					steps := []obj{step}
 					if scenario != "search" {
 						probe := obj{"analysisId": body["analysisId"], "expectedRevision": body["revision"], "commandKey": uuid.NewString(), "rowAction": "PROPOSE", "csvPlan": obj{"grain": "unit", "key": []any{items[0].(obj)["name"]}, "reason": "Identità della riga"}}
-						rejected, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.decide", Arguments: probe})
+						rejected, err := call("source.analysis.decide", probe)
 						if err != nil || !rejected.IsError {
 							t.Fatal("accepted empty draft", err)
 						}
 						failure := ownerObject(rejected)
-						if p.HasColumnAccess() && failure["code"] != "CSV_RECORD_PROPERTY_REQUIRED" || !p.HasColumnAccess() && failure["code"] != "CSV_KEY_PROPERTY_REQUIRED" {
+						if local && failure["code"] != "CSV_RECORD_PROPERTY_REQUIRED" || !local && failure["code"] != "CSV_KEY_PROPERTY_REQUIRED" {
 							t.Fatal(failure)
 						}
 						steps = append(steps, failure["next"].(obj))
@@ -514,7 +546,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 						other.RevisionID = uuid.NewString()
 						store.draft.RowClass.Candidates = append(store.draft.RowClass.Candidates, analysis.TableClassCandidate{ClassRef: other.SemanticID, Publication: &other})
 						reading["key"] = []any{header[1]}
-						res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.decide", Arguments: step["arguments"]})
+						res, err := call("source.analysis.decide", step["arguments"].(obj))
 						if err != nil || !res.IsError || proposals != 0 || store.head != nil {
 							t.Fatal("missing property admitted", err)
 						}
@@ -550,7 +582,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 							}
 							if plan, ok := a["csvPlan"].(obj); ok {
 								if plan["fields"] != nil {
-									if !p.HasColumnAccess() || !strings.Contains(fix["userMessage"].(string), "senza pubblicarla") {
+									if !local || !strings.Contains(fix["userMessage"].(string), "senza pubblicarla") {
 										t.Fatal("choice")
 									}
 									localOption = opt
@@ -569,7 +601,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 								reformulate = decision["action"] == "REFORMULATE" && decision["ordinal"] == float64(1) && decision["intent"] != ""
 							}
 						}
-						if p.HasColumnAccess() {
+						if local {
 							if localOption == nil {
 								t.Fatal("no local choice", fix)
 							}

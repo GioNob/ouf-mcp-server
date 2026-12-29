@@ -222,14 +222,39 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 		}
 	}
 	logicalID := AnalysisID(scope, pin, epoch)
+	// The predecessor stored a flat CSV profile even for table:0. Its
+	// digest covers COLUMNS, not the unit. Re-read that view under the same
+	// authority instead of trusting an excluded columnsHash on the UNIT.
+	flatCSV := func() error {
+		flat, names, err := c.readProfilePage(ctx, i, checksum, asset, profile, nil, Profile{}, 0, pageSize)
+		if err != nil {
+			return err
+		}
+		if flat.Version != first.Version || flat.ColumnCount != first.ColumnCount || !slices.Equal(names, firstHeaders) {
+			return ErrProfile
+		}
+		first, firstHeaders = flat, names
+		return nil
+	}
+	// Retained plans and fully checkpointed collections both need fresh
+	// visibility evidence. A table already resolved its UNIT above.
+	readFirstUnit := func() error {
+		if firstHeaders == nil {
+			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, asset, profile, unit, Profile{}, 0, pageSize)
+			return e
+		}
+		return nil
+	}
 	verifyRetained := func(v View) error {
 		if unit == nil {
 			return nil
 		}
-		if firstHeaders == nil {
-			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, asset, profile, unit, Profile{}, 0, pageSize)
-			if e != nil {
-				return e
+		if err := readFirstUnit(); err != nil {
+			return err
+		}
+		if unit.UnitRef == "table:0" && v.Profile.UnitRef == "" {
+			if err := flatCSV(); err != nil {
+				return err
 			}
 		}
 		if first != v.Profile {
@@ -347,12 +372,20 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 			return View{}, e
 		}
 	}
+	// Keep the flat identity for new CSV plans and interrupted flat
+	// previews. A checkpoint already pinned to UNIT stays on that view.
+	pageUnit := unit
+	if unit != nil && unit.UnitRef == "table:0" && profilePin.UnitRef == "" {
+		if err := flatCSV(); err != nil {
+			return View{}, err
+		}
+		pageUnit = nil
+	}
 	if len(headers) > 0 && unit != nil {
 		// Even a fully checkpointed collection must still be visible to its owner.
 		if unit.UnitRef == "collection:0" && len(headers) == profilePin.ColumnCount {
-			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, "", profile, unit, Profile{}, 0, pageSize)
-			if e != nil {
-				return View{}, e
+			if err := readFirstUnit(); err != nil {
+				return View{}, err
 			}
 		}
 		if firstHeaders != nil && first != profilePin {
@@ -375,7 +408,7 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 		page, names := first, firstHeaders
 		var err error
 		if offset != 0 || names == nil {
-			page, names, err = c.readProfilePage(ctx, i, checksum, asset, profile, unit, profilePin, offset, pageSize)
+			page, names, err = c.readProfilePage(ctx, i, checksum, asset, profile, pageUnit, profilePin, offset, pageSize)
 		}
 		if err != nil {
 			return View{}, err

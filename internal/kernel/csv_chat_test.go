@@ -89,6 +89,9 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			if comparison && state == "HELD" {
 				v["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "reasonCode": "CSV_COMPARISON_ENDED", "responsibility": "OPERATOR", "userMessage": "Confronto interrotto."}
 			}
+			if state == "STALE" {
+				delete(v, "receiptRef")
+			}
 			if state == "IN_REVIEW" && expired {
 				v["challengeStatus"], v["expiresAt"], v["challengeExpired"], v["challengeRenewable"] = "EXPIRED", time.Now().Add(-time.Minute), true, true
 			} else if state == "IN_REVIEW" {
@@ -96,9 +99,9 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 				v["reviewUrl"], v["expiresAt"], v["challengeStatus"], v["humanReviewPending"] = "https://review.invalid/card", time.Now().Add(time.Hour), "CREATED", true
 			}
 			if state == "CHANGES_REQUESTED" {
-				notes := []analysis.CSVFeedback{{Section: "FIELD", Target: store.items[0].Name}}
+				notes := []analysis.CSVFeedback{{Section: "FIELD", Reason: "CHANGES_REQUESTED", Target: store.items[0].Name}}
 				for n := range 9 {
-					notes = append(notes, analysis.CSVFeedback{Section: "SEMANTIC", Target: "grain", Comment: "Osservazione " + string(rune('a'+n))})
+					notes = append(notes, analysis.CSVFeedback{Section: "SEMANTIC", Target: "grain", Reason: "CHANGES_REQUESTED", Comment: "Osservazione " + string(rune('a'+n))})
 				}
 				v["reviewFeedback"] = notes
 			}
@@ -367,7 +370,12 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			}
 		}
 		call("WAIT_FOR_HUMAN")
-		if msg := next["userMessage"]; msg != "La scheda nella THS è pronta per la tua decisione. 8 righe su 301 restano in quarantena. Le trovi raccolte per motivo nella pagina di approvazione. I numeri possono cambiare con le tue risposte nella pagina.\nLink: https://review.invalid/card\nAdesso: apri il link, fai la revisione della proposta, poi torna qui e scrivi «fatto»" {
+		wantReview := "La scheda nella THS è pronta per la tua decisione."
+		if p.Verification == "" {
+			wantReview += " 8 righe su 301 restano in quarantena. Le trovi raccolte per motivo nella pagina di approvazione. I numeri possono cambiare con le tue risposte nella pagina."
+		}
+		wantReview += "\nLink: https://review.invalid/card\nAdesso: apri il link, fai la revisione della proposta, poi torna qui e scrivi «fatto»"
+		if msg := next["userMessage"]; msg != wantReview {
 			t.Error(msg)
 		}
 		if mode == "postgres" {
@@ -418,7 +426,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			state = "STALE"
 			version++
 			p.Version++
-			p.Generation = "next"
+			p.Generation = "urn:ouf:catalog:next"
 			p.Catalog.Hash = "sha256:" + strings.Repeat("c", 64)
 			p.Catalog.PublicationSetID = uuid.NewString()
 			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: next["arguments"]})
@@ -457,7 +465,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 				}
 				for _, v := range ownerObject(page)["data"].(nextstep.Object)["items"].([]any) {
 					if f := v.(nextstep.Object); f["section"] != nil {
-						if f["comment"] == "" {
+						if f["question"] == nil || f["question"] == "" || f["comment"] != nil || f["reason"] != "CHANGES_REQUESTED" {
 							t.Fatal("empty question")
 						}
 						notes++

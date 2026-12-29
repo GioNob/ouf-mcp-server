@@ -23,6 +23,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -547,19 +548,20 @@ func TestNextOnlyFromCSVPreviewToAnalysisWithoutValues(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		obs := nextstep.Object{"assetId": asset, "profileId": profile, "format": "CSV", "view": "COLUMNS", "workflowState": "PROFILE_COLUMNS",
-			"profileVersion": 1, "columnCount": 2, "schemaHash": "sha256:" + strings.Repeat("a", 64), "hasMore": false, "offset": 0}
-		column := nextstep.Object{"name": "categoria", "distinctValuesComplete": true}
+		preview := onboarding.Flat(asset, profile, 1, []string{"id", "categoria"})
+		obs := preview.Page(0, 2)
+		column := preview.Columns[1]
+		column["distinctValuesComplete"] = true
 		switch calls.Add(1) {
 		case 1:
 			column["distinctValuesComplete"], column["distinctValuesCursor"] = false, cursor
 			column["distinctValues"] = values
-			obs["columns"] = []any{nextstep.Object{"name": "id"}, column}
+
 		case 2:
 			if args["offset"] != float64(0) || args["limit"] != float64(128) {
 				t.Error("plan did not verify the immutable profile", args)
 			}
-			obs["columns"] = []any{nextstep.Object{"name": "id"}, column}
+
 		default:
 			t.Error("unexpected preview dispatch")
 		}

@@ -160,6 +160,9 @@ func ruleObservation(t *testing.T, r manifest.Rule, variant int) (nextstep.Objec
 	if r.Reason == "SOURCE_UNIT_SELECTION_REQUIRED" {
 		body["profileId"], body["units"] = parityID, []any{obj{"unitRef": "table:0", "status": "READY"}}
 	}
+	if body["unitSummary"] != nil || body["columns"] != nil || body["units"] != nil {
+		body["headerConfirmed"] = true
+	}
 	return input, body, variants
 }
 
@@ -297,7 +300,7 @@ func TestCSVPreviewRequestProfile255n(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Setenv(manifest.CodelistSetting, fmt.Sprint(enabled))
 		input := nextstep.Object{"assetId": parityID, "profileId": parityID}
-		body := nextstep.Object{"workflowState": "PROFILE_AVAILABLE", "format": "CSV", "columns": []any{nextstep.Object{"name": "sigla", "dataType": "STRING"}}}
+		body := nextstep.Object{"headerConfirmed": true, "workflowState": "PROFILE_AVAILABLE", "format": "CSV", "columns": []any{nextstep.Object{"name": "sigla", "dataType": "STRING"}}}
 		n := s.engine(t.Context()).Evaluate(c, s.manifest.NextPolicies[c.NextPolicy], input, body, false)
 		if n["tool"] != "source.analysis.plan" {
 			t.Fatal(enabled, n)
@@ -379,7 +382,7 @@ func TestCSVProjection255l(t *testing.T) {
 	}{
 		{"source.file.preview", "PLAN_COLUMN_DISCOVERY", obj{"projection": analysis.BatchMode}, obj{"assetId": parityID, "profileId": parityID, "schemaHash": hash}},
 		{"source.api.read", "SOURCE_API_UNIT_REQUIRED", obj{}, obj{"schema": "ouf.source-api-registration.v1", "readiness": obj{"status": "READY"}, "unitProfileRef": obj{"profileId": parityID, "unitRef": "collection:0"}}},
-		{"source.api.read", "PLAN_UNIT_DISCOVERY", obj{"view": "UNIT"}, obj{"status": "READY", "unitRef": "collection:0", "profileId": parityID, "profileVersion": 1, "schemaHash": hash, "columns": []any{obj{"name": "sigla", "distinctValues": 3}}}},
+		{"source.api.read", "PLAN_UNIT_DISCOVERY", obj{"view": "UNIT"}, obj{"schema": "ouf.source-unit-profile.v1", "sourceKind": "API", "view": "UNIT", "unitKind": "COLLECTION", "origin": obj{"bindingRef": "gateway://sources/fixture", "collection": "fixture"}, "columnCount": 1, "offset": 0, "hasMore": false, "status": "READY", "unitRef": "collection:0", "profileId": parityID, "profileVersion": 1, "schemaHash": hash, "columns": []any{obj{"ordinal": 0, "name": "sigla", "dataType": "STRING", "distinctValues": 3}}}},
 		{"urban.object.search", "READ_VERIFIED", obj{"canonicalType": "type", "publicationRef": parityID}, obj{"publicationRef": parityID, "state": "VISIBLE", "count": 1}},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {

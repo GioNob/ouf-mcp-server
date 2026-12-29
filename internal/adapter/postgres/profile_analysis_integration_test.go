@@ -16,6 +16,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -220,7 +221,7 @@ func (a *analysisAuth) Authorize(_ context.Context, r orchestration.Authorizatio
 }
 
 type analysisGateway struct {
-	profile   analysis.Profile
+	preview   onboarding.Profile
 	calls     int
 	transient bool
 	rateLimit string
@@ -229,21 +230,11 @@ type analysisGateway struct {
 func (g *analysisGateway) Execute(_ context.Context, r orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
 	g.calls++
 	if r.CapabilityID == "ouf.managed-source.preview" {
-		b, _ := json.Marshal(g.profile)
-		var v map[string]any
-		json.Unmarshal(b, &v)
-		v["view"] = "COLUMNS"
 		var page struct{ Offset, Limit int }
 		if err := json.Unmarshal(r.Arguments, &page); err != nil {
 			return orchestration.GatewayResponse{}, err
 		}
-		end := min(g.profile.ColumnCount, page.Offset+page.Limit)
-		columns := make([]map[string]any, end-page.Offset)
-		for i := range columns {
-			columns[i] = map[string]any{"name": "tipologia", "ordinal": page.Offset + i}
-		}
-		v["offset"], v["hasMore"], v["nextOffset"], v["columns"] = page.Offset, end < g.profile.ColumnCount, end, columns
-		b, _ = json.Marshal(v)
+		b, _ := json.Marshal(g.preview.Page(page.Offset, page.Limit))
 		return orchestration.GatewayResponse{Status: 200, Body: b}, nil
 	}
 	if g.transient {
@@ -261,7 +252,9 @@ func (g *analysisGateway) Execute(_ context.Context, r orchestration.GatewayRequ
 func coordinatorFixture(t *testing.T, n int) (context.Context, *Store, analysis.Coordinator, orchestration.Identity, *analysisAuth, *analysisGateway, analysis.Profile) {
 	ctx, s, scope, p, m := analysisFixture(t, n)
 	a := &analysisAuth{}
-	g := &analysisGateway{profile: p}
+	preview := onboarding.Flat(p.AssetID, p.ProfileID, p.Version, onboarding.Names(n, func(int) string { return "tipologia" }))
+	p = preview.Pin
+	g := &analysisGateway{preview: preview}
 	service := &orchestration.Service{RequireDelegation: true, Auth: a, Admission: s, Gateway: g, FingerprintKey: make([]byte, 32)}
 	return ctx, s, analysis.Coordinator{Store: s, Service: service, Manifest: m}, orchestration.Identity{ServicePrincipalID: scope.Service, PrincipalID: scope.Principal, TenantID: scope.Tenant, ActorType: "HUMAN", Delegation: "fixture-memory-only"}, a, g, p
 }
@@ -466,7 +459,7 @@ func TestProfileAnalysisEquivalentSearchOnNextProfileResumesSameTask(t *testing.
 	ctx, _, c, i, _, gateway, profile := coordinatorFixture(t, 1)
 	for round := 1; round <= 3; round++ {
 		profile.AssetID, profile.ProfileID = uuid.NewString(), uuid.NewString()
-		gateway.profile = profile
+		gateway.preview.Pin = profile
 		view, err := c.Plan(ctx, i, profile.AssetID, profile.ProfileID, 0, []analysis.Work{searchWork(0)})
 		if err != nil {
 			t.Fatal(err)
