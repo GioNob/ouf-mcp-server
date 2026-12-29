@@ -778,25 +778,50 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 			return nil, err
 		}
 	}
-	rows, err = tx.Query(ctx, `select ta.attempt_id,ta.backend_request_id,ac.owner,ta.capability_id,ta.correlation_id from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac on ac.attempt_id=ta.attempt_id where ta.state='UNKNOWN' and (ta.recovery_lease_until is null or ta.recovery_lease_until<$1) order by ta.unknown_since,ta.attempt_id for update of ta skip locked limit $2`, now, limit)
+	rows, err = tx.Query(ctx, `select ta.attempt_id,coalesce(ta.backend_request_id,''),ac.owner,ta.capability_id,ta.correlation_id,
+		ta.unknown_since,ta.recovery_attempts from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		where ta.state='UNKNOWN' and (ta.recovery_lease_until is null or ta.recovery_lease_until<$1)
+		and (ta.recovery_reason='' or ta.recovery_after<=$1) and ta.recovery_attempts<128
+		and ta.unknown_since+interval '24 hours'>$1
+		order by greatest(ta.unknown_since,ta.recovery_after,ta.recovery_lease_until),ta.attempt_id for update of ta skip locked limit $2`, now, limit)
 	if err != nil {
 		return nil, err
 	}
 	var out []recovery.Candidate
+	var retries []time.Time
+	var invalid []uuid.UUID
 	for rows.Next() {
 		var c recovery.Candidate
-		if err = rows.Scan(&c.AttemptID, &c.BackendRequestID, &c.Owner, &c.CapabilityID, &c.CorrelationID); err != nil {
+		var since time.Time
+		var attempts int
+		if err = rows.Scan(&c.AttemptID, &c.BackendRequestID, &c.Owner, &c.CapabilityID, &c.CorrelationID, &since, &attempts); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		if c.BackendRequestID == "" {
+			invalid = append(invalid, c.AttemptID)
+			continue
+		}
 		out = append(out, c)
+		retries = append(retries, analysis.NextClaimRetry(now, since, attempts+1))
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, c := range out {
-		tag, e := tx.Exec(ctx, `update ouf_mcp.tool_attempt set recovery_owner=$2,recovery_lease_until=$3 where attempt_id=$1 and state='UNKNOWN'`, c.AttemptID, worker, now.Add(lease))
+	if len(invalid) > 0 {
+		if _, err = tx.Exec(ctx, `update ouf_mcp.tool_attempt set recovery_reason='INVALID_RECOVERY_IDENTITY',
+			recovery_after=null,recovery_owner=null,recovery_lease_until=null
+			where attempt_id=any($1::uuid[]) and state='UNKNOWN'`, invalid); err != nil {
+			return nil, err
+		}
+	}
+	for n, c := range out {
+		// Reserve the next clock before the lookup, including worker loss.
+		tag, e := tx.Exec(ctx, `update ouf_mcp.tool_attempt set recovery_owner=$2,recovery_lease_until=$3,
+			recovery_attempts=recovery_attempts+1,recovery_after=$4,
+			recovery_reason=case when $4::timestamptz is null then 'RETRY_BUDGET_EXHAUSTED' else 'RECOVERY_LOOKUP_PENDING' end
+			where attempt_id=$1 and state='UNKNOWN'`, c.AttemptID, worker, now.Add(lease), batchTimestamp(retries[n]))
 		if e != nil {
 			return nil, e
 		}
@@ -808,6 +833,18 @@ func (s *Store) MarkStaleAndClaim(ctx context.Context, now, admittedBefore time.
 		return nil, err
 	}
 	return out, nil
+}
+
+// A mismatched reply proves nothing. Stop polling that attempt without
+// releasing its debt or manufacturing a definitive owner outcome.
+func (s *Store) HoldRecovery(ctx context.Context, id uuid.UUID, worker string) error {
+	tag, err := s.pool.Exec(ctx, `update ouf_mcp.tool_attempt set recovery_owner=null,recovery_lease_until=null,
+		recovery_reason='INVALID_OWNER_EVIDENCE',recovery_after=null
+		where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN' and recovery_lease_until>clock_timestamp()`, id, worker)
+	if err == nil && tag.RowsAffected() != 1 {
+		return recovery.ErrInvalidOwnerEvidence
+	}
+	return err
 }
 
 func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker string, evidence recovery.OwnerEvidence) error {
@@ -827,7 +864,7 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 		return err
 	}
 	var backendRequestID, state, currentOwner string
-	if err = tx.QueryRow(ctx, `select backend_request_id,state,coalesce(recovery_owner,'') from ouf_mcp.tool_attempt where attempt_id=$1 for update`, id).Scan(&backendRequestID, &state, &currentOwner); err != nil {
+	if err = tx.QueryRow(ctx, `select backend_request_id,state,case when recovery_lease_until>clock_timestamp() then recovery_owner else '' end from ouf_mcp.tool_attempt where attempt_id=$1 for update`, id).Scan(&backendRequestID, &state, &currentOwner); err != nil {
 		return err
 	}
 	if state != "UNKNOWN" {
@@ -848,7 +885,13 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 		return tx.Commit(ctx)
 	}
 	if evidence.Outcome == "UNKNOWN" {
-		err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set recovery_owner=null,recovery_lease_until=null where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker)
+		reason := "OWNER_OUTCOME_UNKNOWN"
+		if evidence.OutcomeCode == "OWNER_QUERY_UNAVAILABLE" {
+			reason = evidence.OutcomeCode
+		}
+		err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set recovery_owner=null,recovery_lease_until=null,
+			recovery_reason=case when recovery_after is null then recovery_reason else $3 end
+			where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker, reason)
 		if err != nil {
 			return err
 		}
@@ -863,10 +906,10 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 		return errors.New("recovery reservation is not UNKNOWN")
 	}
 	if evidence.ActualToolCalls < 0 || evidence.ActualResultBytes < 0 || evidence.ActualToolCalls > reservedCalls || evidence.ActualResultBytes > reservedBytes {
-		return errors.New("owner actual cost exceeds reservation")
+		return fmt.Errorf("%w: owner actual cost exceeds reservation", recovery.ErrInvalidOwnerEvidence)
 	}
 	if reservedObjects > 0 {
-		return errors.New("object-bearing uncertainty requires verified inbox evidence")
+		return fmt.Errorf("%w: object-bearing uncertainty requires verified inbox evidence", recovery.ErrInvalidOwnerEvidence)
 	}
 	finalState, dispatchState, reservationFinal := "FAILED", "ACKNOWLEDGED", "RECONCILED"
 	consumeCalls, consumeBytes := evidence.ActualToolCalls, evidence.ActualResultBytes
@@ -885,7 +928,7 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 	if err = execOne(ctx, tx, `update ouf_mcp.retry_guard set blocking_attempts=blocking_attempts-1,updated_at=transaction_timestamp() where equivalence_group_id=$1 and blocking_attempts>0`, groupID); err != nil {
 		return err
 	}
-	if err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set state=$3,dispatch_state=$4,outcome_code=$5,result_ref=nullif($6,''),completed_at=transaction_timestamp(),recovery_owner=null,recovery_lease_until=null,lock_version=lock_version+1 where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker, finalState, dispatchState, evidence.OutcomeCode, evidence.ResultRef); err != nil {
+	if err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set state=$3,dispatch_state=$4,outcome_code=$5,result_ref=nullif($6,''),completed_at=transaction_timestamp(),recovery_owner=null,recovery_lease_until=null,recovery_reason='',recovery_after=null,lock_version=lock_version+1 where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker, finalState, dispatchState, evidence.OutcomeCode, evidence.ResultRef); err != nil {
 		return err
 	}
 	if err = execOne(ctx, tx, `update ouf_mcp.budget_reservation set state=$2,actual_tool_calls=$3,actual_result_bytes=$4,actual_distinct_objects=0,reconciled_at=transaction_timestamp() where attempt_id=$1 and state='UNKNOWN'`, id, reservationFinal, consumeCalls, consumeBytes); err != nil {
@@ -957,8 +1000,9 @@ func (s *Store) ClaimWaitRead(ctx context.Context, identity orchestration.Identi
 	}
 	// A competing insert may have committed after the first statement's snapshot.
 	var remaining int64
-	err = s.pool.QueryRow(ctx, `select $2::bigint - floor(extract(epoch from (statement_timestamp()-window_start))*1000000)::bigint
-        from ouf_mcp.budget_window where budget_window_id=$1 and policy_ref=$3 and statement_timestamp()<$4`,
+	err = s.pool.QueryRow(ctx, `select case when statement_timestamp()>=$4 then $2::bigint else
+		(select $2::bigint - floor(extract(epoch from (statement_timestamp()-window_start))*1000000)::bigint
+		 from ouf_mcp.budget_window where budget_window_id=$1 and policy_ref=$3) end`,
 		id, interval.Microseconds(), policy, deadline).Scan(&remaining)
 	// If the slot opened between statements, retry without reporting a win.
 	return time.Duration(max(1, remaining)) * time.Microsecond, err

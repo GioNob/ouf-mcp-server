@@ -64,13 +64,14 @@ func (s *Store) NextMandatedBatch(ctx context.Context, now time.Time) (analysis.
 		cross join lateral (select stopped or integrity_hold held from ouf_mcp.analysis_counts h
 			where h.analysis_id=b.analysis_id order by seq desc limit 1) head
 		where m.state<>'PENDING' and b.choice_key is null and b.work_stage in ('PUBLISHED','REQUEST','STATUS','CANDIDATES')
+		and (m.claim_reason='' or m.claim_after<=$1)
 		and b.state in ('PENDING','RUNNING') and b.due_at<=$1 and not head.held
 		and (m.state<>'ACTIVE' or b.mandate_not_before is null or b.mandate_not_before<=$1)
 		and (m.state<>'ACTIVE' or not exists(select from ouf_mcp.analysis_batch_route_pause r
 			where r.work_stage=b.work_stage and r.due_at>$1))
 		and not exists(select from ouf_mcp.analysis_batch_column live join ouf_mcp.profile_analysis p_live using(analysis_id)
 			where live.state='RUNNING' and live.fence is not null and live.due_at>$1 and
-				(p_live.tenant_id=p.tenant_id or live.work_stage=b.work_stage))
+				(p_live.tenant_id=p.tenant_id or live.work_stage=b.work_stage or live.work_stage='REFORMULATE' and b.work_stage='REQUEST'))
 		order by b.due_at,b.analysis_id,b.ordinal limit 1`, now).
 		Scan(&id, &scope.Service, &scope.Principal, &scope.Tenant)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -116,10 +117,12 @@ func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence st
 		args = append(args, target.ID, pending.StartRef, pending.Generation, pending.CommandKey, pending.ControlDue)
 	}
 	err := s.pool.QueryRow(ctx, `with due as (
-		select m.analysis_id,p.profile->>'policyEpoch' epoch,m.control_attempts+1 ordinal,
+		select m.analysis_id,coalesce(p.profile->>'policyEpoch','') epoch,m.control_attempts+1 ordinal,
 			($5 and $6 and $7 and m.state='PENDING' and m.mandate_ref is null and (p.profile ? 'csv' or p.profile ? 'readerOpening')) receipt_only,
 			case when $5 and $6 and m.state='PENDING' and (p.profile ? 'csv' or p.profile ? 'readerOpening')
-				then coalesce((p.profile->>'startExpiresAtMs')::bigint,0) else 0 end start_expiry
+				then case when not (p.profile ? 'startExpiresAtMs') then 0
+					when p.profile->>'startExpiresAtMs' ~ '^[0-9]{1,18}$' then (p.profile->>'startExpiresAtMs')::bigint
+					else -1 end else 0 end start_expiry
 		from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
 		join ouf_mcp.profile_analysis p on p.analysis_id=m.analysis_id
 		where m.control_due<=$1 and (($5 and $6 and m.state='PENDING' and p.profile ? 'readerOpening') or d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4
@@ -127,7 +130,11 @@ func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence st
 		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))`+filter+`
 		order by m.control_due,m.analysis_id limit 1 for update of m skip locked
 	), claimed as (
-		update ouf_mcp.analysis_batch_mandate m set control_due=$3,control_fence=$2,
+		update ouf_mcp.analysis_batch_mandate m set
+			control_due=case when due.start_expiry>=0 and due.epoch<>'' then $3::timestamptz end,
+			control_fence=case when due.start_expiry>=0 and due.epoch<>'' then $2::uuid end,
+			state=case when (due.start_expiry<0 or due.epoch='') and m.state='PENDING' then 'HELD' else m.state end,
+			reason_code=case when due.start_expiry<0 or due.epoch='' then 'ANALYSIS_PROFILE_CHANGED' else m.reason_code end,
 			control_started=coalesce(control_started,$1),
 			control_attempts=least(due.ordinal,128)
 		from due where m.analysis_id=due.analysis_id returning m.*,due.epoch,due.receipt_only,due.start_expiry,due.ordinal
@@ -135,7 +142,7 @@ func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence st
 	select m.analysis_id,m.epoch,m.state,m.start_ref::text,m.start_binding,
 		coalesce(m.mandate_ref::text,''),coalesce(m.mandate_binding,''),m.command_key::text,m.generation,
 		m.control_started,m.ordinal,m.receipt_only,m.start_expiry
-	from claimed m`, args...).
+	from claimed m where m.control_fence is not null`, args...).
 		Scan(&job.AnalysisID, &job.Epoch, &m.State, &m.StartRef, &m.StartBinding, &m.Ref, &m.Binding,
 			&m.CommandKey, &m.Generation, &job.Started, &job.Attempts, &job.ReceiptOnly, &m.StartExpiresAtMs)
 	if errors.Is(err, pgx.ErrNoRows) {

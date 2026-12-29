@@ -308,7 +308,6 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.CheckCSVMeanings":   `Action*2 Due TableDraft*2 TableErrorCode executeTableReview mandateDecision`,
 	"analysis.meaningSearch":                  `Action mandateDecision`,
 	"analysis.TableDraft.lookupMeanings":      `TableDraft`,
-	"analysis.TableDraft.resolveMeanings":     `TableDraft`,
 	"analysis.Coordinator.CheckCSVRowRanges":  `Action*2 Due TableDraft*2 mandateDecision`,
 	"analysis.CSVTerms.collect":               `TableDraft`,
 	"analysis.TableDraft.linkedOptions":       `TableDraft`,
@@ -399,12 +398,17 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.ClaimBatchDecisionWork": `BatchWork`,
 	"postgres.extendBatchRoutePause":        `due_at*4 extendBatchRoutePause`,
 	"postgres.batchClaimHead":               `batchClaimHead due_at*5 mandate_not_before*2`,
-	"postgres.Store.claimBatchWork":         `BatchWork*16 batchClaimHead due_at*4 mandate_not_before readBatchStart`,
-	"postgres.Store.BatchDiscoveryReceipt":  `Due Observation*4 Result*2 owner_due`,
-	"postgres.Store.BeginBatchDispatch":     `BatchWork due_at*2 mandate_not_before`,
-	"postgres.Store.dispatchBatchAttempt":   `due_at`,
-	"postgres.Store.FinishBatchWork":        `BatchWork BatchWorkResult Decision Due*3 PauseRoute WaitReason*2 control_due due_at*2 extendBatchRoutePause`,
-	"postgres.finishBatchWorkSQL":           `due_at*2 mandate_not_before`,
+	// A refused checkpoint leaves the oldest-first queues without a lease.
+	// TestMandatedBatchSkipsBrokenHead, TestTableClaimTransientBackoffAndResume.
+	"postgres.Store.claimBatchWork":        `BatchWork*9`,
+	"postgres.prepareBatchClaim":           `BatchWork*14 batchClaimHead due_at*4 mandate_not_before*3 readBatchStart`,
+	"postgres.guardClaim":                  `TableErrorCode due_at semantic_due`,
+	"analysis.NextClaimRetry":              `Action retryBudget`,
+	"postgres.Store.BatchDiscoveryReceipt": `Due Observation*4 Result*2 owner_due`,
+	"postgres.Store.BeginBatchDispatch":    `BatchWork due_at*2 mandate_not_before`,
+	"postgres.Store.dispatchBatchAttempt":  `due_at`,
+	"postgres.Store.FinishBatchWork":       `BatchWork BatchWorkResult Decision Due*3 PauseRoute WaitReason*2 control_due due_at*2 extendBatchRoutePause`,
+	"postgres.finishBatchWorkSQL":          `due_at*2 mandate_not_before`,
 
 	// Merge summary and successor clocks | TestAttemptDecisionBoundary
 	"postgres.analysisSuccessorSQL":        `notBefore`,
@@ -444,7 +448,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.resumeTableReview":               `TableDraft semantic_due`,
 	"postgres.resubmitTableReview":             `TableDraft semantic_due`,
 	"postgres.resumeTableReviewAssessment":     `TableDraft semantic_due`,
-	"postgres.Store.ClaimTableReviewEffect":    `TableReviewJob*2 readTableHead semantic_due`,
+	"postgres.Store.ClaimTableReviewEffect":    `TableReviewJob*4 readTableHead semantic_due*2`,
 	"postgres.tableReviewFence":                `TableReviewJob TableWork`,
 	"postgres.Store.BeginTableReviewEffect":    `TableReviewJob`,
 	"postgres.Store.FinishTableReviewEffect":   `BlockCode Decision Due TableReviewJob semantic_due`,
@@ -456,8 +460,9 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.TableProfileSummary": `TableWork`,
 	"postgres.tableFence":                `TableWork`,
 	"postgres.Store.BeginTableDispatch":  `TableWork`,
-	"postgres.Store.ClaimTableWork":      `TableDraft TableWork*4 csvHead due_at*6 readBatchStart`,
-	"postgres.Store.FinishTableWork":     `BlockCode*2 Due*6 TableWork TableWorkResult due_at*9`,
+	"postgres.Store.ClaimTableWork":      `TableDraft TableWork*6 csvHead due_at*6 readBatchStart`,
+	"postgres.refreshTableQueue":         `due_at*3`,
+	"postgres.Store.FinishTableWork":     `BlockCode*2 Due*5 TableWork TableWorkResult due_at*5`,
 
 	// CSV snapshot and compare-and-swap | TestCSVPostgresProposalRestartAndCorrection
 	"postgres.csvCanSave":        `CSVRevision*2`,
@@ -553,7 +558,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.batchReviewEffect":          `BatchWork BatchWorkResult*7 batchEffectResult*3`,
 	"analysis.BatchWorker.runInteractive": `BatchWork ClaimBatchDecisionWork*2 ClaimBatchWork`,
 	"analysis.BatchWorker.runClaim":       `BatchWork Due FinishBatchWork batchBlock execute`,
-	"analysis.BatchWorker.execute":        `Action*5 BatchDiscoveryReceipt BatchWork BatchWorkResult*5 Code*3 DecideAttempt Decision*2 DecisionFromError Due*2 Observation*11 OwnerObservation Result batchBlock*11 batchBlocked batchCandidateResult batchDecision*2 batchDiscoveryResult batchPending call checkBatchMandate decisionEffect delay*4 dispatchMandate mandateFailure*2 ownerDecision published retryBudget*3`,
+	"analysis.BatchWorker.execute":        `Action*5 BatchDiscoveryReceipt BatchWork BatchWorkResult*6 Code*3 DecideAttempt Decision*2 DecisionFromError Due*2 Observation*11 OwnerObservation Result batchBlock*11 batchBlocked*2 batchCandidateResult batchDecision*2 batchDiscoveryResult batchPending batchPublishedSplit call checkBatchMandate decisionEffect delay*4 dispatchMandate mandateFailure*2 ownerDecision published retryBudget*3`,
 	"analysis.BatchWorker.call":           `BatchWork Call Result*3`,
 	"analysis.BatchWorker.published":      `Action*2 BatchWork*2 BatchWorkResult*3 Code*2 Decision Due Observation*3 OwnerObservation Result batchBlock*2 batchBlocked*3 batchDecision*2 batchPending*2 batchPublishedSplit*2 call delay dispatchMandate mandateFailure retryBudget*2`,
 	"analysis.batchPublishedSplit":        `BatchWork BatchWorkResult*3 batchBlocked batchPending`,
@@ -774,7 +779,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.ResolveTableAdoption":   `Action*3 BatchMandateError DecideAttempt*2 Decision*3 DecisionFromError Diagnosis*2 Observation Result*2 TableDraft TableReviewJob checkCSV executeTableReview ownerDecision readTableReceipt reviewRequestFor`,
 	"analysis.BatchWorker.ReconcileTableAdoption": `ResolveTableAdoption TableDraft`,
 	"analysis.BatchWorker.readTableReceipt":       `TableReviewJob callTableReview checkCSV`,
-	"analysis.BatchWorker.AssessTableTarget":      `Observation TableDraft callTableReview checkCSV csvAuthority`,
+	// TestColumnProposalRefusal checks the owner decision and signed unit.
+	"analysis.BatchStart.columnRefusal":      `BatchStart`,
+	"analysis.BatchWorker.AssessTableTarget": `Action Decision Observation*2 TableDraft callTableReview checkCSV csvAuthority`,
 
 	// Published mappings and Semantic pages | TestCSVReviewBatchPagePreservesDecision
 	"analysis.BatchWorker.currentTableCatalog":    `TableWork`,
@@ -796,7 +803,6 @@ var reviewedConsumers = map[string]string{
 	"analysis.finishTablePause":                 `DecideAttempt Decision*3 Observation Result SavedDue TableReviewJob`,
 	"analysis.reviewFailureCode":                `OwnerObservation`,
 	"analysis.tableEffectKey":                   `TableReviewJob`,
-	"analysis.tableReviewRequest":               `DecideAttempt TableReviewJob reviewRequestFor`,
 	"analysis.reviewRequestFor":                 `Action Decision TableReviewJob`,
 	"analysis.tableReviewCandidate":             `TableReviewJob`,
 	"analysis.tableReviewResponse":              `BatchWork TableReviewJob batchReviewEffect`,

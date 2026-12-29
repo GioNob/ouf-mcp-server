@@ -180,6 +180,24 @@ func TestDiscoveryBindsExistingTransportClaimOnlyOnExactPayload(t *testing.T) {
 	}
 }
 
+func TestClaimWaitReadExpiredNeverDispatches(t *testing.T) {
+	ctx, store, manifest := controlStore(t)
+	i := controlRequest(manifest, uuid.NewString()).Identity
+	scope := hash64(uuid.NewString())
+	now := time.Now().UTC()
+	for _, live := range []bool{false, true} {
+		if live {
+			if delay, err := store.ClaimWaitRead(ctx, i, scope, time.Minute, now.Add(time.Hour)); err != nil || delay != 0 {
+				t.Fatal("expired reference consumed a slot", delay, err)
+			}
+		}
+		// In the kernel only a strictly positive delay prevents a read.
+		if delay, err := store.ClaimWaitRead(ctx, i, scope, time.Minute, now.Add(-time.Hour)); err != nil || delay <= 0 {
+			t.Fatal("expired reference", live, delay, err)
+		}
+	}
+}
+
 func TestWaitAndStatusShareOrdinaryAdmission(t *testing.T) {
 	ctx, store, manifest := controlStore(t)
 	identity := controlRequest(manifest, uuid.NewString()).Identity

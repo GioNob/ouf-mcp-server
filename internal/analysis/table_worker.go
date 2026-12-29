@@ -339,18 +339,12 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		// Gateway also uses ARGUMENTS_INVALID for profile drift. The target
 		// and digest were built together by assessment. Check the signed
 		// file identity before treating a shape refusal as column-local.
-		if csv != nil && tool == TableAssess && len(job.Columns) == 1 && callErr == nil &&
-			obs.Status == http.StatusBadRequest && response.Problem != nil && response.Problem.Status == obs.Status &&
-			(response.Problem.Code == "ANALYSIS_ARGUMENTS_INVALID" || response.Problem.Code == "CSV_READER_PROOF_INVALID") {
-			profile, unit := job.Start.Profile.unitProfileRef(), csv.Pin.Unit
-			if profile != nil && *profile == unit && grant.UnitProfileRef != nil && *grant.UnitProfileRef == unit &&
-				grant.SchemaHash == strings.TrimPrefix(unit.SchemaHash, "sha256:") {
-				// The same rejected request shape would be used for every
-				// option. Keep prior assessments, without starting a new search.
-				state := col.State
-				state.Options = nil
-				return []TableWorkResult{RefuseCSVCandidate(csv, col.Ordinal, state, observed)}, nil
-			}
+		if tool == TableAssess && len(job.Columns) == 1 && callErr == nil && job.Start.columnRefusal(grant, obs.Status, response.Problem) {
+			// The same rejected request shape would be used for every
+			// option. Keep prior assessments, without starting a new search.
+			state := col.State
+			state.Options = nil
+			return []TableWorkResult{RefuseCSVCandidate(csv, col.Ordinal, state, observed)}, nil
 		}
 		// The mandate channel has no HUMAN bearer for Onboarding. Fence
 		// the failed read until a delegated call can prove a successor.
@@ -571,6 +565,16 @@ func (e unreadableProof) Unwrap() error { return e.error }
 // withoutVerdict reports a candidate that cannot be offered, for a reason of its own.
 func withoutVerdict(err error) bool {
 	return errors.As(err, new(definitionDiffers)) || errors.As(err, new(unreadableProof))
+}
+
+func (s BatchStart) columnRefusal(grant BatchStartBinding, status int, problem *orchestration.Problem) bool {
+	if s.CSV == nil || status != http.StatusBadRequest || problem == nil || problem.Status != status ||
+		(problem.Code != "ANALYSIS_ARGUMENTS_INVALID" && problem.Code != "CSV_READER_PROOF_INVALID") {
+		return false
+	}
+	profile, unit := s.Profile.unitProfileRef(), s.CSV.Pin.Unit
+	return profile != nil && *profile == unit && grant.UnitProfileRef != nil && *grant.UnitProfileRef == unit &&
+		grant.SchemaHash == strings.TrimPrefix(unit.SchemaHash, "sha256:")
 }
 
 func catalogConflict(obs orchestration.OwnerObservation) bool {

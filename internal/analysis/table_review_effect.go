@@ -274,11 +274,6 @@ func tableEffectKey(job TableReviewJob, stage, scope string) string {
 	return nonce.String()
 }
 
-func tableReviewRequest(job TableReviewJob, now time.Time) (string, map[string]any, string, bool, error) {
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeReview, PriorUnknown: job.Effect.Sent, Clock: func() time.Time { return now }})
-	return reviewRequestFor(job, now, d)
-}
-
 func reviewRequestFor(job TableReviewJob, now time.Time, decision orchestration.Decision) (tool string, args map[string]any, key string, mutation bool, err error) {
 	action := decision.Action()
 	reopening := action == orchestration.Lookup

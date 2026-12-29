@@ -30,6 +30,10 @@ func (l *recoveryLedger) MarkStaleAndClaim(context.Context, time.Time, time.Time
 	}
 	return []recovery.Candidate{l.candidate}, nil
 }
+func (l *recoveryLedger) HoldRecovery(context.Context, uuid.UUID, string) error {
+	panic("transient owner fault held permanently")
+}
+
 func (l *recoveryLedger) ApplyOwnerEvidence(_ context.Context, _ uuid.UUID, _ string, e recovery.OwnerEvidence) error {
 	l.applied = append(l.applied, e)
 	return nil

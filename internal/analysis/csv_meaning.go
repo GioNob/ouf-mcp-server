@@ -329,10 +329,6 @@ func lookupBatch(items []TableReviewItem) []TableItem {
 	return batch
 }
 
-func (d *TableDraft) resolveMeanings(search func(csvObject) ([]csvCatalogTerm, error)) []int {
-	return d.lookupMeanings(search, nil)
-}
-
 func (d *TableDraft) lookupMeanings(search func(csvObject) ([]csvCatalogTerm, error), exact func(PublishedMatch) (csvCatalogTerm, error)) []int {
 	cache := map[string]CSVMeaningText{}
 	for k, v := range d.RowClass.MeaningCache {

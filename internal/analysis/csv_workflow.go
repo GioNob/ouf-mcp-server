@@ -556,11 +556,6 @@ func (s BatchStart) CSVSuccessor(pin CSVPin) bool {
 	return sameCSVPin(pin, old)
 }
 
-func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) string {
-	summary := c.CSVPublishedSummary(ctx, i, practice, source, publication, canonical)
-	return summary.Link
-}
-
 // A summary belongs to this read only. Never checkpoint the URL or the notice.
 type CSVSummary struct {
 	VersionCounts *CSVVersionCounts

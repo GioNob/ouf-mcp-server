@@ -460,6 +460,12 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 		return err
 	}
 	j.CatalogChecks++
+	if err != nil {
+		f.Truncated = true
+		f.TextFallback = false
+		f.Checked++
+		return nil
+	}
 	if !f.TextFallback && c.retryAsText() {
 		f.TextFallback = true
 		return nil

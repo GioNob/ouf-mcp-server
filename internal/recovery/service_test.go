@@ -10,8 +10,14 @@ import (
 )
 
 type fakeStore struct {
+	held      []uuid.UUID
 	candidate Candidate
 	applied   []OwnerEvidence
+}
+
+func (f *fakeStore) HoldRecovery(_ context.Context, id uuid.UUID, _ string) error {
+	f.held = append(f.held, id)
+	return nil
 }
 
 func (f *fakeStore) MarkStaleAndClaim(context.Context, time.Time, time.Time, string, time.Duration, int) ([]Candidate, error) {
@@ -60,6 +66,31 @@ func TestUnavailableOwnerPreservesUnknown(t *testing.T) {
 		t.Fatalf("%+v %v", result, err)
 	}
 }
+
+type recoveryQueue struct {
+	fakeStore
+	expired bool
+}
+
+func (s *recoveryQueue) MarkStaleAndClaim(context.Context, time.Time, time.Time, string, time.Duration, int) ([]Candidate, error) {
+	return []Candidate{{AttemptID: uuid.New(), BackendRequestID: "bad"}, {AttemptID: uuid.New(), BackendRequestID: "good"}}, nil
+}
+
+func (s *recoveryQueue) ExpireUnknown(context.Context, time.Time, time.Time, int) (int, error) {
+	s.expired = true
+	return 0, nil
+}
+
+func TestInvalidEvidenceDoesNotStarveOtherClaims(t *testing.T) {
+	store := new(recoveryQueue)
+	w := service(&store.fakeStore, fakeOwner{e: OwnerEvidence{BackendRequestID: "good", Outcome: "SUCCEEDED"}})
+	w.Store = store
+	result, err := w.RunOnce(t.Context(), time.Now())
+	if !errors.Is(err, ErrInvalidOwnerEvidence) || len(store.held) != 1 || result.Reconciled != 1 || len(store.applied) != 1 || store.applied[0].BackendRequestID != "good" || !store.expired {
+		t.Fatal(result, err, store.expired)
+	}
+}
+
 func TestMismatchedEvidenceCannotResolveAttempt(t *testing.T) {
 	store := &fakeStore{candidate: Candidate{uuid.New(), "backend-1", "udp", "cap", "corr"}}
 	_, err := service(store, fakeOwner{e: OwnerEvidence{BackendRequestID: "other", Outcome: "SUCCEEDED"}}).RunOnce(context.Background(), time.Now())
