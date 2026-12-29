@@ -51,7 +51,17 @@ func isPollRead(in Invocation) bool {
 	case "ouf.managed-source.file.upload":
 		return in.Upload == nil && selector.HandoffID != ""
 	case "ouf.managed-source.preview":
-		return in.OperationClass == "READ" && selector.JobID != ""
+		if in.OperationClass != "READ" {
+			return false
+		}
+		if selector.JobID != "" {
+			return true
+		}
+		// Header confirmation rereads only the signed profile pair. Ordinary
+		// previews and paged/unit reads retain their own admission charge.
+		var profile map[string]string
+		return in.InternalWaitRead && json.Unmarshal(in.Arguments, &profile) == nil && len(profile) == 2 &&
+			uuid.Validate(profile["assetId"]) == nil && uuid.Validate(profile["profileId"]) == nil
 	case "ouf.managed-source.onboarding.read":
 		return in.OperationClass == "READ" && selector.SourceID != "" && selector.OnboardingVersionID != ""
 	case "ouf.semantic.proposal.read":

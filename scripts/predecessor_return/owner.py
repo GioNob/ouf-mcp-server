@@ -1,6 +1,7 @@
 """Loopback-only Authorization and Gateway fixtures for the D-080 database test."""
 
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os

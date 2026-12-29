@@ -256,7 +256,7 @@ func positiveSchema(o Object) bool {
 	return true
 }
 func HeaderPending(o Object) bool {
-	if negativeHeader(o) || !profileDigest(o) {
+	if negativeHeader(o) || o["format"] == "CSV" && (o["reasonCode"] == "HUMAN_DECISION_PENDING" || o["reasonCode"] == "WAIT_DEADLINE_EXPIRED") || !profileDigest(o) {
 		return true
 	}
 	meta, _ := o["metadata"].(Object)
@@ -358,6 +358,42 @@ func isProfile(o Object) bool {
 		}
 	}
 	return o["columns"] != nil && o["analysisId"] == nil
+}
+
+// ProfileRead accepts only the configured THS page for this exact pair.
+// The owner's next.arguments is a selector, never a public wait credential.
+func ProfileRead(o, request Object, base string) Object {
+	out := Profile(o)
+	if o["format"] != "CSV" || o["headerConfirmationRequired"] != true || o["actor"] != "HUMAN_THS" ||
+		out["waitUntil"] == nil || out["profileVersion"] == nil {
+		return out
+	}
+	switch out["workflowState"] {
+	case "PROFILE_AVAILABLE", "PROFILE_COLUMNS", "SUCCEEDED":
+	default:
+		return out
+	}
+	if o["reasonCode"] != "HUMAN_DECISION_PENDING" && o["reasonCode"] != "WAIT_DEADLINE_EXPIRED" {
+		return out
+	}
+	asset, _ := out["assetId"].(string)
+	profile, _ := out["profileId"].(string)
+	if asset == "" || profile == "" || request["assetId"] != nil && request["assetId"] != asset ||
+		request["profileId"] != nil && request["profileId"] != profile ||
+		o["resultRef"] != nil && o["resultRef"] != profile || request["jobId"] != nil && out["jobId"] != request["jobId"] {
+		return nil
+	}
+	link, _ := o["reviewUrl"].(string)
+	u, err := url.Parse(link)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawPath != "" ||
+		u.Path != "/trusted-human/managed-files/" || link != base+"?assetId="+asset+"&profileId="+profile {
+		return out
+	}
+	out["reviewUrl"], out["actor"], out["reasonCode"] = link, o["actor"], o["reasonCode"]
+	if actions, ok := o["allowedActions"].([]any); ok && len(actions) == 2 && actions[0] == "WAIT_HUMAN_REVIEW" && actions[1] == "READ_AGAIN" {
+		out["allowedActions"] = actions
+	}
+	return out
 }
 
 func Profile(o Object) Object {

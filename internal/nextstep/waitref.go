@@ -23,6 +23,8 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
+const CSVHeaderWait = "CSV_HEADER_CONFIRMATION_REQUIRED"
+
 type WaitRef struct {
 	ResumeCall     bool          `json:"br,omitempty"`
 	Since          int64         `json:"z,omitempty"`
@@ -165,6 +167,11 @@ func Resource(obs Object) string {
 func (r WaitRef) MatchesResource(obs Object) bool {
 	if obs == nil {
 		return false
+	}
+	if r.Reason == CSVHeaderWait {
+		// Header confirmation changes neither the profile ID nor its version.
+		return obs["format"] == "CSV" && obs["assetId"] == r.Args["assetId"] &&
+			obs["profileId"] == r.Args["profileId"] && fmt.Sprint(obs["profileVersion"]) == r.Version
 	}
 	if r.Incident != "" && obs["incidentKey"] != r.Incident {
 		return false
@@ -312,7 +319,7 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		}
 	} else {
 		link, _ = get(obs, nil, "currentChallenge.reviewUrl|reviewUrl|approvalPath").(string)
-		if r.Decision == "CHOOSE_FILE" {
+		if r.Decision == "CHOOSE_FILE" && r.Reason != CSVHeaderWait {
 			link, _ = obs["pickerUrl"].(string)
 		}
 	}
@@ -340,6 +347,9 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		return blocked
 	}
 	version := Version(obs)
+	if r.Reason == CSVHeaderWait {
+		version = fmt.Sprint(obs["profileVersion"])
+	}
 	if r.Action == "BLOCKED" {
 		return manual(r.Reason, r.Message)
 	}
@@ -537,7 +547,9 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 		return ref.Block("WAIT_DEADLINE_EXPIRED", "Rileggi lo stato dell’analisi alla scadenza della finestra.")
 	}
 	ref.NotBefore = due.UTC().Format(time.RFC3339Nano)
-	ref.Deadline = expiry.UTC().Format(time.RFC3339Nano)
+	if previous, err := time.Parse(time.RFC3339Nano, ref.Deadline); err != nil || !previous.Equal(expiry) {
+		ref.Deadline = expiry.UTC().Format(time.RFC3339Nano)
+	}
 	args := ref.Args
 	if ref.ArgsHash != "" && !PrivateArguments(args) {
 		ref.Args = nil
@@ -661,6 +673,10 @@ func (r WaitRef) Next(token string) Object {
 		if at, err := time.Parse(time.RFC3339Nano, r.NotBefore); err == nil {
 			s["pollAfterSeconds"] = int(max(time.Until(at), 0).Round(time.Second) / time.Second)
 		}
+	}
+	if r.Reason == CSVHeaderWait {
+		s["actor"] = "HUMAN_THS"
+		s["userMessage"] = "Controlla in OUF che la prima riga del CSV contenga solo nomi di colonne."
 	}
 	if r.Decision == "ENTER_SOURCE_CREDENTIAL" {
 		s["userMessage"] = "Apri il form autenticato della THS e inserisci lì la credenziale. Non incollarla in chat."

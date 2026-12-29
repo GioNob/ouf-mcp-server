@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/format"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
@@ -34,6 +36,29 @@ func historical(predecessor, version string) *manifest.Snapshot {
 		panic("unexpected historical manifest: " + old.Version)
 	}
 	return &old
+}
+
+// Pair each feature and publication variant with the identical snapshot
+// immediately before CSV header waits. Historical snapshots stay untouched.
+var headerPairs [][2]string
+
+func headerChecksums(m *manifest.Snapshot) [3]string {
+	before := *m
+	before.Capabilities = slices.Clone(m.Capabilities)
+	before.NextPolicies = maps.Clone(m.NextPolicies)
+	for _, name := range []string{"profile", "preview"} {
+		p := before.NextPolicies[name]
+		if p.Rules[0].Reason != "CSV_HEADER_CONFIRMATION_REQUIRED" {
+			panic("missing header wait")
+		}
+		p.Rules = p.Rules[1:]
+		before.NextPolicies[name] = p
+	}
+	old, current := batchChecksums(&before), batchChecksums(m)
+	for i, sum := range current {
+		headerPairs = append(headerPairs, [2]string{sum, old[i]})
+	}
+	return old
 }
 
 func batchChecksums(m *manifest.Snapshot) [3]string {
@@ -66,25 +91,28 @@ func main() {
 	if m.Version != "1.23.0-source-api-schema-change-v1" || m.PredecessorVersion != "1.21.0-extraction-unit-batch-v1" {
 		panic("unexpected analysis baseline")
 	}
-	current := batchChecksums(m)
+	current := headerChecksums(m)
 	staged, err := manifest.Load()
 	if err != nil {
 		panic(err)
 	}
 	activateSourceAPI(staged, false)
-	conversation := batchChecksums(staged)
+	conversation := headerChecksums(staged)
 	active, err := manifest.Load()
 	if err != nil {
 		panic(err)
 	}
 	activateSourceAPI(active, true)
-	released := batchChecksums(active)
+	released := headerChecksums(active)
 	previousBatch := func(commit string, activation int) [3]string {
 		prior := historical(commit, m.Version)
 		if activation > 0 {
 			activateSourceAPI(prior, activation == 2)
 		}
 		return batchChecksums(prior)
+	}
+	if current != previousBatch("7bc39d1bfc1ff104a60dbbcbf5bb795b6ba77ccb", 0) {
+		panic("unexpected change outside the CSV header rules")
 	}
 	const beforeCompactAsset = "085611c93fe0a81dd4a33dcb8a32bb549647fab1"
 	dt7BeforeAsset, dt7BeforeAssetConversation, dt7BeforeAssetReleased := previousBatch(beforeCompactAsset, 0), previousBatch(beforeCompactAsset, 1), previousBatch(beforeCompactAsset, 2)
@@ -126,6 +154,19 @@ func AnalysisPredecessor(current string) string {
 
 // AnalysisManifests lists only approved ancestors for the same batch publication state.
 func AnalysisManifests(current string) []string {
+	if prior := beforeHeader[current]; prior != "" {
+		// Keep the deployed write fence in slot one. Only the exact prior
+		// variant and the matching upgrades of its ancestors are readable.
+		old := AnalysisManifests(prior)
+		out := []string{current, old[1], prior}
+		for _, ancestor := range old[2:] {
+			if upgraded := withHeader[ancestor]; upgraded != "" {
+				out = append(out, upgraded)
+			}
+			out = append(out, ancestor)
+		}
+		return out
+	}
 	switch current {
 `, m.Version)
 	add := func(sum string, ancestors []string) {
@@ -214,7 +255,7 @@ func AnalysisManifests(current string) []string {
 			if activation > 0 {
 				activateSourceAPI(candidate, activation == 2)
 			}
-			sums := batchChecksums(candidate)
+			sums := headerChecksums(candidate)
 			if v2 == "true" {
 				predecessors := [][3]string{oldCSV[activation], beforeDataset[activation], beforePracticeProposals[activation]}
 				if variant.local == "true" {
@@ -250,7 +291,7 @@ func AnalysisManifests(current string) []string {
 				if variant.local == "true" {
 					offset += 2
 				}
-				for i, sum := range batchChecksums(live) {
+				for i, sum := range headerChecksums(live) {
 					prior := beforeMeaning[offset][i]
 					previous := beforeReopen[offset/2][i]
 					source += fmt.Sprintf("\tcase %q:\n\t\treturn []string{current,%q}\n", previous, prior)
@@ -277,8 +318,8 @@ func AnalysisManifests(current string) []string {
 					if activation > 0 {
 						activateSourceAPI(automatic, activation == 2)
 					}
-					vocabulary := batchChecksums(automatic)
-					for i, sum := range batchChecksums(extended) {
+					vocabulary := headerChecksums(automatic)
+					for i, sum := range headerChecksums(extended) {
 						source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", vocabulary[i], sum)
 						parent := sums[i]
 						if flags[1] == "true" {
@@ -324,6 +365,19 @@ func AnalysisCSVWriteManifest(current string) string {
 		source += fmt.Sprintf("\tcase %q:\n\t\treturn %q\n", sum, service[i])
 	}
 	source += "\t}\n\treturn AnalysisPredecessor(current)\n}\n"
+	source += "\nvar beforeHeader = map[string]string{\n"
+	for _, pair := range headerPairs {
+		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])
+	}
+	source += `}
+var withHeader = func() map[string]string {
+	upgrades := make(map[string]string, len(beforeHeader))
+	for current, previous := range beforeHeader {
+		upgrades[previous] = current
+	}
+	return upgrades
+}()
+`
 	sourceBytes, err := format.Source([]byte(source))
 	if err != nil {
 		panic(err)

@@ -105,7 +105,9 @@ func NewGovernedHTTPHandlerWithFilePicker(logger *slog.Logger, service *orchestr
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/trusted-human/managed-files/" {
 		return nil, fmt.Errorf("invalid first-party managed-file picker URL")
 	}
-	return newHTTPHandlerWithPicker(logger, service, pickerURL)
+	picker := *service
+	picker.PickerURL = pickerURL
+	return newHTTPHandlerWithPicker(logger, &picker, pickerURL)
 }
 
 func newHTTPHandlerWithPicker(logger *slog.Logger, service *orchestration.Service, pickerURL string) (http.Handler, error) {
@@ -143,7 +145,7 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 	if manifest.CodelistDoubtsEnabled() {
 		instructions += "All’inizio di una conversazione chiama una sola volta source.values.doubts.read con view NOTICE. Se notice è true riporta l’avviso in una frase e prosegui con la richiesta. Se è false non parlarne. "
 	}
-	instructions += "Per aggiornare l’elenco con un CSV (anche «voglio aggiornare l’elenco») chiama source.file.upload e mostra il link di caricamento. La gestione dei dati pubblicati riguarda solo la pubblicazione su internet. Chiudi ogni messaggio guidato con la sola riga Adesso: già pronta in next.userMessage, copiata alla lettera. Non aggiungere altre azioni. Con WAIT_BACKGROUND mostra il messaggio e concludi subito il turno. Solo quando la persona chiede «come va?» esegui la lettura indicata o rileggi lo stato della pratica e segui il nuovo next. Per BLOCKED spiega la causa indicata. Quando una risposta contiene un link per la persona, rispondi subito con il link per intero e concludi il turno: non chiamare altri strumenti, neanche ouf.wait. Quando la persona scrive «fatto» riprendi dal passo indicato da next. Senza link da mostrare segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti, senza chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
+	instructions += "Per aggiornare l’elenco con un CSV (anche «voglio aggiornare l’elenco») chiama source.file.upload e mostra il link di caricamento. La gestione dei dati pubblicati riguarda solo la pubblicazione su internet. Chiudi ogni messaggio guidato con la sola riga Adesso: già pronta in next.userMessage, copiata alla lettera. Non aggiungere altre azioni. Con WAIT_BACKGROUND mostra il messaggio e concludi subito il turno. Solo quando la persona chiede «come va?» esegui la lettura indicata o rileggi lo stato della pratica e segui il nuovo next. Per BLOCKED spiega la causa indicata. Con CSV_HEADER_CONFIRMATION_REQUIRED mostra subito il messaggio con il link completo per confermare la prima riga del CSV e chiama ouf.wait con next.arguments nello stesso turno, senza aspettare una risposta in chat. Ripeti ouf.wait senza ripetere il link finché l’attesa continua, poi segui il nuovo next. Per gli altri link per la persona, rispondi subito con il link per intero e concludi il turno: non chiamare altri strumenti, neanche ouf.wait. Quando la persona scrive «fatto» riprendi dal passo indicato da next. Senza link da mostrare segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti, senza chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
 	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
 	var installationKey []byte
 	if service != nil {
@@ -185,9 +187,7 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 				if index < 0 {
 					return nil, fmt.Errorf("missing governed handoff emission")
 				}
-				picker := *service
-				picker.PickerURL = pickerURL
-				registerPickerUploadTool(server, snapshot.Capabilities[index], &picker)
+				registerPickerUploadTool(server, snapshot.Capabilities[index], service)
 				registerPickerHandoffStatusTool(server, capability, service)
 			} else if service != nil && originProbe {
 				registerHostOriginProbe(server, capability.InputSchema)

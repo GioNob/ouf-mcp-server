@@ -353,6 +353,10 @@ func Guide(next Object) {
 			}
 		}
 	case "WAIT_FOR_HUMAN":
+		if next["reasonCode"] == CSVHeaderWait {
+			turn = "apri il link e conferma la prima riga. Riparto da solo."
+			break
+		}
 		turn = "rispondi qui a questa domanda sulla pratica"
 		if link != "" {
 			task := "la scelta nella pagina"

@@ -110,6 +110,17 @@ func formatSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	if q.View != "UNIT" && q.View != "UNITS" {
 		return body, nil
 	}
+	// The owner replaces a CSV page with a receipt until the header is confirmed.
+	// Only the checked receipt from the file boundary may omit page metadata.
+	if !api {
+		var receipt struct {
+			HeaderConfirmationRequired bool
+			ReviewURL, ProfileID       string
+		}
+		if json.Unmarshal(body, &receipt) == nil && receipt.HeaderConfirmationRequired && receipt.ReviewURL != "" && receipt.ProfileID == q.ProfileID {
+			return body, nil
+		}
+	}
 	var meta struct {
 		ProfileVersion int
 		HasMore        *bool

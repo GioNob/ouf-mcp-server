@@ -714,7 +714,13 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
-	if !failed && (c.NextPolicy == "profile" || c.NextPolicy == "preview") && analysis.HeaderPending(obs) {
+	// Only an explicit human wait may precede the header privacy barrier.
+	// Older owners and unconfirmed sheets still need manual confirmation.
+	if !failed && (c.NextPolicy == "profile" || c.NextPolicy == "preview") && analysis.HeaderPending(obs) &&
+		(len(policy.Rules) == 0 || policy.Rules[0].Action != "WAIT_FOR_HUMAN" || !matches(policy.Rules[0].When, obs, input)) {
+		if obs["reasonCode"] == "WAIT_DEADLINE_EXPIRED" {
+			return ManualBlock("WAIT_DEADLINE_EXPIRED", "L’attesa automatica è terminata. Se il file è ancora disponibile, puoi controllarlo in OUF.", "HUMAN_THS")
+		}
 		msg := "Conferma le intestazioni nella pagina di caricamento di ouf prima di continuare."
 		if obs["format"] == "XLSX" || obs["unitKind"] == "SHEET" || obs["units"] != nil {
 			msg = "Seleziona il foglio e conferma le intestazioni nella scheda THS. Riprendi dal nuovo profilo CSV della tabella."

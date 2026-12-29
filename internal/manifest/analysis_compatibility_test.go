@@ -7,6 +7,27 @@ import (
 
 const servicePredecessorActive = "a5daebe093a64669ccd8213a5222f0e7488c2278b6b0614ac29e2db449b3a1e6"
 
+func TestHeaderWaitKeepsMatchingAnalysisHistory(t *testing.T) {
+	for current, previous := range beforeHeader {
+		if withHeader[previous] != current || AnalysisPredecessor(previous) == "" ||
+			AnalysisCSVWriteManifest(current) != AnalysisCSVWriteManifest(previous) {
+			t.Fatal("changed write fence or ambiguous variant", current)
+		}
+		old := AnalysisManifests(previous)
+		seen := AnalysisManifests(current)
+		for _, ancestor := range old {
+			if !slices.Contains(seen, ancestor) {
+				t.Fatal("lost prior practice", current, ancestor)
+			}
+		}
+		for _, sum := range seen {
+			if prior := beforeHeader[sum]; prior != "" && !slices.Contains(old, prior) {
+				t.Fatal("unrelated variant", current, sum)
+			}
+		}
+	}
+}
+
 func TestCSVLocalManifest(t *testing.T) {
 	t.Setenv(RowModelSetting, "true")
 	t.Setenv(RowModelV2Setting, "true")
@@ -29,7 +50,7 @@ func TestCSVLocalManifest(t *testing.T) {
 			if sum == historical || !slices.Contains(AnalysisManifests(sum), historical) || AnalysisCSVWriteManifest(sum) != AnalysisCSVWriteManifest(historical) {
 				t.Fatal(sum)
 			}
-		} else if sum != "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92" || !slices.Contains(AnalysisManifests(sum), historical) {
+		} else if sum != "1302b96a0c9ccf968024097128e7c89be016395a8bcaf6699f7ecf2bf8803ff8" || !slices.Contains(AnalysisManifests(sum), "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92") || !slices.Contains(AnalysisManifests(sum), historical) {
 			t.Fatal("disabled", sum)
 		}
 	}

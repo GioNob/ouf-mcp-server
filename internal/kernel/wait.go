@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strconv"
@@ -592,7 +593,7 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 		if !time.Now().Before(exp) {
 			return expired(last)
 		}
-		if ctx.Err() == context.Canceled || time.Now().Before(until) || !machine && last == nil && due.Before(until) {
+		if ctx.Err() == context.Canceled || time.Now().Before(until) || !machine && ref.Reason != nextstep.CSVHeaderWait && last == nil && due.Before(until) {
 			return stop("WAIT_OBSERVATION_UNAVAILABLE")
 		}
 		if ref.URL == "" && batchReview || refreshLink() && !time.Now().Before(due) {
@@ -726,6 +727,31 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				if code, ok := body["code"].(string); ok && nextstep.AdmissionWindowCode(code) {
 					return windowRefusal(result)
 				}
+				if ref.Reason == nextstep.CSVHeaderWait {
+					// Keep the signed profile version and cutoff across an outage.
+					// A new machine poll would lose both.
+					status, _ := strconv.Atoi(fmt.Sprint(body["Status"]))
+					if status == 404 || status == 410 || status == 409 {
+						return stop("WAIT_RESOURCE_CHANGED")
+					}
+					if orchestration.ExchangeTransient(status, nil) && body["retryable"] != false || status == 0 && body["retryable"] == true {
+						gate := orchestration.DecideAttempt(orchestration.AttemptEvent{
+							Operation: orchestration.Budget, Clock: time.Now, Number: ref.Attempt + 1,
+							Limit: analysis.MaxRetryAttempts, Deadline: exp,
+						})
+						if gate.Action() == orchestration.Stop {
+							return stop(orchestration.AttemptBudgetCode)
+						}
+						now := time.Now()
+						delay := nextstep.RetryWait(ref.Attempt)
+						due, ok := orchestration.OwnerDue(body, now, now.Add(delay+rand.N(delay/5)), "")
+						if !ok {
+							return stop("RETRY_WINDOW_UNAVAILABLE")
+						}
+						ref.Attempt++
+						return waitResult(false, last, w.signer.Postpone(binding, ref, due, exp))
+					}
+				}
 				if machine && summaryInput(ref.Read, ref.Args) && (!batch || body["code"] == analysis.ErrExpired.Error()) {
 					// The typed continuation retains the owner-clock check for validation.
 					structured, _ := result.StructuredContent.(nextstep.Object)
@@ -787,6 +813,16 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 			if !ref.MatchesResource(obs) {
 				return stop("WAIT_RESOURCE_CHANGED")
 			}
+			headerPending := ref.Reason == nextstep.CSVHeaderWait && analysis.HeaderPending(obs)
+			if ref.Reason == nextstep.CSVHeaderWait {
+				if headerPending {
+					if obs["reviewUrl"] != ref.URL || obs["waitUntil"] == nil {
+						return stop("WAIT_RESOURCE_CHANGED")
+					}
+				} else if obs["reasonCode"] != "PROFILE_READY" || obs["workflowState"] != "PROFILE_AVAILABLE" || obs["columns"] == nil || obs["schemaHash"] == nil {
+					return stop("WAIT_OBSERVATION_UNAVAILABLE")
+				}
+			}
 			if ref.Decision == "CHOOSE_FILE" && obs["legacy"] != true && obs["waitUntil"] != nil {
 				ownerEnd, err := time.Parse(time.RFC3339Nano, fmt.Sprint(obs["waitUntil"]))
 				if err != nil || !ownerEnd.Equal(exp) {
@@ -808,6 +844,9 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				version = nextstep.PollVersion(obs)
 			}
 			changed := version != ref.Version || stateChanged || invalidHandoff
+			if ref.Reason == nextstep.CSVHeaderWait {
+				changed = !headerPending
+			}
 			pendingPicker := ref.Decision == "CHOOSE_FILE" && (!changed || state == "PENDING" && !invalidHandoff)
 			if !machine && (!changed || pendingPicker) {
 				at, valid := orchestration.OwnerDue(obs, time.Now(), time.Time{}, "")

@@ -66,6 +66,11 @@ func projectFileResponse(in Invocation, r GatewayResponse, pickerURL string) Gat
 			out = fileprivacy.Handoff(o, pickerURL)
 		case "ouf.onboarding.revision.prepare", "ouf.onboarding.revision.read":
 			out = fileprivacy.Revision(o, fileprivacy.Decode(in.Arguments))
+		case "ouf.managed-source.preview", "ouf.managed-source.file.profile":
+			if pickerURL == "" {
+				pickerURL = TableReviewOrigin() + "/trusted-human/managed-files/"
+			}
+			out = fileprivacy.ProfileRead(o, fileprivacy.Decode(in.Arguments), pickerURL)
 		default:
 			out = fileprivacy.Profile(o)
 		}
