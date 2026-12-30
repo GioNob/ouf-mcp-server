@@ -45,7 +45,7 @@ func liveID(id string) bool { return CanonicalUUID(id) && id != uuid.Nil.String(
 // The Row Model opening binds this digest, not a UUID.
 var batchDigest = regexp.MustCompile("^[0-9a-f]{64}$")
 
-var meaningWord = regexp.MustCompile("^\\p{L}+(?:_\\p{L}+)*$")
+var meaningWord = regexp.MustCompile(`^\p{L}+(?:_\p{L}+)*$`)
 
 func validMeaningTerms(terms, classes []string) bool {
 	if len(terms) == 0 || classes == nil {
