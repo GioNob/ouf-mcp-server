@@ -228,10 +228,10 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVPipeline.batchRowStep": `TableDraft`,
 	"analysis.CSVPipeline.checkRows":    `TableDraft`,
 	// TestGatewayCSVRestart: a reduced lookup reads its pin after the saved wait.
-	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call csvPin ownerDecision`,
+	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call ownerDecision`,
 	"orchestration.Decision.CSVWait":      `Decision State`,
 	"analysis.CSVPipeline.columnFailures": `Action*2 Code DecideAttempt Due*4 Result Slow TableErrorCode`,
-	"analysis.Coordinator.refreshColumns": `Due TableDraft csvPin`,
+	"analysis.Coordinator.refreshColumns": `Due TableDraft`,
 	"analysis.Coordinator.advanceColumns": `AssessTableTarget Due TableDraft csvAuthority`,
 	// Reader selection uses the locked plan, and a type refusal schedules
 	// the retained text target. PlanOffer only projects the plan.
@@ -316,7 +316,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.csvSentPage":       `Action BatchStart CSVObserve CSVRevision DecisionFromError Due batchReadFailure*2`,
 	"nextstep.Engine.CSVSentWait":             `"notBefore"`,
 	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
-	"postgres.Store.SaveCSVCatalogCheck":      `Due*5 TableDraft csvHead due_at*4 readTableHead`,
+	"postgres.Store.SaveCSVCatalogCheck":      `CSVRevision Due*5 TableDraft csvHead due_at*5 readTableHead`,
 	"postgres.Store.SaveCSVMeanings":          `TableDraft csvHead due_at*4 readTableHead`,
 	"postgres.Store.SaveCSVRowRanges":         `TableDraft`,
 	"nextstep.csvConfirmed":                   `CSVRevision`,
@@ -618,8 +618,19 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.NextRevision": `CSVRevision`,
 	// A target is an owner request, consumed under the draft fence. The
 	// worker uses ownerDecision and the existing delivery/reconciliation ledger.
-	"analysis.CSVRevision.followCard":          `CSVRevision`,
-	"analysis.Coordinator.followTargets":       `Action BuildCSV CSVRevision*2 CSVStep Due*8 OwnerObservation SaveCSV*2 TableDraft csvAuthority csvPin ownerDecision`,
+	"analysis.CSVRevision.followCard": `CSVRevision`,
+	// TestTargetSelectiveReuse and TestTargetMandateWake: one assessment
+	// admission per proof and one authenticated turn per persisted wakeup.
+	"analysis.Coordinator.columnPin":           "BatchStart VerifyTableMandate csvPin",
+	"httpclient.BatchMandateClient.CSVTarget":  "post",
+	"analysis.CSVRevision.reuseAdvanced":       "CSVRevision*2",
+	"analysis.Coordinator.advanceReuse":        "CSVRevision TableDraft",
+	"analysis.Coordinator.reuseProof":          "Action BatchMandateError Decision*2 Observation TableDraft callTableReview",
+	"analysis.CSVRevision.ReusedDisposition":   "CSVRevision TableDraft",
+	"analysis.CSVRevision.wakeRequest":         "CSVRevision",
+	"analysis.BatchWorker.runSavedTarget":      "Action DecideAttempt Decision Due Result mandateDecision",
+	"analysis.BatchWorker.resumeTarget":        "CSVSnapshot Due*2 ObserveOwner VerifyTableMandate attemptFailure ownerDecision",
+	"analysis.Coordinator.followTargets":       `Action BuildCSV CSVRevision*2 CSVStep Due*9 OwnerObservation SaveCSV*2 TableDraft csvAuthority ownerDecision`,
 	"analysis.Coordinator.deliverTargetStop":   `Action*2 BatchMandateError CSVRevision*2 DecideAttempt Diagnosis*2 Due*5 Observation TableDraft csvAuthority*2`,
 	"analysis.Coordinator.currentTargets":      `BatchStart CSVRevision`,
 	"analysis.Coordinator.targetFit":           `AssessTableTarget TableDraft executeTableReview*2 published`,

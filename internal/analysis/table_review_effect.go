@@ -68,9 +68,11 @@ func (w BatchWorker) RunTableReviewEffects(ctx context.Context, logger *slog.Log
 			}
 		}
 		if links != nil && ctx.Err() == nil {
-			return w.runCSVLink(ctx, links)
+			if worked, err := w.runCSVLink(ctx, links); worked || err != nil {
+				return worked, err
+			}
 		}
-		return false, nil
+		return w.runSavedTarget(ctx)
 	}, 1)
 }
 

@@ -29,12 +29,14 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 		return err
 	}
 	correction := head.Start.CSV.ReviewMeanings() && state == "CHANGES_REQUESTED"
+	var targets *analysis.CSVRevision
 	if check := d.CatalogCheck; check != nil && check.TargetRequest != "" {
 		origin, e := csvHead(ctx, tx, id)
 		if e != nil {
 			return e
 		}
-		if !correction || origin == nil || origin.MeaningTargets == nil || origin.Serial != check.TargetSerial || origin.MeaningTargets.RequestID != check.TargetRequest || origin.TargetStop != "" || b == nil || b.Pin.Catalog.PublicationSetID != origin.MeaningTargets.PublicationSetID {
+		targets = origin
+		if !correction || origin == nil || origin.MeaningTargets == nil || origin.Serial != check.TargetSerial || origin.MeaningTargets.RequestID != check.TargetRequest || origin.TargetHeld || origin.TargetStop != "" || b == nil || b.Pin.Catalog.PublicationSetID != origin.MeaningTargets.PublicationSetID {
 			return analysis.ErrConflict
 		}
 	}
@@ -78,6 +80,16 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 			state := item.Search.RepinCSV(item, b.Pin)
 			if item.Ordinal == d.CatalogCheck.Ordinal {
 				state.Attempts = max(d.CatalogCheck.Attempts, state.Attempts)
+			}
+			if targets != nil {
+				if v, ok := targets.ReusedDisposition(head, item, *b, time.Now()); ok {
+					state.Options, state.Sources = nil, nil
+					state.Assessments = append([]analysis.TableCandidate{*v.Preferred}, v.Alternatives...)
+					if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$3,disposition=$4,due_at=null where analysis_id=$1 and ordinal=$2`, id, item.Ordinal, state, v); err != nil {
+						return err
+					}
+					continue
+				}
 			}
 			if correction && item.Disposition.Kind == "OPEN" && item.Disposition.ReasonCode != "EVIDENCE_PENDING" {
 				// There is no proof to renew. A correction searches again only

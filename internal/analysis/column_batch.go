@@ -1,12 +1,23 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
+
+// Check the signed generation immediately before obtaining the detached pin.
+func (c Coordinator) columnPin(ctx context.Context, i orchestration.Identity, sum string, s BatchStart) (CSVPin, error) {
+	if err := VerifyTableMandate(ctx, s); err != nil {
+		return CSVPin{}, err
+	}
+	return c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
+}
 
 const (
 	columnRule     = "D187-v1"

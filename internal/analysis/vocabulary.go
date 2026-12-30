@@ -26,7 +26,7 @@ type CodelistScheme struct {
 // Validate Semantic's original FIT (including its terms) before applying
 // local eligibility. Offers can only originate in the bound evidence.
 func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int, name string, source *PublishedMatch, now time.Time) bool {
-	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &c.TableAssessment) != nil || !validTableAssessment(c.TableAssessment, now) || c.Codelist != nil && (c.Codelist.Automatic || c.Codelist.Schemes != nil || c.Codelist.Truncated || c.Codelist.OmittedSchemes != 0 || c.Codelist.Notice != "") {
+	if !ValidEvidenceJSON(raw) || previewObject(raw)["reuse"] != nil || json.Unmarshal(raw, &c.TableAssessment) != nil || !validTableAssessment(c.TableAssessment, now) || c.Codelist != nil && (c.Codelist.Automatic || c.Codelist.Schemes != nil || c.Codelist.Truncated || c.Codelist.OmittedSchemes != 0 || c.Codelist.Notice != "") {
 		return false
 	}
 	if b != nil && b.Pin.TypedColumns != nil && c.Verdict == "FIT" {

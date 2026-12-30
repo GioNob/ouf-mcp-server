@@ -74,7 +74,7 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 			}
 			window.remaining--
 			c := Coordinator{Manifest: w.Manifest, Service: w.Service}
-			pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
+			pin, err := c.columnPin(ctx, i, sum, s)
 			if err != nil {
 				return nil, err
 			}
@@ -317,7 +317,7 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error, ordinals ...in
 
 func (c Coordinator) refreshColumns(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (bool, error) {
 	p := d.RowClass.Pipeline
-	pin, err := c.csvPin(ctx, i, d.Start.Profile, d.Start.Epoch, sum, d.Start)
+	pin, err := c.columnPin(ctx, i, sum, d.Start)
 	if err != nil {
 		return false, err
 	}

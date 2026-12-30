@@ -36,8 +36,9 @@ type targetWorkerStore struct {
 }
 
 func TestTargetWorkerDelivery(t *testing.T) {
-	for _, renew := range []bool{false, true} {
-		t.Run(map[bool]string{false: "current", true: "successor"}[renew], func(t *testing.T) {
+	for _, mode := range []string{"current", "successor", "selective"} {
+		t.Run(mode, func(t *testing.T) {
+			renew := mode != "current"
 			o := newCardOwner(t, false)
 			if renew {
 				o.publish()
@@ -57,12 +58,39 @@ func TestTargetWorkerDelivery(t *testing.T) {
 				t.Fatal("chat consumed request", err)
 			}
 			o.paths = nil
+			probes := 0
+			bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
+			send := bridge.execute
+			bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if req.CapabilityID == "ouf.semantic.discovery.assess" && previewObject(req.Arguments)["previousProof"] != nil {
+					probes++
+					if mode == "selective" {
+						args := previewObject(req.Arguments)
+						n, _ := args["target"].(csvObject)["ordinal"].(json.Number).Int64()
+						d := o.store.draft
+						old := reuseChoices(d.RowClass, o.store.items[n]).Preferred
+						if n != 1 {
+							return liveResponse(csvObject{"reuse": csvObject{"reusable": false, "reason": "REVISION_CHANGED"}}), nil
+						}
+						pub := o.active[old.TermRef]
+						body := previewObject(o.assessment(int(n), &pub))
+						body["expiresAt"] = old.ExpiresAt
+						body["reuse"] = reuseAnswer(args["previousProof"], pub, d.Start.CSV.Pin.Catalog, RowCatalog{PublicationSetID: term.PublicationSetID, Hash: o.pin["catalog"].(csvObject)["hash"].(string)})
+						return liveResponse(body), nil
+					}
+					if probes == 1 {
+						return orchestration.GatewayResponse{Status: 503, RetryAfter: "90"}, nil
+					}
+					return orchestration.GatewayResponse{Status: 400}, nil
+				}
+				return send(req)
+			}
 			w := BatchWorker{Store: &targetWorkerStore{liveStore: o.store}, Service: o.c.Service, Manifest: o.c.Manifest, Mandates: o.ctx.Value(batchMandateContextKey{}).(BatchMandateGateway)}
 			if renew {
 				w.Store = &targetRenewStore{correctionStore: &correctionStore{pipelineStore: pipelineStore{o.store}, o: o, t: t}}
 			}
 			q := &BatchDecisionAuthorities{proofs: map[string]batchAuthority{o.store.draft.AnalysisID: {identity: o.i, expires: time.Now().Add(50 * time.Second)}}}
-			for range 8 {
+			for range 12 {
 				o.store.restart(t)
 				// Advance the queue clock, never renew the delegation.
 				entry, ok := q.proofs[o.store.draft.AnalysisID]
@@ -74,13 +102,28 @@ func TestTargetWorkerDelivery(t *testing.T) {
 				if _, err := w.runCSVLink(o.ctx, q); err != nil {
 					t.Fatal(err, o.store.rev.State)
 				}
+				if mode == "successor" && probes == 1 {
+					if o.store.rev.Due.Before(time.Now().Add(89*time.Second)) || o.store.rev.TargetStop != "" || o.store.rev.TargetReuse == nil {
+						t.Fatal("attesa per la prova", o.store.rev.TargetStop, o.store.rev.Due)
+					}
+					o.store.rev.Due = time.Now().Add(-time.Second)
+					// The admission ledger has its own durable Retry-After.
+					admission := bridge.Attempt(uuid.MustParse(bridge.calls[len(bridge.calls)-1].AttemptID))
+					admission.Observation.Due = o.store.rev.Due
+					if admission.AttemptState == "RUNNING" {
+						admission.AttemptState = "UNKNOWN"
+					}
+				}
 				if o.store.rev.State == "VERIFYING" && o.store.rev.CommandKey == key {
 					break
 				}
 			}
 			got := o.store.rev
-			if o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
-				t.Fatalf("delivery: %d %s %d %d", o.proposals, got.State, got.Revision, len(o.paths))
+			if probes != map[string]int{"current": 0, "successor": 2, "selective": len(o.store.items)}[mode] || o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
+				t.Fatalf("delivery: %d %s %d %d probes=%d", o.proposals, got.State, got.Revision, len(o.paths), probes)
+			}
+			if mode == "selective" && w.Store.(*targetRenewStore).reused != 1 {
+				t.Fatal("prova attestata persa")
 			}
 			for n, col := range got.MeaningOffers.Columns {
 				if n != 2 && (!renew && Digest(col) != Digest(o.origin.MeaningOffers.Columns[n]) || len(col.Options) == 0) {
