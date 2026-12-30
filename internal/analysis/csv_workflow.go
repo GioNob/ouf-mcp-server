@@ -1756,6 +1756,15 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 	}
 	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable && prev.ConsecutiveFailures == 0 && rev.Releases == prev.Releases && !prev.Comparing() && Digest(rev.Continuation) == Digest(prev.Continuation) {
+		// Only a fresh, stable owner observation can wake the side search.
+		// Preserve the real persisted serial (rev.Serial is speculative).
+		if manifest.LiveCatalogsEnabled() && rev.State == "IN_REVIEW" && rev.Revision == prev.Revision && rev.ReviewEnd.After(time.Now()) {
+			observed := rev
+			observed.Serial = prev.Serial
+			if _, e := c.advanceLive(ctx, i, sum, d, items, &observed); e != nil {
+				return zero, e
+			}
+		}
 		return rev, nil
 	}
 	return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)

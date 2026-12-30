@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 const CSVLocalMiss = "CSV_LOCAL_SEARCH_COMPLETE"
@@ -86,6 +88,9 @@ func csvClassPriority(c TableClassCandidate, hint string) int {
 // graph or the raw candidates. Dispatch is consumed by the same transaction
 // that saves stage 6, before handing back to the fenced mandate worker.
 type CSVPipeline struct {
+	// Private checkpoints do not invalidate the person's draft revision.
+	LiveSerial    int64          `json:",omitempty"`
+	LiveUntil     time.Time      `json:",omitzero"`
 	Review        *meaningReopen `json:",omitempty"`
 	Root, Version string
 	Stage         int
@@ -163,6 +168,11 @@ func (p *CSVPipeline) planPending(items []TableReviewItem) bool {
 func (p *CSVPipeline) Outcome(n int) (int, string) {
 	if p != nil && p.Columns[n] != nil {
 		s := p.Columns[n]
+		if manifest.LiveCatalogsEnabled() && !s.hasSpecificFit() {
+			if msg := s.Live.notice(); msg != "" {
+				return s.Reached, msg
+			}
+		}
 		if s.onlyGenericFits() {
 			cause := "Solo proposte generiche"
 			if s.Asked < otherWordsRounds && !p.Pending() && p.Review == nil && p.Plan == nil {
@@ -248,9 +258,6 @@ func (s *csvColumnSearch) direct(d TableDraft, item TableReviewItem) bool {
 }
 
 func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
-	if msg := s.Live.notice(); msg != "" && len(s.Fits) == 0 {
-		s.Cause = msg
-	}
 	v := TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
 	if s.Truncated {
 		s.Cause = "Ricerca incompleta"

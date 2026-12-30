@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -15,6 +16,9 @@ import (
 // Private part of the revision-fenced CSV search. Keep the same request
 // across reads and authentication sessions. Never persist a bearer.
 type liveCatalogSearch struct {
+	ModelRevision            int64          `json:",omitempty"`
+	AssessmentSlot           int            `json:",omitempty"`
+	Proposal                 *csvCatalogFit `json:",omitempty"`
 	Started, Due             time.Time
 	Attempts, Failures       int
 	Stage, RequestID, Cursor string
@@ -177,9 +181,16 @@ func (l *liveCatalogSearch) refusal(r orchestration.Result, err error, now time.
 	if r.Problem != nil {
 		code, status = r.Problem.Code, r.Problem.Status
 	}
+	if status == 401 || status == 403 || errors.Is(err, ErrScope) || errors.Is(err, orchestration.ErrUnauthorized) {
+		l.finish("MEANING_ORIGIN_DENIED")
+		return
+	}
 	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Result: r, Err: passing(r, err)})
-	if d.Action() == orchestration.Wait || d.Action() == orchestration.Retry || orchestration.ExchangeTransient(status, err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnavailable) {
+	if d.Action() == orchestration.Wait || d.Action() == orchestration.Retry || orchestration.ExchangeTransient(status, err) || errors.As(err, new(tls.AlertError)) || errors.As(err, new(tls.RecordHeaderError)) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnavailable) {
 		l.Failures++
+		if l.Stage == liveWaiting {
+			l.LocalOnlyReason = ""
+		}
 		l.Due = maxTime(maxTime(r.Observation.Due, d.Due()), now.Add(batchBackoff(l.Failures)))
 		return
 	}
@@ -195,23 +206,48 @@ func (l *liveCatalogSearch) refusal(r orchestration.Result, err error, now time.
 			return
 		}
 		l.finish(code)
-	case "MEANING_ORIGIN_DENIED", "UNSAFE_MEANING_TERMS", "SEM_DISCOVERY_RECEIPT_OR_POLICY_DENIED", "SEM_DISCOVERY_IDEMPOTENCY_CONFLICT":
+	case "NO_VERIFIED_MEANING", "COLUMN_RESTRICTED", "MEANING_ORIGIN_DENIED", "UNSAFE_MEANING_TERMS", "SEM_DISCOVERY_RECEIPT_OR_POLICY_DENIED", "SEM_DISCOVERY_IDEMPOTENCY_CONFLICT":
 		l.finish(code)
 	default:
 		l.finish(InvalidOwner)
 	}
 }
 
+const (
+	liveWaiting           = "WAIT_CLASSIFICATION"
+	classificationPending = "PROFILE_CLASSIFICATION_PENDING"
+)
+
+func (l *liveCatalogSearch) exhausted(now time.Time) bool {
+	return (orchestration.AttemptEvent{Number: l.Attempts, Limit: MaxRetryAttempts, Deadline: l.Started.Add(batchBudget)}).Slow(now)
+}
+
+// The immutable typed-reader selector belongs to OPEN. Metadata instead
+// follows the revision attested by the practice, including HUMAN changes.
+func (l *liveCatalogSearch) metadataStart(start BatchStart) BatchStart {
+	if l.ModelRevision > 0 {
+		b := *start.CSV
+		b.ReaderRevision = &l.ModelRevision
+		start.CSV = &b
+	}
+	return start
+}
+
 func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, item TableReviewItem, s *csvColumnSearch, revision int64) {
 	n := item.Ordinal
 	start := d.Start
-	query, ok := meaningRead(start, n)
-	if !ok || i.TenantID != start.CSV.Pin.Tenant || i.ActorType != "HUMAN" || i.Delegation == "" || !slices.Contains(i.Scopes, csvRead) || !slices.Contains(i.Scopes, "ouf.semantic.discovery") {
+	metadata := l.metadataStart(start)
+	query, ok := meaningRead(metadata, n)
+	if !ok {
 		l.finish("NO_VERIFIED_MEANING")
 		return
 	}
+	if i.TenantID != start.CSV.Pin.Tenant || i.ActorType != "HUMAN" || i.Delegation == "" || !slices.Contains(i.Scopes, csvRead) || !slices.Contains(i.Scopes, "ouf.semantic.discovery") {
+		l.finish("MEANING_ORIGIN_DENIED")
+		return
+	}
 	now := w.now()
-	if (orchestration.AttemptEvent{Number: l.Attempts, Limit: MaxRetryAttempts, Deadline: l.Started.Add(batchBudget)}).Slow(now) {
+	if l.exhausted(now) {
 		l.Stage = "PAUSED"
 		return
 	}
@@ -219,11 +255,17 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 	var r orchestration.Result
 	var err error
 	switch l.Stage {
-	case "":
+	case "", liveWaiting:
 		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
 		r, err = c.csvCall(ctx, i, sum, start.Epoch, csvRead, orchestration.RowRead, query, start.CSV.Pin)
 		if err == nil {
-			m, code := verifyMeaning(r.Body, start, n)
+			m, code := verifyMeaning(r.Body, metadata, n)
+			if code == classificationPending {
+				l.Stage, l.LocalOnlyReason = liveWaiting, classificationPending
+				l.Failures++
+				l.Due = maxTime(r.Observation.Due, w.now().Add(batchBackoff(l.Failures)))
+				return
+			}
 			if m == nil {
 				l.finish(code)
 				return
@@ -232,7 +274,7 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 				l.finish("MEANING_METADATA_STALE")
 				return
 			}
-			l.FailedRequests = 0
+			l.FailedRequests, l.Failures, l.LocalOnlyReason = 0, 0, ""
 			l.Meaning, l.Stage = r.Body, BatchRequest
 		}
 	case TableAssess:
@@ -249,11 +291,22 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 		target := tableTarget(n, d.RowClass.ClassRef, o.CanonicalURI)
 		target.Transform = start.CSV.csvTransform(n, opt, false)
 		var candidate TableCandidate
-		candidate, err = w.AssessTableTarget(ctx, i, sum, d, TableWorkItem{Ordinal: n, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}, opt, TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: revision, Candidate: tableWorkCandidateRef(opt), Target: target})
+		candidate, err = w.AssessTableTarget(orchestration.WithColumnAssessment(ctx, &l.AssessmentSlot), i, sum, d, TableWorkItem{Ordinal: n, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}, opt, TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: revision, Candidate: tableWorkCandidateRef(opt), Target: target})
 		if err == nil || withoutVerdict(err) {
 			l.Checked++
+			l.AssessmentSlot, l.Failures = 0, 0
 			if err == nil && candidate.Verdict == "FIT" && candidate.ExpiresAt.After(w.now()) {
-				s.addFit(candidate, o.Label, nil)
+				// Keep the issued card's ranked options intact. Only a scoped
+				// correction may replace them with a later alternative.
+				var proposed csvColumnSearch
+				proposed.addFit(candidate, o.Label, nil)
+				if proposed.hasSpecificFit() && !slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool {
+					return f.Candidate.TermRef == candidate.TermRef && slices.Equal(f.Candidate.Path, candidate.Path)
+				}) {
+					l.Proposal = &proposed.Fits[0]
+					l.finish("")
+					return
+				}
 			}
 			return
 		}
@@ -262,7 +315,7 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 		tool := "semantic.discovery.status"
 		switch l.Stage {
 		case BatchRequest:
-			m, _ := verifyMeaning(l.Meaning, start, n)
+			m, _ := verifyMeaning(l.Meaning, metadata, n)
 			if m == nil {
 				l.finish("MEANING_ORIGIN_DENIED")
 				return
@@ -294,6 +347,8 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 			if l.Stage == BatchCandidates {
 				if !l.candidates(r.Body) {
 					l.finish(InvalidOwner)
+				} else if l.Stage == TableAssess && len(l.Offers) == 0 {
+					l.finish("")
 				}
 			} else if !l.observe(r.Body, w.now()) {
 				l.finish(InvalidOwner)
@@ -308,47 +363,69 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 	}
 }
 
-// Drain local work first. Each turn touches at most one ready column,
-// preserving other columns' clocks, including across worker replacement.
-func (p *CSVPipeline) liveStep(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem) bool {
+// A draft can be offered as soon as local work is complete. These
+// checkpoints never own the local stage or the local retry clock.
+func (p *CSVPipeline) queueLive(items []TableReviewItem, now time.Time) {
 	if !manifest.LiveCatalogsEnabled() || p.Plan != nil {
+		return
+	}
+	for n, item := range items {
+		if s := p.Columns[n]; s.eligibleLive(n, item) && s.Live == nil {
+			s.Live = &liveCatalogSearch{Started: now, Stage: liveWaiting}
+		}
+	}
+}
+
+func (s *csvColumnSearch) eligibleLive(n int, item TableReviewItem) bool {
+	if s == nil || s.Stage != 8 || item.Ordinal != n || s.hasSpecificFit() || item.Disposition.ReasonCode == CSVMeaningChosen || item.Disposition.KeyPosition != nil || item.Disposition.KeyRef != "" || item.Disposition.Role == "IDENTITY" {
 		return false
 	}
-	now := w.now()
-	var due time.Time
-	for n, item := range items {
-		s := p.Columns[n]
-		if s == nil || s.Live == nil && s.hasSpecificFit() || item.Ordinal != n || item.Disposition.Kind == "EXCLUDE" || item.Disposition.ReasonCode == CSVMeaningChosen {
-			continue
-		}
-		if s.Live == nil {
-			if _, ok := meaningRead(d.Start, n); !ok {
-				if len(s.Fits) == 0 && s.Cause == "" {
-					s.Cause = "Solo catalogo locale. Mancano metadati verificati per la ricerca esterna."
-				}
-				continue
-			}
-			s.Live = &liveCatalogSearch{Started: now}
-		}
-		l := s.Live
-		if l.Stage == "DONE" || l.Stage == "PAUSED" {
-			continue
-		}
-		if l.Due.After(now) {
-			if due.IsZero() || l.Due.Before(due) {
-				due = l.Due
-			}
-			continue
-		}
-		p.Stage = 7
-		l.step(ctx, w, i, sum, d, item, s, p.Journal.AssessmentRevision)
+	switch item.Disposition.Kind {
+	case "", "OPEN":
 		return true
-	}
-	if !due.IsZero() {
-		p.Retry.Due, p.Stage = due, 7
-		return true
+	case "CANDIDATE", "PUBLISHED":
+		return item.Disposition.ReasonCode == CSVMeaningRequired && s.onlyGenericFits()
 	}
 	return false
+}
+
+func (p *CSVPipeline) nextLive(items []TableReviewItem, now time.Time, owner *CSVRevision) int {
+	if p == nil || p.Pending() || p.Plan != nil || !manifest.LiveCatalogsEnabled() || p.LiveUntil.After(now) {
+		return -1
+	}
+	for n, item := range items {
+		s := p.Columns[n]
+		if !s.eligibleLive(n, item) || s.Live == nil {
+			continue
+		}
+		if owner != nil {
+			if a := owner.MeaningOffers; a != nil && (n >= len(a.Columns) || a.Columns[n].Use != "VALUE") {
+				continue
+			}
+			if h := owner.Meaning; h != nil && slices.ContainsFunc(h.Columns, func(c meaningSelection) bool {
+				return c.Ordinal != nil && *c.Ordinal == n && (c.Action == "EXCLUDE" || c.Open == nil || !*c.Open)
+			}) {
+				continue
+			}
+		}
+		l := s.Live
+		switch l.Stage {
+		case "DONE":
+			// Repair old checkpoints without renewing the original budget.
+			if l.LocalOnlyReason != classificationPending {
+				continue
+			}
+		case "PAUSED":
+			continue
+		}
+		if owner != nil && owner.MeaningReview != nil && !owner.MeaningReview.Settled && !l.exhausted(now) {
+			continue // the owner cannot release any column before settlement
+		}
+		if !l.Due.After(now) || l.exhausted(now) {
+			return n
+		}
+	}
+	return -1
 }
 
 func (l *liveCatalogSearch) provider(c TableCandidateRef) string {
@@ -370,10 +447,22 @@ func (l *liveCatalogSearch) notice() string {
 	if l.Stage == "PAUSED" {
 		return "Ricerca esterna sospesa. I risultati locali restano disponibili."
 	}
+	if l.Stage == liveWaiting && l.Failures == 0 || l.LocalOnlyReason == classificationPending {
+		return "Classificazione in corso. Le proposte locali restano disponibili."
+	}
+
 	if l.Stage != "DONE" && (len(l.CatalogWaits) > 0 || l.Failures > 0) {
 		return "Un catalogo è in attesa. Conservo le proposte locali e riprendo la ricerca appena possibile."
 	}
 	switch l.LocalOnlyReason {
+	case "MEANING_ORIGIN_DENIED", "SEM_DISCOVERY_RECEIPT_OR_POLICY_DENIED":
+		return "Solo catalogo locale. Ricerca esterna non autorizzata."
+	case "COLUMN_RESTRICTED":
+		return "Solo catalogo locale. La colonna è riservata."
+	case "NO_VERIFIED_MEANING":
+		return "Solo catalogo locale. Manca un significato verificato."
+	case "UNSAFE_MEANING_TERMS":
+		return "Solo catalogo locale. I termini non sono ammessi per la ricerca esterna."
 	case "LIVE_CATALOG_CONFIGURATION_INVALID":
 		return "Solo catalogo locale. La configurazione dei cataloghi esterni richiede una verifica."
 	case "LIVE_CATALOG_NOT_REGISTERED":
@@ -381,6 +470,12 @@ func (l *liveCatalogSearch) notice() string {
 	case "MEANING_METADATA_STALE":
 		return "Solo catalogo locale. Occorre rileggere il profilo aggiornato."
 	case "":
+		if l.Proposal != nil {
+			return "Nuova proposta esterna nella bozza. La scheda in revisione conserva le scelte già fatte."
+		}
+		if l.Stage == "DONE" {
+			return "Nessuna nuova proposta adatta dai cataloghi esterni."
+		}
 		return ""
 	default:
 		return "Solo catalogo locale. La ricerca esterna non è disponibile per questa colonna."

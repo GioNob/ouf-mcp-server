@@ -13,6 +13,21 @@ import (
 const csvMeaningOpenSQL = `(disposition->>'kind' in ('CANDIDATE','PUBLISHED') and disposition->'preferred' is not null)`
 
 func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, ordinals []int) error {
+	return s.saveMeanings(ctx, scope, sum, d, ordinals, nil)
+}
+
+// SaveCSVLive fences the private cursor separately from the visible draft.
+// An owner observation authorizes adding a draft alternative only. It never
+// changes csv_row_revision, the issued challenge or its selections.
+func (s *Store) SaveCSVLive(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, owner *analysis.CSVRevision, ordinals []int) error {
+	if owner == nil || owner.State != "IN_REVIEW" {
+		return analysis.ErrConflict
+	}
+	return s.saveMeanings(ctx, scope, sum, d, ordinals, owner)
+}
+
+func (s *Store) saveMeanings(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, ordinals []int, owner *analysis.CSVRevision) error {
+	live := owner != nil
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -26,8 +41,30 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 		return analysis.ErrConflict
 	}
 	m := head.Start.Mandate
-	if head.Terms != nil && head.Terms.Active() || head.CSVState != "" && !analysis.CSVEditable(head.CSVState) || head.Revision != d.Revision || head.CatalogHash != d.CatalogHash || head.Start.CSV == nil || head.Phase != "DRAFT" || head.Reason != "" || head.AdoptionPending || time.Now().Before(head.LeaseUntil) || m.State != "ACTIVE" || m.Binding != d.Start.Mandate.Binding || m.Generation != d.Start.Mandate.Generation || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
+	if head.Terms != nil && head.Terms.Active() || !live && head.CSVState != "" && !analysis.CSVEditable(head.CSVState) || head.Revision != d.Revision || head.CatalogHash != d.CatalogHash || head.Start.CSV == nil || head.Phase != "DRAFT" || head.Reason != "" || head.AdoptionPending || time.Now().Before(head.LeaseUntil) || m.State != "ACTIVE" || m.Binding != d.Start.Mandate.Binding || m.Generation != d.Start.Mandate.Generation || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
 		return analysis.ErrConflict
+	}
+	if live {
+		p, old := d.RowClass.Pipeline, head.RowClass.Pipeline
+		if old == nil || p == nil || p.LiveSerial != old.LiveSerial+1 || head.Terms != nil || p.Pending() || old.Pending() || p.Plan != nil || len(p.Dispatch) != 0 || d.CSVReplacement != nil || len(ordinals) > 1 || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.RowClass.ClassRef != d.RowClass.ClassRef || p.Version != head.Start.CSV.Pin.SearchVersion() {
+			return analysis.ErrConflict
+		}
+		current, e := csvHead(ctx, tx, d.AnalysisID)
+		if e != nil {
+			return e
+		}
+		if current == nil || (current.State != "IN_REVIEW" || current.Serial != owner.Serial || current.Revision != owner.Revision || current.OwnerVersion != owner.OwnerVersion || current.Closed() || !time.Now().Before(owner.ReviewEnd)) {
+			return analysis.ErrConflict
+		}
+		if len(ordinals) == 0 {
+			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`, d.AnalysisID, d.RowClass); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
+		if len(d.Items) != 1 || d.Items[0].Disposition.ReasonCode != analysis.CSVMeaningRequired {
+			return analysis.ErrConflict
+		}
 	}
 	var confirmed any
 	if replacement := d.CSVReplacement; replacement != nil {
@@ -65,7 +102,7 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 			return analysis.ErrConflict
 		}
 		item := d.Items[idx]
-		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and (`+csvMeaningOpenSQL+` or disposition->>'kind'='OPEN' or ($4 and disposition->>'kind'='EXCLUDE'))`, d.AnalysisID, ordinal, item.Disposition, correction)
+		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and (`+csvMeaningOpenSQL+` or disposition->>'kind'='OPEN' or ($4 and disposition->>'kind'='EXCLUDE')) and (not $5 or (disposition->>'kind'='OPEN' or disposition->>'reasonCode'=$6))`, d.AnalysisID, ordinal, item.Disposition, correction, live, analysis.CSVMeaningRequired)
 		if err != nil {
 			return err
 		}

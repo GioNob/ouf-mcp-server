@@ -238,15 +238,20 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVPipeline.columnFailures": `Action*2 Code DecideAttempt Due*4 Result Slow TableErrorCode`,
 	"analysis.Coordinator.refreshColumns": `Due TableDraft`,
 	// Verified CSV metadata and scoped external polling | TestD2PartialAndResume, TestD2WindowAndBudget
-	"analysis.pauseDiscovery":             `BatchWorkResult WaitReason batchPending`,
-	"analysis.meaningRead":                `BatchStart`,
-	"analysis.verifyMeaning":              `BatchStart`,
-	"analysis.liveCatalogSearch.observe":  `Due*2 Observation OwnerObservation Result batchDiscoveryResult`,
-	"analysis.liveCatalogSearch.refusal":  `Action*2 DecideAttempt Due*3 Observation*3 Result`,
-	"analysis.liveCatalogSearch.step":     `AssessTableTarget DecideAttempt Due*5 Observation*2 Result Slow State TableDraft csvCall executeTableReview`,
-	"analysis.CSVPipeline.liveStep":       `Due*4 TableDraft`,
-	"kernel.discoveryForChat":             `"notBefore"`,
-	"analysis.Coordinator.advanceColumns": `AssessTableTarget Due*2 TableDraft csvAuthority`,
+	"analysis.pauseDiscovery":            `BatchWorkResult WaitReason batchPending`,
+	"analysis.meaningRead":               `BatchStart`,
+	"analysis.verifyMeaning":             `BatchStart`,
+	"analysis.liveCatalogSearch.observe": `Due*2 Observation OwnerObservation Result batchDiscoveryResult`,
+	"analysis.liveCatalogSearch.refusal": `Action*2 DecideAttempt Due*3 Observation*3 Result`,
+	"analysis.liveCatalogSearch.step":    `AssessTableTarget DecideAttempt Due*7 Observation*3 Result State TableDraft csvCall executeTableReview`,
+	// TestLiveReviewResume. Each live turn reserves one attempt and keeps
+	// the owner's review separate from the local draft and its retry clock.
+	"analysis.liveCatalogSearch.exhausted":     `Slow`,
+	"analysis.liveCatalogSearch.metadataStart": `BatchStart*2`,
+	"analysis.CSVPipeline.nextLive":            `CSVRevision Due`,
+	"analysis.Coordinator.advanceLive":         `CSVRevision Result TableDraft csvAuthority`,
+	"kernel.discoveryForChat":                  `"notBefore"`,
+	"analysis.Coordinator.advanceColumns":      `AssessTableTarget Due TableDraft csvAuthority`,
 	// Reader selection uses the locked plan, and a type refusal schedules
 	// the retained text target. PlanOffer only projects the plan.
 	// TestCSVReaderOpenToProposal and TestCSVReaderSelection.
@@ -331,7 +336,9 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.CSVSentWait":             `"notBefore"`,
 	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
 	"postgres.Store.SaveCSVCatalogCheck":      `CSVRevision Due*5 TableDraft csvHead due_at*5 readTableHead`,
-	"postgres.Store.SaveCSVMeanings":          `TableDraft csvHead due_at*4 readTableHead`,
+	"postgres.Store.SaveCSVMeanings":          `TableDraft`,
+	"postgres.Store.SaveCSVLive":              `CSVRevision TableDraft`,
+	"postgres.Store.saveMeanings":             `CSVRevision TableDraft csvHead*2 due_at*4 readTableHead`,
 	"postgres.Store.SaveCSVRowRanges":         `TableDraft`,
 	"nextstep.csvConfirmed":                   `CSVRevision`,
 	"nextstep.Engine.withOtherPlan":           `CSVKeyPropertyError`,

@@ -475,17 +475,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 				return assess(callCtx, item, o, in)
 			})
 		default:
-			if p.liveStep(callCtx, w, i, sum, d, items) {
-				window.remaining--
-				if err = checkpoint(nil); err != nil {
-					return false, err
-				}
-				if time.Now().Before(p.Retry.Due) {
-					return true, nil
-				}
-				dirty = true
-				continue
-			}
+			p.queueLive(items, time.Now().UTC())
 			p.Stage = 8
 			p.Retry.WaitSince, p.ColumnWaits = time.Time{}, nil
 			d.Items = nil
