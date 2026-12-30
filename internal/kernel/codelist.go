@@ -888,6 +888,12 @@ var chatRuleCodes = map[string]struct{}{
 
 func chatProblemCode(value any) string {
 	code, _ := value.(string)
+	if manifest.ReferencesEnabled() {
+		switch code {
+		case "REFERENCE_CURSOR_STALE", "REFERENCE_ARGUMENTS", "REFERENCE_AUTHORITY", "REFERENCE_TARGET_DENIED", "SEMANTIC_REFERENCE_READ":
+			return code
+		}
+	}
 	if manifest.CSVVersionEnabled() && (orchestration.CSVVersionCode(code) || code == "BUDGET_EXHAUSTED" || code == analysis.CSVOpeningOver || code == analysis.CSVOpeningResumed) {
 		return code
 	}

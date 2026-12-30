@@ -606,6 +606,9 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				return invoke(ctx, c, server.manifestChecksum, raw, service, 1, 4096)
 			}
 		}
+		if manifest.ReferencesEnabled() && !validReferenceQuery(req.Params.Arguments, input) {
+			return errorResult("REFERENCE_ARGUMENTS", false), nil, nil
+		}
 		args, _ := json.Marshal(input)
 		return invoke(ctx, c, server.manifestChecksum, args, service, 200, 1<<20)
 	})
@@ -792,6 +795,13 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 	if c.ToolName == "semantic.discovery.adopt" {
 		return callDiscoveryAdoption(ctx, service, in), nil, nil
 	}
+	related := manifest.ReferencesEnabled() && c.ToolName == "urban.object.related_search" && !csvLinks
+	if related {
+		var query relatedSearchInput
+		if json.Unmarshal(args, &query) != nil || !validReferenceQuery(args, query) {
+			return errorResult("REFERENCE_ARGUMENTS", false), nil, nil
+		}
+	}
 	in.CSVReceiptRead = csvRows || csvLinks
 	in.BindFileReview = bind
 	if isSourceRevisionCapability(c.CapabilityID) {
@@ -812,10 +822,29 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		return governedCallErrorResult(err), nil, nil
 	}
 	if result.Replay {
-		if csvLinks || csvRows {
+		if csvLinks || csvRows || related {
 			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
 		}
 		return replayResult(c, args, result), nil, nil
+	}
+	if related {
+		if p := result.Problem; p != nil {
+			code := "OWNER_REQUEST_FAILED"
+			switch p.Status {
+			case 400:
+				code = "REFERENCE_ARGUMENTS"
+			case 403:
+				code = "NOT_AUTHORIZED"
+			case 409:
+				if p.Code == "REFERENCE_CURSOR_STALE" {
+					code = p.Code
+				}
+			}
+			return ownerProblemAt(&orchestration.Problem{Status: p.Status, Code: code, RetryAfter: p.RetryAfter}, nil, result.Observation.At), nil, nil
+		}
+		if !validReferencePage(args, result.Body) {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
 	}
 	if csvLinks {
 		if p := result.Problem; p != nil {
@@ -913,6 +942,15 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		var err error
 		result.Body, err = projectAPITransition(c.ToolName, args, result.Body)
 		if err != nil {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
+	}
+	if manifest.LiveCatalogsEnabled() && (c.ToolName == "semantic.discovery.status" || c.ToolName == "semantic.discovery.request" || c.ToolName == "semantic.discovery.candidates") {
+		var q struct{ RequestID string }
+		_ = json.Unmarshal(args, &q)
+		var ok bool
+		result.Body, ok = discoveryForChat(result.Body, q.RequestID)
+		if !ok {
 			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
 		}
 	}

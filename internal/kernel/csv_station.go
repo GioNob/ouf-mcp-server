@@ -22,6 +22,9 @@ func projectCSVOnboarding(raw []byte) []byte {
 	if decoder.Decode(&body) != nil || body == nil {
 		return raw
 	}
+	if manifest.ReferencesEnabled() && stripReferenceReview(body) {
+		raw, _ = json.Marshal(body)
+	}
 	if manifest.CSVVersionEnabled() {
 		for _, key := range []string{"asset", "identityPlan", "comparison", "destination", "differences", "confirmedCounts", "instruction"} {
 			delete(body, key)

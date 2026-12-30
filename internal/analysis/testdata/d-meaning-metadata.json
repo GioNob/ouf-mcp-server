@@ -1,0 +1,24 @@
+{
+  "contract": "MeaningMetadataV1",
+  "tenant": "t1",
+  "sourceId": "csv-00000000-0000-4000-8000-000000000001",
+  "practiceRef": "00000000-0000-4000-8000-000000000002",
+  "revision": 1,
+  "assetId": "00000000-0000-4000-8000-000000000004",
+  "unitProfileRef": {
+    "profileId": "00000000-0000-4000-8000-000000000005",
+    "profileVersion": 1,
+    "unitRef": "table:0",
+    "schemaHash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  "ordinal": 1,
+  "field": "COLUMN_MEANING_LABEL",
+  "classField": "ROW_CLASS_LABEL",
+  "meaningTerms": [
+    "colore"
+  ],
+  "classTerms": [
+    "oggetto"
+  ],
+  "evidenceHash": "sha256:a33a75853b053eecdaf4be9f2e01095b6a270f86ce9f1b5d5074a0b5fcc65d52"
+}

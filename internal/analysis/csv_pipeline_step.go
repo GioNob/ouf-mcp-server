@@ -429,6 +429,9 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 			return nil, err
 		}
 	}
+	if p.liveStep(ctx, w, i, sum, d, items) {
+		return nil, nil
+	}
 	var changed []int
 	for n, item := range items {
 		s := p.Columns[n]

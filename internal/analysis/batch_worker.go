@@ -342,6 +342,10 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 	}
 	col := job.Columns[0]
 	if job.Stage != BatchStatus && job.Stage != BatchCandidates && !col.OwnerEnd.IsZero() && !w.now().Before(col.OwnerEnd) {
+		if manifest.LiveCatalogsEnabled() {
+			next := pauseDiscovery(col, job.Stage)
+			return []BatchWorkResult{next}, nil, nil
+		}
 		return batchBlock(job, "DISCOVERY_WAIT_EXPIRED"), nil, nil
 	}
 	tool := "semantic.discovery.status"
@@ -679,6 +683,21 @@ func batchPending(col BatchWorkColumn, stage string, due time.Time) BatchWorkRes
 	return result
 }
 
+// A spent owner window authorizes neither a replacement command nor a
+// terminal outcome. Only an existing request can be polled automatically.
+func pauseDiscovery(col BatchWorkColumn, stage string) BatchWorkResult {
+	due := time.Time{}
+	if liveID(col.RequestID) {
+		stage = BatchStatus
+		due = col.OwnerEnd
+	}
+	next := batchPending(col, stage, due)
+	next.WaitReason = "DISCOVERY_WAIT_EXPIRED"
+	next.RetryStarted, next.RetryAttempts = col.RetryStarted, col.RetryAttempts
+	next.CheckMandate = true
+	return next
+}
+
 func batchBlocked(col BatchWorkColumn, code string) BatchWorkResult {
 	return BatchWorkResult{Ordinal: col.Ordinal, State: "CLOSED", RetryAttempts: col.RetryAttempts,
 		RetryStarted: col.RetryStarted, OwnerEnd: col.OwnerEnd, CompletedCount: col.CompletedCount,
@@ -840,6 +859,29 @@ func batchDiscoveryResult(col BatchWorkColumn, stage string, r orchestration.Res
 			col.OwnerEnd = *receipt.BudgetDeadline
 		}
 		col.OwnerEnd = minTime(col.OwnerEnd, *receipt.BudgetDeadline)
+	}
+	if manifest.LiveCatalogsEnabled() {
+		var timing struct {
+			ContinuationRequestID string
+			NextAttemptAt         *time.Time
+			PollAfterSeconds      int
+		}
+		if json.Unmarshal(r.Body, &timing) != nil || timing.PollAfterSeconds < 0 || timing.PollAfterSeconds > 86400 {
+			return batchBlocked(col, InvalidOwner)
+		}
+		if receipt.State == "RUNNING" || receipt.State == "PENDING" || receipt.State == "RETRY_WAIT" {
+			r.Observation.Due = maxTime(r.Observation.Due, r.Observation.At.Add(time.Duration(timing.PollAfterSeconds)*time.Second))
+			if timing.NextAttemptAt != nil {
+				r.Observation.Due = maxTime(r.Observation.Due, *timing.NextAttemptAt)
+			}
+		}
+		if id := timing.ContinuationRequestID; id != "" && receipt.State == "SUCCEEDED" && (receipt.RecoveryState == "" || receipt.RecoveryState == "ACTIVE") {
+			if !liveID(id) || id == receipt.RequestID {
+				return batchBlocked(col, InvalidOwner)
+			}
+			col.RequestID, col.CompletedCount = id, nil
+			return batchPending(col, BatchStatus, maxTime(r.Observation.Due, r.Observation.At))
+		}
 	}
 	// Only a matching terminal receipt authorizes a new owner key. A failed
 	// read, cancellation or exhausted budget never does.

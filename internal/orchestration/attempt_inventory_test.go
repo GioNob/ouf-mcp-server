@@ -237,7 +237,16 @@ var reviewedConsumers = map[string]string{
 	"orchestration.Decision.CSVWait":      `Decision State`,
 	"analysis.CSVPipeline.columnFailures": `Action*2 Code DecideAttempt Due*4 Result Slow TableErrorCode`,
 	"analysis.Coordinator.refreshColumns": `Due TableDraft`,
-	"analysis.Coordinator.advanceColumns": `AssessTableTarget Due TableDraft csvAuthority`,
+	// Verified CSV metadata and scoped external polling | TestD2PartialAndResume, TestD2WindowAndBudget
+	"analysis.pauseDiscovery":             `BatchWorkResult WaitReason batchPending`,
+	"analysis.meaningRead":                `BatchStart`,
+	"analysis.verifyMeaning":              `BatchStart`,
+	"analysis.liveCatalogSearch.observe":  `Due*2 Observation OwnerObservation Result batchDiscoveryResult`,
+	"analysis.liveCatalogSearch.refusal":  `Action*2 DecideAttempt Due*3 Observation*3 Result`,
+	"analysis.liveCatalogSearch.step":     `AssessTableTarget DecideAttempt Due*5 Observation*2 Result Slow State TableDraft csvCall executeTableReview`,
+	"analysis.CSVPipeline.liveStep":       `Due*4 TableDraft`,
+	"kernel.discoveryForChat":             `"notBefore"`,
+	"analysis.Coordinator.advanceColumns": `AssessTableTarget Due*2 TableDraft csvAuthority`,
 	// Reader selection uses the locked plan, and a type refusal schedules
 	// the retained text target. PlanOffer only projects the plan.
 	// TestCSVReaderOpenToProposal and TestCSVReaderSelection.
@@ -588,7 +597,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.batchReviewEffect":          `BatchWork BatchWorkResult*7 batchEffectResult*3`,
 	"analysis.BatchWorker.runInteractive": `BatchWork ClaimBatchDecisionWork*2 ClaimBatchWork`,
 	"analysis.BatchWorker.runClaim":       `BatchWork Due FinishBatchWork execute providerWait`,
-	"analysis.BatchWorker.execute":        `Action*2 BatchDiscoveryReceipt BatchWork BatchWorkResult*6 DecideAttempt Decision*2 DecisionFromError Due*2 Observation*11 OwnerObservation*2 Result batchBlock*9 batchBlocked batchCandidateResult batchDecision*2 batchDiscoveryResult batchPending batchPublishedSplit call checkBatchMandate decisionEffect delay*4 dispatchMandate mandateFailure*2 ownerDecision*2 published`,
+	"analysis.BatchWorker.execute":        `Action*2 BatchDiscoveryReceipt BatchWork BatchWorkResult*7 DecideAttempt Decision*2 DecisionFromError Due*2 Observation*11 OwnerObservation*2 Result batchBlock*9 batchBlocked batchCandidateResult batchDecision*2 batchDiscoveryResult batchPending batchPublishedSplit call checkBatchMandate decisionEffect delay*4 dispatchMandate mandateFailure*2 ownerDecision*2 published`,
 	"analysis.BatchWorker.call":           `BatchWork Call Result*3`,
 	"analysis.BatchWorker.published":      `BatchWork*2 BatchWorkResult*3 Decision Due Observation*3 OwnerObservation Result batchBlock*2 batchBlocked batchDecision*2 batchPending*2 batchPublishedSplit*2 call delay dispatchMandate mandateFailure`,
 	"analysis.batchPublishedSplit":        `BatchWork BatchWorkResult*3 batchBlocked batchPending`,
@@ -599,7 +608,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.batchOwnerFailure":          `OwnerObservation`,
 	"analysis.BatchWorker.batchDecision":  `DecideAttempt Decision*3 Due Observation*2 Result ownerDecision`,
 	"analysis.BatchWorker.delay":          `Action*2 BatchWork BatchWorkResult*2 Code DecideAttempt Decision*4 Due*2 Observation PauseRoute RateLimited*2 Result WaitReason batchBlock batchBlocked batchPending`,
-	"analysis.batchDiscoveryResult":       `BatchWorkResult*2 Due*2 Observation*10 Result batchBlocked*5 batchPending*4`,
+	"analysis.batchDiscoveryResult":       `BatchWorkResult*2 Due*7 Observation*17 Result batchBlocked*7 batchPending*5`,
 
 	// Profile data, distinct from owner clocks | TestCSVIndependentSchemaHashes
 	"analysis.BatchStart.CurrentCatalog": `BatchStart`,
@@ -968,7 +977,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.serverWithManifest":      `ClaimWaitRead`,
 	"kernel.registerUploadTool":      `Call Observation RetryAfter attachObservation governedCallErrorResult`,
 	"kernel.registerGovernedTool":    `Action BindFileReview Decision DecisionFromError TableReadWait analysisReadError*2 batchReadFailure*4 batchStartForRead*2 publishedHint recordAnalysisRead`,
-	"kernel.invokeBound":             `BindFileReview Call*2 Observation*5 RetryAfter*8 analysisReadError attachObservation governedCallErrorResult*3`,
+	"kernel.invokeBound":             `BindFileReview Call*2 Observation*6 RetryAfter*10 analysisReadError attachObservation governedCallErrorResult*3`,
 	"kernel.projectAcquisitionLimit": `Observed*6`,
 	"kernel.ownerContent":            `"ouf/ownerNotBefore" OwnerDue`,
 	"kernel.ownerProblemAt":          `NotBefore*2 OwnerDue RetryAfter RetryAfterSeconds notBefore`,

@@ -582,7 +582,7 @@ func (j *CSVTerms) reviewJob(d TableDraft, items []TableReviewItem) TableReviewJ
 	return job
 }
 
-func (j *CSVTerms) adopted(raw []byte, read bool, items []TableReviewItem) error {
+func (j *CSVTerms) adopted(raw []byte, read bool, items []TableReviewItem, pipeline *CSVPipeline) error {
 	if !ValidEvidenceJSON(raw) {
 		return ErrProfile
 	}
@@ -604,7 +604,16 @@ func (j *CSVTerms) adopted(raw []byte, read bool, items []TableReviewItem) error
 		Provenance                                                                                                          struct{ CanonicalURI, ProviderID string }
 	}
 	t := &j.Missing[j.Index]
-	if json.Unmarshal(raw, &a) != nil || a.Status != "DRAFT" || a.Origin != "DISCOVERY" || a.AssessRef != t.AssessRef || a.BindingHash != t.BindingHash || a.TargetOrdinal == nil || *a.TargetOrdinal != t.Ordinal || a.SemanticID != t.SemanticID || a.SemanticVersion == "" || !CanonicalUUID(a.ArtifactID) || !CanonicalUUID(a.RevisionID) || !CanonicalUUID(a.RequestID) || !CanonicalUUID(a.CandidateID) || a.ExpectedRowVersion == nil || *a.ExpectedRowVersion < 0 || *a.ExpectedRowVersion > 1<<53-1 || a.Provenance.CanonicalURI != t.SemanticID || a.Provenance.ProviderID != "ONTOPIA_MIRROR" {
+	provider := "ONTOPIA_MIRROR"
+	if t.Ordinal < 0 || t.Ordinal >= len(items) || t.Role == "COLUMN" && items[t.Ordinal].Disposition.Preferred == nil {
+		return ErrProfile
+	}
+	if t.Role == "COLUMN" && pipeline != nil && pipeline.Columns[t.Ordinal] != nil {
+		if id := pipeline.Columns[t.Ordinal].Live.provider(items[t.Ordinal].Disposition.Preferred.Origin); id != "" {
+			provider = id
+		}
+	}
+	if json.Unmarshal(raw, &a) != nil || a.Status != "DRAFT" || a.Origin != "DISCOVERY" || a.AssessRef != t.AssessRef || a.BindingHash != t.BindingHash || a.TargetOrdinal == nil || *a.TargetOrdinal != t.Ordinal || a.SemanticID != t.SemanticID || a.SemanticVersion == "" || !CanonicalUUID(a.ArtifactID) || !CanonicalUUID(a.RevisionID) || !CanonicalUUID(a.RequestID) || !CanonicalUUID(a.CandidateID) || a.ExpectedRowVersion == nil || *a.ExpectedRowVersion < 0 || *a.ExpectedRowVersion > 1<<53-1 || a.Provenance.CanonicalURI != t.SemanticID || a.Provenance.ProviderID != provider {
 		return ErrProfile
 	}
 	if c := items[t.Ordinal].Disposition.Preferred; t.Role == "COLUMN" && (a.RequestID != c.Origin.RequestID || a.CandidateID != c.Origin.CandidateID) {
@@ -822,7 +831,7 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 	}
 	switch j.Stage {
 	case "ADOPT":
-		return j.adopted(result.Body, read, items)
+		return j.adopted(result.Body, read, items, d.RowClass.Pipeline)
 	case "VALIDATE":
 		if code := tableReviewResponse(&job, read, result.Body); code != "" {
 			return ErrProfile

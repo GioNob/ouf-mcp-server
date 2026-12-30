@@ -96,6 +96,34 @@ func invocation() Invocation {
 	return Invocation{Identity: Identity{ServicePrincipalID: "mcp", PrincipalID: "agent", TenantID: "tenant"}, CapabilityID: "urban.object.related_search", Owner: "udp", OperationClass: "SEARCH", GatewayBindingRef: "capability://urban.object.related_search", ManifestChecksum: "checksum", Arguments: json.RawMessage(`{"targetTypeCodes":["B","A"],"limit":5}`), IdempotencyKey: "idem", CorrelationID: "corr", Window: time.Minute, Timeout: time.Second, RetryThreshold: 3, Maximum: Cost{ToolCalls: 1, ResultBytes: 32}}
 }
 
+func TestD2NoSelfAttestation(t *testing.T) {
+	t.Setenv("OUF_ANALYSIS_LIVE_CATALOGS_ENABLED", "true")
+	a, g := new(fakeAdmission), new(fakeGateway)
+	s := Service{Auth: &fakeAuth{true}, Admission: a, Gateway: g, FingerprintKey: make([]byte, 32)}
+	in := invocation()
+	in.Identity.ActorType, in.Identity.Delegation = "HUMAN", "fixture"
+	in.Owner, in.CapabilityID, in.OperationClass = "semantic", "ouf.semantic.discovery", "COMMAND"
+	in.GatewayBindingRef = "capability://" + in.CapabilityID
+	args := map[string]any{"requestedArtifactType": "PROPERTY", "intent": "colore", "idempotencyKey": "batch:0000000000000001", "preferredLanguages": []string{"it"}, "meaningTerms": []string{"colore"}, "classTerms": []string{}, "meaningEvidence": map[string]string{}}
+	in.Arguments, _ = json.Marshal(args)
+	if _, err := s.Call(t.Context(), in); err == nil || g.calls != 0 || a.reserves != 0 {
+		t.Fatal("free request")
+	}
+	ctx := WithMeaningRequest(t.Context(), args)
+	for _, key := range []string{"intent", "termsOrigin", "meaningEvidence", "classTerms", "sampleValues"} {
+		before, present := args[key]
+		args[key] = "PRIVATE"
+		in.Arguments, _ = json.Marshal(args)
+		if _, err := s.Call(ctx, in); err == nil || g.calls != 0 || a.reserves != 0 {
+			t.Fatal("altered request")
+		}
+		if present {
+			args[key] = before
+		} else {
+			delete(args, key)
+		}
+	}
+}
 func TestStoredDiscoveryRefusesSamplesBeforeDispatch(t *testing.T) {
 	a, g := new(fakeAdmission), new(fakeGateway)
 	s := Service{Auth: &fakeAuth{true}, Admission: a, Gateway: g, FingerprintKey: make([]byte, 32)}

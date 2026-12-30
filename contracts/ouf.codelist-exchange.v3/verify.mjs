@@ -92,7 +92,7 @@ const legacy = Object.fromEntries(Object.entries(routes).map(([name,r])=>{
 assert.equal(hash(legacy),'sha256:0f9f5c8be7192996468362a9bcdf585e68e3498159fb0ac0ab0413c09594b0ae');
 const v1='../ouf.codelist-exchange.v1/routes.json';
 if (existsSync(new URL(v1,root))) {
-  assert.equal(digest(bytes(v1)),'sha256:a30856a902018fc9f90b5de3bf4dadd49439dc994f9ded22dd0e4a04bb47efc0');
+  assert.equal(digest(bytes(v1)),'sha256:582b323964b9efb6784da3cbc10f7f07798ef73a6cc2592b567ff390420c79cd');
   for (const [name,r] of Object.entries(load(v1).routes))
     assert.deepEqual(legacy[name],omit(r,'requestBytes','responseBytes'),name);
 }

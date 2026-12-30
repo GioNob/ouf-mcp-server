@@ -606,7 +606,8 @@ func (s BatchStart) CSVSuccessor(pin CSVPin) bool {
 
 // A summary belongs to this read only. Never checkpoint the URL or the notice.
 type CSVSummary struct {
-	VersionCounts *CSVVersionCounts
+	ReferenceReview bool `json:",omitempty"`
+	VersionCounts   *CSVVersionCounts
 	CSVVisibility
 	Linked  bool
 	RetryAt time.Time
@@ -702,6 +703,7 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 	if reply.Version != r.OwnerVersion && manifest.CSVPublicLinksEnabled() && v.VisibilityURL == "" {
 		return lost("LINK_OF_ANOTHER_VERSION")
 	}
+	out.ReferenceReview = manifest.ReferencesEnabled() && reply.Version == r.OwnerVersion
 	out.CSVVisibility, out.Linked = v, reply.Version == r.OwnerVersion && manifest.CSVPublicLinksEnabled() && r.HasLinked()
 	if counts := versionCounts(result.Body, s.CSV.Pin); counts.For(s.CSV.Destination) && reply.PublicationRef == r.PublicationRef {
 		out.VersionCounts = counts

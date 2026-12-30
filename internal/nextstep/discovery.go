@@ -1,8 +1,11 @@
 package nextstep
 
 import (
+	"slices"
 	"unicode/utf8"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 )
 
@@ -15,6 +18,62 @@ func intentHint(_ Object, column Object, name string) Object {
 		hint["dataType"] = typ
 	}
 	return hint
+}
+
+func (e Engine) discoveryContinuation(input, owner Object) Object {
+	if !manifest.LiveCatalogsEnabled() {
+		return nil
+	}
+	id, _ := owner["continuationRequestId"].(string)
+	if id == "" || id == input["requestId"] || !analysis.CanonicalUUID(id) || owner["state"] != "SUCCEEDED" {
+		return nil
+	}
+	args := Object{"requestId": id}
+	if e.Valid == nil || !e.Valid("semantic.discovery.status", args) {
+		return nil
+	}
+	next := e.apiCall("DISCOVERY_PENDING", "semantic.discovery.status", args)
+	next["userMessage"] = "Conservo i risultati locali e verifico la continuazione della ricerca."
+	return next
+}
+
+func (e Engine) discoveryChoice(input, owner Object) Object {
+	if input["analysisId"] != nil || owner["state"] != "SUCCEEDED" || e.CommandKey == nil || e.Valid == nil {
+		return nil
+	}
+	request, _ := owner["requestId"].(string)
+	if !analysis.CanonicalUUID(request) || request != input["requestId"] {
+		return nil
+	}
+	rows, _ := owner["candidates"].([]any)
+	ids, _ := owner["adoptableCandidateIds"].([]any)
+	const tool = "semantic.discovery.adopt"
+	const reason = "CANDIDATE_SELECTION_REQUIRED"
+	var choices []Object
+	for _, v := range rows {
+		row, _ := v.(Object)
+		id, _ := row["candidateId"].(string)
+		if !analysis.CanonicalUUID(id) || !slices.Contains(ids, any(id)) {
+			continue
+		}
+		provider, _ := row["providerId"].(string)
+		trust, _ := row["providerTrust"].(string)
+		if provider == "" || trust == "" {
+			continue
+		}
+		args := Object{"requestId": request, "candidateId": id}
+		args["commandKey"] = e.CommandKey(tool, args, owner, input)
+		if e.Valid(tool, args) {
+			choices = append(choices, alternative(tool, args, reason, "Catalogo "+provider+". Autorevolezza "+trust+". Adotta in bozza solo dopo la scelta esplicita della persona."))
+		}
+		if len(choices) == 4 {
+			break
+		}
+	}
+	if len(choices) == 0 {
+		return nil
+	}
+	return draftDecision(reason, "Chiedi alla persona quale proposta adottare in bozza.", choices)
 }
 
 func (e Engine) emptyCandidates(input Object) Object {

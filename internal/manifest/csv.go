@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+const LiveCatalogsSetting = "OUF_ANALYSIS_LIVE_CATALOGS_ENABLED"
+const ReferencesSetting = "OUF_ANALYSIS_REFERENCES_ENABLED"
+
+func LiveCatalogsEnabled() bool { return strings.EqualFold(os.Getenv(LiveCatalogsSetting), "true") }
+func ReferencesEnabled() bool   { return strings.EqualFold(os.Getenv(ReferencesSetting), "true") }
+
 const CSVMissingTermsSetting = "OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED"
 const CSVPublicLinksSetting = "OUF_ANALYSIS_CSV_PUBLIC_LINKS_ENABLED"
 const ColumnMeaningSetting = "OUF_MCP_COLUMN_MEANING_ENABLED"

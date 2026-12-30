@@ -1,0 +1,24 @@
+{
+  "contract": "ReferenceDefinitionV1",
+  "definitionId": "00000000-0000-4000-8000-000000000006",
+  "version": 1,
+  "revisionId": "00000000-0000-4000-8000-000000000007",
+  "origin": "ouf",
+  "iri": "https://v.invalid/r",
+  "inverseIri": "https://v.invalid/i",
+  "domain": "https://v.invalid/a",
+  "range": "https://v.invalid/b",
+  "maxOut": null,
+  "maxIn": 1,
+  "profiles": [
+    {
+      "id": "p1",
+      "modes": [
+        "identico"
+      ],
+      "context": [],
+      "aliases": [],
+      "precise": false
+    }
+  ]
+}

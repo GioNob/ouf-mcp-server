@@ -2,9 +2,30 @@ package orchestration
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 )
+
+// Bound only inside the delegated Row Model worker, never from tool inputs.
+// This guards the internal call path. The Gateway still checks with Onboarding.
+type meaningRequestKey struct{}
+
+func WithMeaningRequest(ctx context.Context, args map[string]any) context.Context {
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, meaningRequestKey{}, sha256.Sum256(raw))
+}
+
+func boundMeaningRequest(ctx context.Context, in Invocation, fields map[string]any) bool {
+	hash, ok := ctx.Value(meaningRequestKey{}).([32]byte)
+	return ok && manifest.LiveCatalogsEnabled() && hash == sha256.Sum256(in.Arguments) && in.Owner == "semantic" && in.Identity.ActorType == "HUMAN" && in.Identity.Delegation != "" &&
+		len(fields) == 7 && fields["requestedArtifactType"] == "PROPERTY" && fields["intent"] != nil && fields["preferredLanguages"] != nil && fields["meaningTerms"] != nil && fields["classTerms"] != nil && fields["meaningEvidence"] != nil
+}
 
 type csvLinkSlot struct{}
 type csvSearchRetry struct{}

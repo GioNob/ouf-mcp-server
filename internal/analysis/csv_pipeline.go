@@ -105,8 +105,9 @@ type CSVPipeline struct {
 }
 
 type csvColumnSearch struct {
-	RowChecked     bool            `json:",omitempty"`
-	Batch          *columnProgress `json:",omitempty"`
+	Live           *liveCatalogSearch `json:",omitempty"`
+	RowChecked     bool               `json:",omitempty"`
+	Batch          *columnProgress    `json:",omitempty"`
 	Intent         string
 	Stage, Reached int
 	Level          int `json:",omitempty"`
@@ -247,6 +248,9 @@ func (s *csvColumnSearch) direct(d TableDraft, item TableReviewItem) bool {
 }
 
 func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
+	if msg := s.Live.notice(); msg != "" && len(s.Fits) == 0 {
+		s.Cause = msg
+	}
 	v := TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
 	if s.Truncated {
 		s.Cause = "Ricerca incompleta"
@@ -301,6 +305,15 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 			if genericQuantity(f.Label) && !strings.HasPrefix(m.Definition, measureWarning) {
 				m.Definition = measureWarning + " " + m.Definition
 				m.FromCatalog = true
+			}
+		}
+		if provider := s.Live.provider(c.Origin); provider != "" {
+			for _, offer := range s.Live.Offers {
+				if offer.CandidateID == c.Origin.CandidateID && offer.CanonicalURI == c.TermRef {
+					m.Definition = "Catalogo esterno " + provider + ". Autorevolezza " + offer.ProviderTrust + ". Conferma l’adozione solo se il significato è corretto."
+					m.FromCatalog = true
+					break
+				}
 			}
 		}
 		v.MeaningOptions = append(v.MeaningOptions, CSVMeaningOption{c.TermRef, c.AssessRef, m})

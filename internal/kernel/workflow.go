@@ -218,6 +218,9 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		tool.InputSchema = &public
 		schema = &public
 	}
+	if name == "urban.object.related_search" && manifest.ReferencesEnabled() {
+		tool.Description += " Usa la relazione principale di semantic.get. Per l’inversa dichiarata parti dalla destinazione e usa INBOUND. Segui next anche se la pagina è vuota. I dubbi si esaminano solo nella pagina riservata."
+	}
 	switch name {
 	case "authorization.permissions.propose":
 		permissionSchema(schema)
@@ -859,6 +862,9 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 				if summary.Linked && rows {
 					next = engine.CSVLinkCount(args, next)
 				}
+				if summary.ReferenceReview && next["action"] == "DONE" {
+					nextstep.ReferenceReview(next, practice)
+				}
 			}
 		} else if missing {
 			next = engine.CSVMissingNext(args, analysis.CSVMissing{}, next)
@@ -973,6 +979,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		}
 	}
 	_, hasOpenData := obs["openData"]
+	hideReview := manifest.ReferencesEnabled() && strings.HasPrefix(c.ToolName, "source.onboarding.") && stripReferenceReview(obs)
 
 	engine := s.observedEngine(ctx, result)
 	next, structured, csvRead := s.resultNext(ctx, engine, c, args, obs, result, batch)
@@ -1056,7 +1063,9 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		return result
 	}
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
-	conversation := permanent || csvRead || manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
+	conversation := hideReview || permanent || csvRead || manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
+	conversation = conversation || manifest.ReferencesEnabled() && (c.ToolName == "urban.object.related_search" || c.ToolName == "semantic.get" && next["reasonCode"] == "SEMANTIC_REFERENCE_READ")
+	conversation = conversation || manifest.LiveCatalogsEnabled() && strings.HasPrefix(c.ToolName, "semantic.discovery.")
 	conversation = conversation || manifest.CSVPublicLinksEnabled() && c.ToolName == "urban.object.related_search" && args["canonicalType"] != nil
 	if c.ToolName == "source.onboarding.read" && hasOpenData {
 		// Rebuild text even if the response lacked a complete CSV envelope.
@@ -1078,7 +1087,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		if message == nil {
 			message = nextstep.Object{"code": structured["code"]}
 		}
-		if manifest.CodelistEnabled() {
+		if manifest.CodelistEnabled() || hideReview {
 			message = structured
 		}
 		message["next"] = structured["next"]

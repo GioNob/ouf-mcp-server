@@ -299,7 +299,7 @@
       "response": "readySNAPSHOT",
       "success": 200,
       "requestBytes": 131072,
-      "responseBytes": 4096,
+      "responseBytes": 65536,
       "idempotencyKey": "none",
       "pending": false
     },

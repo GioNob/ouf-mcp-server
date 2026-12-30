@@ -487,14 +487,20 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			return Result{}, errors.New("INVALID_BATCH_EFFECT_BINDING")
 		}
 	}
+	verifiedMeaning := false
 	if discoveryCommand {
 		// Also guard stored plans and non-SDK callers before fingerprinting or dispatch.
 		var fields map[string]any
 		if !strictjson.Valid(in.Arguments) || json.Unmarshal(in.Arguments, &fields) != nil {
 			return Result{}, errors.New("INVALID_DISCOVERY_ARGUMENTS")
 		}
+		verifiedMeaning = boundMeaningRequest(ctx, in, fields)
 		for key, value := range fields {
 			switch key {
+			case "meaningTerms", "classTerms", "meaningEvidence":
+				if !verifiedMeaning {
+					return Result{}, errors.New("INVALID_DISCOVERY_ARGUMENTS")
+				}
 			case "requestedArtifactType", "intent", "description", "rowClass", "idempotencyKey":
 				if _, ok := value.(string); !ok {
 					return Result{}, errors.New("INVALID_DISCOVERY_ARGUMENTS")
@@ -580,7 +586,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if link {
 		if !discoveryCommand || in.Owner != "semantic" || in.Identity.ActorType != "HUMAN" ||
 			in.Identity.Delegation == "" || in.DiscoveryAdmissionKey != "" || permit != nil ||
-			!strings.HasPrefix(admissionKey, "csv-link:") || uuid.Validate(strings.TrimPrefix(admissionKey, "csv-link:")) != nil || linkSlot < 1 {
+			(!verifiedMeaning && (!strings.HasPrefix(admissionKey, "csv-link:") || uuid.Validate(strings.TrimPrefix(admissionKey, "csv-link:")) != nil)) || linkSlot < 1 {
 			return Result{}, ErrUnauthorized
 		}
 		if linkSlot > 1 {

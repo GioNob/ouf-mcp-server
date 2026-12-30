@@ -35,7 +35,7 @@ func TestCSVVersionCodesNeedTheSwitch(t *testing.T) {
 // Inspect the consumers independently of the projection. A new comparison
 // must fail by name until the code has been reviewed for disclosure.
 func TestChatProblemCodes(t *testing.T) {
-	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVVersionSetting} {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVVersionSetting, manifest.ReferencesSetting} {
 		t.Setenv(k, "true")
 	}
 	check := func(code string) {

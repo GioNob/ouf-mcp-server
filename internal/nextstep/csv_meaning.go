@@ -98,6 +98,9 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 		if p.Retry.Waiting() {
 			next["userMessage"] = csvServiceWait
 		}
+		if msg := p.LiveNotice(); msg != "" {
+			next["userMessage"] = msg
+		}
 		return next
 	}
 	if retry := d.RowClass.MeaningRetry; retry != nil && slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool {

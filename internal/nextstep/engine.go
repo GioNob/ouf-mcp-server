@@ -397,6 +397,16 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		}
 	}
 	next := e.evaluate(c, policy, input, obs, failed)
+	if !failed && manifest.LiveCatalogsEnabled() && c.ToolName == "semantic.discovery.candidates" {
+		if choice := e.discoveryChoice(input, owner); choice != nil {
+			next = choice
+		}
+	}
+	if !failed && input["analysisId"] == nil && (c.ToolName == "semantic.discovery.status" || c.ToolName == "semantic.discovery.request") {
+		if continuation := e.discoveryContinuation(input, owner); continuation != nil {
+			next = continuation
+		}
+	}
 	if failed && obs["code"] == analysis.ErrCSVShape.Error() {
 		next = BatchBlock(analysis.ErrCSVShape.Error())
 	}
@@ -453,6 +463,18 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			// Say the same for every empty search. It must not reveal data
 			// that the person cannot see.
 			next["userMessage"] = csvEmptySearch
+		}
+	}
+	if !failed && manifest.ReferencesEnabled() && c.ToolName == "semantic.get" && input["analysisId"] == nil {
+		if directions := referenceDirections(input, owner); directions != nil {
+			next = directions
+		}
+	}
+	if manifest.ReferencesEnabled() && c.ToolName == "urban.object.related_search" && input["canonicalType"] == nil {
+		if !failed {
+			next = e.relatedPage(c.ToolName, input, owner)
+		} else if FailureCode(obs) == "REFERENCE_CURSOR_STALE" {
+			next = ManualBlock("REFERENCE_CURSOR_STALE", "I collegamenti sono cambiati. Riparti dalla prima pagina con i permessi correnti.", "AGENT")
 		}
 	}
 	if !failed && c.ToolName == "source.file.upload.status" && owner["status"] == "REJECTED" {

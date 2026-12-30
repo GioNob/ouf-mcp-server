@@ -90,6 +90,12 @@ jobs:
       - *setup-go
       - *verify-go
       - run: go mod download
+      - name: Shared codelist exchange contracts
+        run: |
+          node contracts/ouf.codelist-exchange.v1/verify.mjs
+          node contracts/ouf.codelist-exchange.v3/verify.mjs
+      - name: D2 verified catalog discovery and E6 private reference navigation
+        run: go test -p 1 -count=1 -v -run '^Test(D2|E6|CSVLinks|StoredDiscoveryRefusesSamplesBeforeDispatch|CSVMirrorReplayResumesStatus)' ./internal/analysis ./internal/nextstep ./internal/kernel ./internal/orchestration
       - name: B3 CSV destination selection, privacy and disabled opening
         run: go test -p 1 -count=1 -v -run '^TestB3Destination' ./internal/analysis ./internal/fileprivacy ./internal/adapter/httpclient
       - run: node scripts/test_picker_portability.mjs

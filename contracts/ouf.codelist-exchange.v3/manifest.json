@@ -5,7 +5,7 @@
     "exchange.schema.json": "sha256:411c395dabc9cc590a094de74159d70b725c5079d20b46893addd560e078bc3b",
     "routes.json": "sha256:31019651f1fb05824c02e5fc012ba587e09dbba0411a1d9acaa7661d6ad7d55c",
     "vectors.json": "sha256:69dfae83996a90b5d977d43c34a8c8925e4a3a396b4a7e6f69e22339d6bcc222",
-    "verify.mjs": "sha256:71da6b1554f64022183dd244a8414219f254d0aa5a7b2c331dc19f4ea353f46f",
+    "verify.mjs": "sha256:0fd4387ec25258feb8f70b11bad5efc9a6a02d1062470cdbeaff5b1a507849d7",
     "native-vectors.json": "sha256:75969c21f3f8d23aa1719da8fee2aa94717b1927167d218187d8170eafae0c71"
   }
 }
