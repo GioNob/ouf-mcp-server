@@ -48,7 +48,8 @@ func TestCSVVersionSameDate(t *testing.T) {
 	}
 	s := CSVSelection{}
 	s.offer(lists)
-	if o := s.question("work", "").Options[1]; o.Number != 2 || o.Since.UTC().Format(time.RFC3339) != b.VisibleSince {
+	q := s.question("work", "")
+	if o := s.question("work", q.Options[2].Token).Options[0]; o.Number != 2 || o.Since.UTC().Format(time.RFC3339) != b.VisibleSince || !s.needsPage() {
 		t.Fatal(o)
 	}
 	good := string(wire255([]CSVList{d}))

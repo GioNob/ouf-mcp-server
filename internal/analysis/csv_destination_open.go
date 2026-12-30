@@ -54,6 +54,9 @@ func (c Coordinator) checkpointSelection(ctx context.Context, scope Scope, start
 	}
 	next.Revision = start.Selection.Revision + 1
 	if err := store.SaveCSVSelection(ctx, scope, *start, next); err != nil {
+		if transient, _ := orchestration.StoreFault(err); transient {
+			return openingFailure(err, true)
+		}
 		return err
 	}
 	start.Selection = &next
@@ -187,7 +190,14 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 		case "CURRENT":
 			return nil, ErrCSVCurrent
 		case "DESTINATION_REQUIRED":
-			if !s.choose(start.ID, answer) {
+			stale := s.Code == "CSV_EXPIRED" || s.Code == "CSV_WITHDRAWN" || s.Code == "CSV_BASE_CHANGED"
+			if answer == s.pageToken(start.ID, -1) || !stale && s.needsPage() {
+				s.Deadline = time.UnixMilli(start.Mandate.BoundView().ExpiresAtMs)
+				s.preparePage(time.Now().UTC())
+				answer = ""
+			} else if stale {
+				return nil, s.pageQuestion(start.ID)
+			} else if !s.choose(start.ID, answer) {
 				return nil, s.question(start.ID, answer)
 			}
 		case "DESTINATION_SELECTED":
@@ -219,7 +229,7 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 				}
 				return b, nil
 			}
-		case "LOOKUP", "WAITING", "READING", "BASE_CHANGED":
+		case "LOOKUP", "WAITING", "READING", "BASE_CHANGED", "PENDING":
 			now := time.Now().UTC()
 			s.Deadline = time.UnixMilli(start.Mandate.BoundView().ExpiresAtMs)
 			if now.Before(s.Due) {
@@ -232,13 +242,34 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 			if !now.Before(s.Deadline) {
 				return nil, ErrExpired
 			}
+			if s.Page != nil && !now.Before(s.Page.ExpiresAt) {
+				s.stalePage("CSV_EXPIRED")
+				break
+			}
+			if s.State == "PENDING" && answer != "" {
+				return nil, s.pageQuestion(start.ID)
+			}
+			budget := orchestration.AttemptEvent{Number: s.Attempts, Limit: MaxRetryAttempts, Deadline: s.Deadline}
+			if budget.Slow(now) {
+				s.State, s.Code = "BLOCKED", openingExhausted
+				break
+			}
+			op, args := orchestration.RowDestinations, csvObject{}
+			if s.Page != nil {
+				op, args = orchestration.RowDestinationSelection, s.Page.arguments(start.ID)
+				answer = ""
+				if err := VerifyTableMandate(ctx, *start); err != nil {
+					return nil, openingFailure(err, true)
+				}
+			}
 			s.Attempts++
 			s.State, s.Due = "READING", minTime(now.Add(csvDispatchLease+batchBackoff(s.Attempts)), s.Deadline)
 			if err := save(s); err != nil {
 				return nil, err
 			}
+			s = *start.Selection
 			readCtx, cancel := context.WithDeadline(ctx, s.Deadline)
-			result, err := c.csvCall(readCtx, i, sum, start.Epoch, csvRead, orchestration.RowDestinations, csvObject{})
+			result, err := c.csvCall(readCtx, i, sum, start.Epoch, csvRead, op, args)
 			cancel()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -249,7 +280,11 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 			switch {
 			case !now.Before(s.Deadline):
 				return nil, ErrExpired
-			case refusal != nil && (refusal.Code == orchestration.CSVVersionInvalid || status == 404 && refusal.Code != "CSV_AUTHORITY"):
+			case s.Page == nil && (errors.Is(err, orchestration.ErrResultLimit) || status == 413 && refusal != nil && refusal.Code == "ROW_SIZE"):
+				s.preparePage(now)
+			case s.Page != nil && refusal != nil && (refusal.Code == "CSV_EXPIRED" || refusal.Code == "CSV_WITHDRAWN" || refusal.Code == "CSV_BASE_CHANGED"):
+				s.stalePage(refusal.Code)
+			case s.Page == nil && refusal != nil && (refusal.Code == orchestration.CSVVersionInvalid || status == 404 && refusal.Code != "CSV_AUTHORITY"):
 				s.offer(nil)
 				s.Code = orchestration.CSVVersionInvalid
 				answer = ""
@@ -262,6 +297,8 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 				} else {
 					s.pause(now, maxTime(result.Observation.Due, d.Due()))
 				}
+			case s.Page != nil:
+				s.receivePage(start.ID, result, now)
 			default:
 				lists, e := readCSVLists(result.Body)
 				if result.Replay || status != 200 || e != nil && lists == nil {
@@ -271,6 +308,9 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 					if e != nil {
 						s.Code = orchestration.CSVVersionInvalid
 					}
+					if s.needsPage() {
+						s.preparePage(now)
+					}
 					answer = ""
 				}
 			}
@@ -279,6 +319,9 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 		}
 		if err := save(s); err != nil {
 			return nil, err
+		}
+		if s.State == "PENDING" {
+			return nil, s.pageQuestion(start.ID)
 		}
 	}
 }

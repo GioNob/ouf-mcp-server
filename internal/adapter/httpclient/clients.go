@@ -18,6 +18,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/hostfiles"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/probe"
@@ -263,7 +264,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	}
 	csv := in.RowOperation != 0 && in.Owner == "onboarding" && in.Identity.ActorType == "HUMAN" && in.Identity.Delegation != "" && ((in.RowOperation == orchestration.RowPin || in.RowOperation == orchestration.RowSource) && in.CapabilityID == csvPinScope && in.OperationClass == "READ" ||
 		in.RowOperation == orchestration.RowPropose && in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && in.OperationClass == "COMMAND" ||
-		(in.RowOperation == orchestration.RowRead || in.RowOperation == orchestration.RowReconcile || in.RowOperation == orchestration.RowDestinations && manifest.CSVVersionEnabled()) && in.CapabilityID == "ouf.managed-source.onboarding.read" && in.OperationClass == "READ")
+		(in.RowOperation == orchestration.RowRead || in.RowOperation == orchestration.RowReconcile || in.RowOperation.DestinationRead() && manifest.CSVVersionEnabled()) && in.CapabilityID == "ouf.managed-source.onboarding.read" && in.OperationClass == "READ")
 	versioned := orchestration.CSVVersionRequest(in.RowOperation, in.CapabilityID, in.Arguments)
 	maxEnvelope := 65536
 	// The historical gateway caps read and reconcile requests at 64 KiB.
@@ -400,11 +401,14 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		const root = "/api/internal/v2/onboarding/row-model/"
 		endpoint.RawPath = ""
 		switch in.RowOperation {
-		case orchestration.RowDestinations:
-			if !versioned || string(in.Arguments) != "{}" || in.MaxResultBytes > 65536 || in.GatewayBindingRef != "capability://"+in.CapabilityID {
+		case orchestration.RowDestinations, orchestration.RowDestinationSelection:
+			if !versioned || !orchestration.DestinationArguments(in.RowOperation, in.Arguments) || in.MaxResultBytes < 1 || in.MaxResultBytes > fileprivacy.DestinationLimit || in.GatewayBindingRef != "capability://"+in.CapabilityID {
 				return orchestration.GatewayResponse{}, analysis.ErrInvalid
 			}
 			endpoint.Path, endpoint.RawQuery = root+"destinations", ""
+			if in.RowOperation == orchestration.RowDestinationSelection {
+				endpoint.Path = root + "destination-selection"
+			}
 		case orchestration.RowPin, orchestration.RowSource:
 
 			var q struct {
@@ -569,7 +573,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			return orchestration.CSVVersionResponse(out), nil
 		}
 		// Only a complete, closed Gateway refusal can override a 502.
-		if out.Status == http.StatusBadGateway && (versioned || in.CodelistExchange || in.CapabilityID == "ouf.managed-source.onboarding.read") {
+		if out.Status == http.StatusBadGateway && in.RowOperation != orchestration.RowDestinationSelection && (versioned || in.CodelistExchange || in.CapabilityID == "ouf.managed-source.onboarding.read") {
 			if body, err := io.ReadAll(io.LimitReader(res.Body, min(limit, 512)+1)); err == nil && int64(len(body)) <= min(limit, 512) {
 				out.Body = body
 			}

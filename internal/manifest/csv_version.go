@@ -3,6 +3,8 @@ package manifest
 import (
 	"os"
 	"strings"
+
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 )
 
 const CSVVersionSetting = "OUF_ANALYSIS_CSV_VERSION_ENABLED"
@@ -17,9 +19,10 @@ func csvPlanSelection(schema map[string]any) {
 	props := schema["properties"].(object)
 	props["csvChoice"] = object{"type": "string", "pattern": "^[0-9a-f]{64}$"}
 	uuid := object{"$ref": "#/$defs/uuid"}
-	props["destination"] = object{"type": "object", "additionalProperties": false,
+	replace := object{"type": "object", "additionalProperties": false,
 		"required":   []string{"mode", "sourceId", "basePracticeRef", "basePublicationRef"},
-		"properties": object{"mode": object{"const": "REPLACE"}, "sourceId": object{"type": "string", "pattern": "^csv-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}, "basePracticeRef": uuid, "basePublicationRef": object{"type": "string", "pattern": `^\S+$`, "maxLength": 512}}}
+		"properties": object{"mode": object{"const": "REPLACE"}, "sourceId": object{"type": "string", "pattern": "^csv-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}, "basePracticeRef": uuid, "basePublicationRef": object{"type": "string", "pattern": fileprivacy.PublicationPattern, "maxLength": 512}}}
+	props["destination"] = object{"oneOf": []object{replace, {"type": "object", "additionalProperties": false, "required": []string{"mode"}, "properties": object{"mode": object{"const": "NEW"}}}}}
 	schema["allOf"] = append(schema["allOf"].([]any), object{
 		"if": object{"anyOf": []object{{"required": []string{"csvChoice"}}, {"required": []string{"destination"}}}},
 		"then": object{"required": []string{"commandKey", "mode", "tableDiscoveryVersion", "unitProfileRef", "assetId"},

@@ -244,7 +244,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if discovery.TableDiscoveryVersion == 1 && !dynamic && !TableReviewEnabled() {
 		return BatchStart{}, ErrTableReviewDisabled
 	}
-	if (c.CSVChoice != "" || c.CSVPage != nil) && (!dynamic || !manifest.CSVVersionEnabled() || c.CSVPage != nil && (!c.CSVPage.valid() || c.CSVPage.Mode != "REPLACE" || c.CSVChoice != "")) {
+	if (c.CSVChoice != "" || c.CSVPage != nil) && (!dynamic || !manifest.CSVVersionEnabled() || c.CSVPage != nil && (!c.CSVPage.valid() || c.CSVChoice != "")) {
 		return BatchStart{}, ErrInvalid
 	}
 	vocabulary := discovery.CodelistProposals != nil || manifest.CodelistEnabled() && dynamic

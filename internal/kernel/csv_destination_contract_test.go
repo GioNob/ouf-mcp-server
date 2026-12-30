@@ -3,6 +3,7 @@ package kernel
 import (
 	"encoding/json"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/google/uuid"
 	"strings"
@@ -56,6 +57,51 @@ func TestCSVVersionNextContract(t *testing.T) {
 			}
 			if err := contract.Validate(value); err != nil {
 				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestB3DestinationNext(t *testing.T) {
+	t.Setenv(manifest.CSVVersionSetting, "true")
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://fixture.invalid/")
+	s, ctx, _, _ := csvSearchFixture(t)
+	const tool = "source.analysis.plan"
+	for _, cap := range s.manifest.ToolEligible() {
+		if cap.ToolName == tool {
+			registerAnalysisTool(s, cap, s.manifest, nil)
+		}
+	}
+	ref := "00000000-0000-4000-8000-000000000022"
+	token := strings.Repeat("a", 64)
+	plan := nextstep.Object{"commandKey": uuid.NewString(), "mode": analysis.BatchMode, "assetId": uuid.NewString(), "unitProfileRef": nextstep.Object{"profileId": uuid.NewString(), "unitRef": "table:0", "profileVersion": 1, "schemaHash": "sha256:" + token}, "tableDiscoveryVersion": 1, "destination": nextstep.Object{"name": "private"}}
+	contract := nextContract(t)
+	for _, q := range []analysis.CSVQuestion{
+		{State: "DESTINATION_REQUIRED", LegacyLists: true, SelectionRef: ref},
+		{State: "CSV_EXPIRED", PageToken: token},
+		{State: "CSV_WITHDRAWN", PageToken: token},
+		{State: "DESTINATION_REQUIRED", PageToken: token, Options: []analysis.CSVOption{{Number: 1, Token: token}, {Token: token}, {More: true, Token: token}}},
+	} {
+		raw := localBatchResult(nextstep.Object{"mode": analysis.BatchMode, "state": q.State}, nextstep.CSVQuestion(plan, q))
+		delete(raw.Meta, batchResultMeta)
+		result := s.finalizeBatch(tool, s.decorateResult(ctx, s.tools[tool], plan, raw, true))
+		body := assertBatchWire(t, contract, result)
+		next := body["next"].(nextstep.Object)
+		wire, _ := json.Marshal(result)
+		if result.IsError || strings.Contains(string(wire), "private") || next["reasonCode"] != q.State {
+			t.Fatal("unsafe or missing next", q.State)
+		}
+		if q.SelectionRef != "" {
+			msg := next["userMessage"].(string)
+			if !strings.Contains(msg, "https://fixture.invalid/trusted-human/onboarding/?view=destinations&selectionRef="+ref) || !strings.Contains(msg, "non si possono aggiornare") {
+				t.Fatal("lost THS link or explanation")
+			}
+		}
+		for _, v := range next["alternatives"].([]any) {
+			option := v.(nextstep.Object)
+			args := option["arguments"].(nextstep.Object)
+			if option["tool"] != tool || option["action"] != "WAIT_FOR_HUMAN" || args["commandKey"] != plan["commandKey"] || args["destination"] != nil || args["selectionRef"] != nil || (args["csvChoice"] == nil) != (q.SelectionRef != "") {
+				t.Fatal("lost continuation")
 			}
 		}
 	}

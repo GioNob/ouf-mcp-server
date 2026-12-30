@@ -159,7 +159,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		}
 	}
 	resource := orchestration.ResourceContext{TenantID: i.TenantID}
-	if id == csvRead && op != orchestration.RowDestinations || id == csvReview || op == orchestration.RowSource {
+	if id == csvRead && !op.DestinationRead() || id == csvReview || op == orchestration.RowSource {
 		if len(pins) != 1 || pins[0].Tenant != i.TenantID || pins[0].SourceID == "" || !CanonicalUUID(pins[0].PracticeRef) {
 			return zero, ErrScope
 		}
@@ -194,7 +194,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 	maxBytes := csvResultLimit(id, op, v2 || meanings, len(args))
 	invocation := orchestration.Invocation{
 		CodelistV2:                v2,
-		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 && op != orchestration.RowDestinations || id == csvOpen),
+		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 && !op.DestinationRead() || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, ServerCheck: op == orchestration.RowPin || op == orchestration.RowRead, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: manifest.OwnerTimeout(id, true),
@@ -215,6 +215,9 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		return zero, ErrKeyReuse
 	}
 	if id == csvReview || id == csvOpen && err != nil {
+		return result, err
+	}
+	if op == orchestration.RowDestinations && errors.Is(err, orchestration.ErrResultLimit) {
 		return result, err
 	}
 	if err != nil || result.Problem != nil || result.Replay && result.AttemptState == "FAILED" {

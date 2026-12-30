@@ -27,7 +27,12 @@ const (
 	RowPin
 	RowSource
 	RowDestinations
+	RowDestinationSelection
 )
+
+func (op RowOperation) DestinationRead() bool {
+	return op == RowDestinations || op == RowDestinationSelection
+}
 
 // The owner deduplicates commandKey. A fresh admission key is allowed only
 // after a typed transient refusal or an authorized negative receipt lookup.

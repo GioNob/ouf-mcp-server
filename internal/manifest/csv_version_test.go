@@ -55,6 +55,18 @@ func TestCSVVersionPlanForms(t *testing.T) {
 			check(false)
 			delete(args, "csvChoice")
 			check(on)
+			d := args["destination"].(map[string]any)
+			d["basePublicationRef"] = "bundle-a:1:sha256:" + strings.Repeat("a", 64)
+			check(on)
+			d["basePublicationRef"] = "bundle-a:1:sha256:abcd"
+			check(false)
+			d["basePublicationRef"] = "bundle-a"
+			delete(d, "basePracticeRef")
+			check(false)
+			args["destination"] = map[string]any{"mode": "NEW"}
+			check(on)
+			args["destination"].(map[string]any)["name"] = "private"
+			check(false)
 		}
 	}
 }

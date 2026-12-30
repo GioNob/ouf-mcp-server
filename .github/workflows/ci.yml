@@ -90,6 +90,8 @@ jobs:
       - *setup-go
       - *verify-go
       - run: go mod download
+      - name: B3 CSV destination selection, privacy and disabled opening
+        run: go test -p 1 -count=1 -v -run '^TestB3Destination' ./internal/analysis ./internal/fileprivacy ./internal/adapter/httpclient
       - run: node scripts/test_picker_portability.mjs
       - run: pip install -r .pairwise/gateway/requirements-dev.txt
       - run: python3 -m unittest -v scripts.test_value_type_schemas

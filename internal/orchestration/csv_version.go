@@ -2,7 +2,9 @@ package orchestration
 
 import (
 	"encoding/json"
+	"regexp"
 
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/strictjson"
 )
@@ -13,7 +15,7 @@ func CSVVersionRequest(op RowOperation, id string, args []byte) bool {
 	if !manifest.CSVVersionEnabled() {
 		return false
 	}
-	if op == RowDestinations {
+	if op.DestinationRead() {
 		return id == "ouf.managed-source.onboarding.read"
 	}
 	if id != "ouf.managed-source.onboarding.create" {
@@ -26,8 +28,31 @@ func CSVVersionRequest(op RowOperation, id string, args []byte) bool {
 	return json.Unmarshal(args, &q) == nil && q.Contract == "ouf.row-model.v2" && q.Destination != nil
 }
 
+var selectionAnalysis = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func DestinationArguments(op RowOperation, raw []byte) bool {
+	if op == RowDestinations {
+		return string(raw) == "{}"
+	}
+	if op != RowDestinationSelection {
+		return false
+	}
+	o := fileprivacy.Decode(raw)
+	if len(o) == 1 {
+		ref, _ := o["selectionRef"].(string)
+		return validPractice(ref)
+	}
+	id, _ := o["analysisId"].(string)
+	key, _ := o["commandKey"].(string)
+	n, _ := o["selectionRevision"].(json.Number)
+	rev, err := n.Int64()
+	return len(o) == 3 && selectionAnalysis.MatchString(id) && validPractice(key) && err == nil && rev > 0 && rev < 1<<53
+}
+
 func CSVVersionCode(code string) bool {
 	switch code {
+	case "ROW_SIZE":
+		return true
 	case CSVVersionInvalid, "ROW_ARGUMENTS", "IDEMPOTENCY_KEY_REUSE", "CSV_AUTHORITY", "CSV_DRIFT", "CSV_HASH", "CSV_REF", "CSV_COUNTS", "CSV_ROLE", "CSV_VISIBILITY", "CSV_WITHDRAWN", "CSV_COMPARISON", "CSV_GROUP_CONFLICT", "CSV_BASE_CHANGED", "CSV_EXPIRED", "CSV_INCOMPLETE", "CSV_UNCERTAIN", "CSV_CANCELLED", "UDP_LOT_TOO_LARGE", "CSV_BLOCKED", "CSV_ALL_ROWS_QUARANTINED", "PUBLISHED_DATA_CHANGED", "UDP_OBJECT_NOT_VISIBLE", "CSV_REPLACEMENT_CONFIRMATION", "CSV_KEY_CHANGE", "CSV_RENAME", "ROW_EXECUTION_PINS", "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_INVALID", "CSV_LOCAL_KEY_MATERIALIZED", "CSV_RECORD_PROPERTY_REQUIRED", "CSV_PROFILE":
 		return true
 	}

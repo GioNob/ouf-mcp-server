@@ -11,6 +11,9 @@ import (
 )
 
 func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
+	if q.SelectionRef != "" || len(q.Options) == 0 && q.PageToken != "" {
+		return protectedDestination(plan, q)
+	}
 	msg := "Quale elenco vuoi aggiornare? Puoi anche crearne uno distinto."
 	if len(q.Options) == 1 {
 		msg = "Non trovo elenchi da aggiornare. Vuoi creare un elenco distinto?"
@@ -47,7 +50,42 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 		}
 		choices = append(choices, Object{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.plan", "arguments": args, "reasonCode": q.State, "userMessage": label})
 	}
+	if q.PageToken != "" {
+		args := maps.Clone(plan)
+		delete(args, "destination")
+		args["csvChoice"] = q.PageToken
+		choices = append(choices, Object{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.plan", "arguments": args, "reasonCode": q.State, "userMessage": "Mostra gli elenchi nella pagina riservata"})
+	}
 	return draftDecision(q.State, msg, choices)
+}
+
+func protectedDestination(plan Object, q analysis.CSVQuestion) Object {
+	args := maps.Clone(plan)
+	delete(args, "destination")
+	delete(args, "csvChoice")
+	label := "Riprendi dopo la scelta"
+	msg := "Scegli l’elenco da aggiornare o creane uno distinto nella pagina riservata. "
+	if q.LegacyLists {
+		msg = "Gli elenchi pubblicati prima delle versioni restano consultabili ma non si possono aggiornare. " + msg
+	}
+	if q.SelectionRef != "" {
+		origin := orchestration.TableReviewOrigin()
+		if origin == "" || !analysis.CanonicalUUID(q.SelectionRef) {
+			return CSVVersionBlock("CSV_REF")
+		}
+		msg += origin + "/trusted-human/onboarding/?view=destinations&selectionRef=" + q.SelectionRef
+		if runes(msg) > messageMax {
+			return CSVVersionBlock("CSV_REF")
+		}
+	} else {
+		msg = "L’elenco è cambiato o è stato ritirato. Riapri la pagina riservata per scegliere di nuovo."
+		if q.State == "CSV_EXPIRED" {
+			msg = "Il collegamento è scaduto. Riapri la pagina riservata per scegliere di nuovo."
+		}
+		label = "Riapri la pagina riservata"
+		args["csvChoice"] = q.PageToken
+	}
+	return draftDecision(q.State, msg, []Object{{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.plan", "arguments": args, "reasonCode": q.State, "userMessage": label}})
 }
 
 // CSVRestart opens the same file again under a new command. The earlier answer

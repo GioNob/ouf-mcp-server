@@ -41,10 +41,15 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.SaveCSVSelection": "BatchStart",
 	"analysis.CSVSelection.offer":     "Due",
 	"analysis.CSVSelection.pause":     `Due`,
-	"analysis.versionRefusal":         "Observation Result",
+	// The page shares the read lease and the budget. The receipt only
+	// advances this selection. TestB3DestinationResume and Stale.
+	"analysis.CSVSelection.preparePage": "Due",
+	"analysis.CSVSelection.stalePage":   "Due",
+	"analysis.CSVSelection.receivePage": "Due Observation Result",
+	"analysis.versionRefusal":           "Observation Result",
 	// A replay without a practice is the CURRENT receipt. TestCSVVersionCurrentAfterCrash.
 	"analysis.currentCSV":                      "Result",
-	"analysis.Coordinator.checkpointSelection": "BatchStart",
+	"analysis.Coordinator.checkpointSelection": "BatchStart openingFailure",
 	"analysis.BatchStart.openingReader":        "BatchStart",
 	"analysis.BatchStart.validOpening":         "BatchStart",
 	// A closed opening tells its recorded answer first. The create runs only as
@@ -58,7 +63,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.latestOpening":    "BatchStart*2 ReadBatchStart",
 	"postgres.Store.validBatchStorageID":    "ReadBatchStart",
 	"analysis.Coordinator.reopening":        "BatchStart*2",
-	"analysis.Coordinator.versionedOpening": `Action*2 BatchStart CSVOpeningWait DecideAttempt DecisionFromError Due*5 Observation*2 SavedDue VerifyTableMandate csvCall openCSV openingFailure*2`,
+	"analysis.Coordinator.versionedOpening": `Action*2 BatchStart CSVOpeningWait DecideAttempt DecisionFromError Due*5 Observation*2 SavedDue Slow VerifyTableMandate*2 csvCall openCSV openingFailure*3`,
 	"orchestration.CSVVersionResponse":      "RetryAfter",
 	// D-155. SettleEpoch is the only decision on a changed policy version. Its
 	// loop is bounded and reads the policy, never an owner; policyMoving is the

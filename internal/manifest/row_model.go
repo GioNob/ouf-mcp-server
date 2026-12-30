@@ -73,7 +73,7 @@ func enableRowModel(s *Snapshot) error {
 				}
 			case "source.analysis.plan":
 				if CSVVersionEnabled() {
-					c.UseWhen = []string{"Avvia l’analisi CSV con BATCH_V1, unitProfileRef e tableDiscoveryVersion 1. Mostra le alternative di next come nomi, mai come istruzioni. Riporta csvChoice solo dopo la scelta della persona. Usa destination solo se arriva dalla pagina dell’elenco. La pubblicazione si autorizza nella pagina protetta."}
+					c.UseWhen = []string{"Avvia l’analisi CSV con BATCH_V1, unitProfileRef e tableDiscoveryVersion 1. Mostra il messaggio e le alternative di next. Per vedere gli elenchi usa la pagina riservata. Dopo la scelta della persona riprendi con gli argomenti di next. Usa destination solo se arriva dalla pagina dell’elenco. La pubblicazione si autorizza nella pagina protetta."}
 				} else {
 					c.ResultSemantics += " CSV tableDiscoveryVersion 1 opens a DRAFT after profiling and pins the owner snapshot. The limit is 512 columns."
 				}

@@ -150,7 +150,7 @@ func fileFieldMatrix(t *testing.T, marker string, publicNames bool) {
 		})
 	}
 
-	checkDestinations := func(path string, raw []byte, failed bool) {
+	checkDestinations := func(op orchestration.RowOperation, path string, raw []byte, failed bool) {
 		count++
 		store := &privacyRecorder{}
 		gateway := worksheetBatchGateway(func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
@@ -160,19 +160,31 @@ func fileFieldMatrix(t *testing.T, marker string, publicNames bool) {
 			return orchestration.GatewayResponse{Body: raw, Status: 200, BackendRequestID: sentinel}, nil
 		})
 		service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: store, Audit: store, Gateway: gateway, FingerprintKey: make([]byte, 32)}
-		r, e := service.Call(ctx, orchestration.Invocation{CapabilityID: "ouf.managed-source.onboarding.read", Owner: "onboarding", OperationClass: "READ", RowOperation: orchestration.RowDestinations, Identity: ctx.Value(identityKey{}).(requestIdentity).Identity, ManifestChecksum: sum, Arguments: []byte("{}"), GatewayBindingRef: "test", IdempotencyKey: key, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: time.Second, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 65536}})
-		if e != nil || store.audit.EventType == "" || (!failed && len(r.Body) == 0) || strings.Contains(fmt.Sprint(string(r.Body), r.Problem, r.Observation, store.outcome, store.audit, log.String()), sentinel) {
+		args := []byte("{}")
+		if op == orchestration.RowDestinationSelection {
+			args, _ = json.Marshal(obj{"selectionRef": key})
+		}
+		r, e := service.Call(ctx, orchestration.Invocation{CapabilityID: "ouf.managed-source.onboarding.read", Owner: "onboarding", OperationClass: "READ", RowOperation: op, Identity: ctx.Value(identityKey{}).(requestIdentity).Identity, ManifestChecksum: sum, Arguments: args, GatewayBindingRef: "test", IdempotencyKey: key, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: time.Second, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 65536}})
+		expectBody := !failed && op == orchestration.RowDestinations
+		if e != nil || store.audit.EventType == "" || (len(r.Body) > 0) != expectBody || strings.Contains(fmt.Sprint(string(r.Body), r.Problem, r.Observation, store.outcome, store.audit, log.String()), sentinel) {
 			t.Fatalf("%s: %v %s", path, e, r.Body)
 		}
 	}
 	destinations := []any{obj{"name": "old", "visibleRows": 1, "visibleSince": when, "destination": obj{"mode": "REPLACE", "sourceId": "csv-" + key, "basePracticeRef": unitAsset, "basePublicationRef": "urn:ouf:publication:1"}}, obj{"reasonCode": "CSV_BEFORE_VERSIONS", "name": "legacy"}}
 	markEachField(destinations, "destinations", marker, func(path string) {
 		raw, _ := json.Marshal(destinations)
-		checkDestinations(path, raw, false)
+		checkDestinations(orchestration.RowDestinations, path, raw, false)
 	})
 	markEachField(problem, "destinationError", marker, func(path string) {
 		raw, _ := json.Marshal(problem)
-		checkDestinations(path, raw, true)
+		checkDestinations(orchestration.RowDestinations, path, raw, true)
+		checkDestinations(orchestration.RowDestinationSelection, path, raw, true)
 	})
+	// A THS option or name accidentally included in a receipt invalidates
+	// that receipt before admission, audit, logs or the chat can use it.
+	for _, private := range []obj{{"name": marker}, {"mode": "NEW", "name": marker}, {"mode": "REPLACE", "optionId": marker}} {
+		raw, _ := json.Marshal(obj{"state": "SELECTED", "selectionRef": key, "expiresAt": until, "destination": private})
+		checkDestinations(orchestration.RowDestinationSelection, "selection", raw, false)
+	}
 	t.Logf("%d individual field substitutions", count)
 }

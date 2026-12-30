@@ -779,6 +779,10 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		response = vocabularyAvailability(response)
 	}
 	if CSVVersionRequest(in.RowOperation, in.CapabilityID, in.Arguments) {
+		if in.RowOperation == RowDestinationSelection && ExchangeTransient(response.Status, nil) {
+			// A temporary selection failure has no authoritative receipt.
+			response.Body = nil
+		}
 		response = csvOpeningReceipt(in, CSVVersionResponse(response))
 	} else if in.CodelistExchange {
 		response = presentationRefusal(in, exchangeResponse(response))

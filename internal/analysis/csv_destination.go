@@ -8,6 +8,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GioNob/ouf-mcp-server/internal/displaytime"
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -24,7 +26,7 @@ func CSVPublicationRef(s string) bool {
 }
 
 func (d CSVDestination) valid() bool {
-	return d == (CSVDestination{Mode: "NEW"}) || d.Mode == "REPLACE" && csvSourceID(d.SourceID) && CanonicalUUID(d.BasePracticeRef) && CSVPublicationRef(d.BasePublicationRef)
+	return d == (CSVDestination{Mode: "NEW"}) || d.Mode == "REPLACE" && fileprivacy.ValidReplacement(d.SourceID, d.BasePracticeRef, d.BasePublicationRef)
 }
 
 type CSVList struct {
@@ -43,7 +45,7 @@ func (l CSVList) since() time.Time {
 
 func readCSVLists(raw []byte) ([]CSVList, error) {
 	var entries []json.RawMessage
-	if len(raw) > 65536 || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &entries) != nil || entries == nil {
+	if len(raw) > fileprivacy.DestinationLimit || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &entries) != nil || entries == nil {
 		return nil, ErrProfile
 	}
 	out := make([]CSVList, 0, len(entries))
@@ -79,13 +81,14 @@ type CSVSelection struct {
 	Revision      int64
 	Typed         bool
 	Changed       bool
-	Asked         bool            `json:",omitempty"` // An earlier opening of this file left a choice to the person.
-	Hint          *CSVDestination `json:",omitempty"`
-	LegacyLists   bool            `json:",omitempty"`
-	Lists         []CSVList       `json:",omitempty"`
-	Selected      *CSVDestination `json:",omitempty"`
-	Answer        string          `json:",omitempty"`
-	Code          string          `json:",omitempty"`
+	Asked         bool              `json:",omitempty"` // An earlier opening of this file left a choice to the person.
+	Hint          *CSVDestination   `json:",omitempty"`
+	LegacyLists   bool              `json:",omitempty"`
+	Page          *CSVSelectionPage `json:",omitempty"`
+	Lists         []CSVList         `json:",omitempty"`
+	Selected      *CSVDestination   `json:",omitempty"`
+	Answer        string            `json:",omitempty"`
+	Code          string            `json:",omitempty"`
 	Attempts      int
 	Deadline, Due time.Time
 }
@@ -96,9 +99,11 @@ type CSVOption struct {
 	Since  time.Time
 }
 type CSVQuestion struct {
-	LegacyLists bool
-	State       string
-	Options     []CSVOption
+	PageToken    string
+	SelectionRef string
+	LegacyLists  bool
+	State        string
+	Options      []CSVOption
 }
 
 func (q *CSVQuestion) Error() string { return q.State }
@@ -125,6 +130,9 @@ func (s *CSVSelection) offer(lists []CSVList) {
 		return true
 	})
 	s.Lists, s.State, s.Due = lists, "DESTINATION_REQUIRED", time.Time{}
+	if s.Hint != nil && s.Hint.Mode == "NEW" {
+		s.Hint = nil // A hint cannot authorize creation.
+	}
 	if s.Hint != nil {
 		index := slices.IndexFunc(lists, func(v CSVList) bool { return v.Destination == *s.Hint })
 		if index < 0 {
@@ -137,6 +145,30 @@ func (s *CSVSelection) offer(lists []CSVList) {
 	if len(lists) == 0 && s.Asked {
 		s.Changed = true // The list of that choice is gone.
 	}
+}
+
+// Compare the actual labels, including local time during a clock change.
+func (s CSVSelection) needsPage() bool {
+	if s.LegacyLists {
+		return true
+	}
+	zone, err := displaytime.DisplayZone()
+	if err != nil {
+		return true
+	}
+	seen := make(map[string]bool, len(s.Lists))
+	for _, item := range s.Lists {
+		label := item.since().In(zone).Format(displaytime.CSVMinute)
+		if seen[label] {
+			return true
+		}
+		seen[label] = true
+	}
+	return false
+}
+
+func (s CSVSelection) pageToken(id string, offset int) string {
+	return Digest([]any{"csv-page", id, s.Revision, offset})
 }
 
 // WasAsked reports that the person was offered a list, or chose one. From then on
@@ -179,23 +211,29 @@ func (s CSVSelection) question(id, cursor string) *CSVQuestion {
 	if s.Code == orchestration.CSVVersionInvalid {
 		q.State = s.Code
 	}
-	page := func(i int) string { return Digest([]any{"csv-page", id, s.Revision, i}) }
+	// Reserve one alternative for the protected page. Negative offsets
+	// cannot alias a saved local cursor or a destination token.
+	q.PageToken = s.pageToken(id, -1)
+	size := 2
+	if len(s.Lists) > 2 {
+		size = 1
+	}
 	first := 0
 	if cursor != "" {
-		for n := 2; n < len(s.Lists); n += 2 {
-			if cursor == page(n) {
+		for n := size; n < len(s.Lists); n += size {
+			if cursor == s.pageToken(id, n) {
 				first = n
 				break
 			}
 		}
 	}
-	end := min(first+2, len(s.Lists))
+	end := min(first+size, len(s.Lists))
 	for n, item := range s.Lists[first:end] {
 		q.Options = append(q.Options, CSVOption{Number: first + n + 1, Token: s.token(id, item.Destination), Since: item.since()})
 	}
 	q.Options = append(q.Options, CSVOption{Token: s.token(id, CSVDestination{Mode: "NEW"})})
 	if len(s.Lists) > 2 {
-		q.Options = append(q.Options, CSVOption{Token: page(end % len(s.Lists)), More: true})
+		q.Options = append(q.Options, CSVOption{Token: s.pageToken(id, end%len(s.Lists)), More: true})
 	}
 	return q
 }

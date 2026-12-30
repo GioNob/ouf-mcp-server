@@ -229,6 +229,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					input["commandKey"] = key
 					if start.Selection != nil {
 						delete(input, "destination")
+						if start.Selection.Page != nil {
+							delete(input, "csvChoice")
+						}
 					}
 					next := server.engine(ctx).CSVOpening(input, opening.Decision)
 					if start.Selection != nil && start.Selection.Selected == nil && next["action"] != "BLOCKED" {

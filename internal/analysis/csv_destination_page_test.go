@@ -19,10 +19,14 @@ func TestCSVVersionPageSelector(t *testing.T) {
 	s := CSVSelection{Hint: &c.Destination}
 	s.offer([]CSVList{a, b, c})
 	q := s.question("work", "")
-	if s.Selected != nil || len(q.Options) != 4 || q.Options[0].Number != 1 || q.Options[0].Token != s.token("work", c.Destination) || !q.Options[3].More {
+	if s.Selected != nil || len(q.Options) != 3 || q.Options[0].Number != 1 || q.Options[0].Token != s.token("work", c.Destination) || !q.Options[2].More || q.PageToken == "" {
 		t.Fatal(q)
 	}
-	more := q.Options[3].Token
+	more := q.Options[2].Token
+	if s.choose("work", more) || s.question("work", more).Options[0].Number != 2 {
+		t.Fatal("second page")
+	}
+	more = s.question("work", more).Options[2].Token
 	if s.choose("work", more) || s.question("work", more).Options[0].Number != 3 || s.question("work", more).Options[0].Token != s.token("work", a.Destination) {
 		t.Fatal("pagination")
 	}

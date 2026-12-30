@@ -16,7 +16,7 @@ func fileOperation(id string) bool {
 
 // Older attempts can contain an owner code recorded before the file filter.
 func projectFileAdmission(in Invocation, a *AdmissionDecision) {
-	if in.RowOperation == RowDestinations {
+	if in.RowOperation.DestinationRead() {
 		if CSVVersionCode(a.Observation.Code) {
 			return
 		}
@@ -29,7 +29,7 @@ func projectFileAdmission(in Invocation, a *AdmissionDecision) {
 // Apply the file contract before ObserveOwner, replay references, reconciliation
 // and audit. Preserve the transport byte count separately for admission.
 func projectFileResponse(in Invocation, r GatewayResponse, pickerURL string) GatewayResponse {
-	destinations := in.RowOperation == RowDestinations
+	destinations := in.RowOperation.DestinationRead()
 	if !destinations && !fileOperation(in.CapabilityID) {
 		return r
 	}
@@ -48,7 +48,9 @@ func projectFileResponse(in Invocation, r GatewayResponse, pickerURL string) Gat
 		}
 		out = fileprivacy.Problem(fileprivacy.Decode(r.Body), fileprivacy.Decode(in.Arguments), r.Problem.Code)
 	} else if destinations {
-		if r.Status == 200 {
+		if r.Status == 200 && in.RowOperation == RowDestinationSelection {
+			r.Body = fileprivacy.DestinationSelection(r.Body)
+		} else if r.Status == 200 {
 			r.Body = fileprivacy.Destinations(r.Body)
 		} else {
 			r.Body = nil
