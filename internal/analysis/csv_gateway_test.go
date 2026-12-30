@@ -107,6 +107,16 @@ func gatewayStart(t *testing.T, data map[string]json.RawMessage) BatchStart {
 	return BatchStart{ID: Digest("batch"), CSV: b, Profile: p}
 }
 
+// mandated binds an active mandate to the start. A pin needs one.
+func mandated(ctx context.Context, s *BatchStart) context.Context {
+	m := BatchMandate{StartRef: uuid.NewString(), Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE"}
+	m.Binding = testCSVActiveBinding(m, s.ID, time.Now())
+	raw, _ := json.Marshal(BatchStartBinding{Installation: "fixture", Workload: "mcp", Issuer: "issuer", Scope: []string{"ouf.semantic.search"}, TableDiscoveryVersion: 1, TableMandate: true})
+	m.StartBinding = base64.RawURLEncoding.EncodeToString(raw) + "." + strings.Repeat("A", 43)
+	s.Mandate = m
+	return WithBatchMandateGateway(ctx, tableReviewMandateCheck{view: m.BoundView(), onRead: func() {}})
+}
+
 func TestGatewayCSVProjections(t *testing.T) {
 	for variant, data := range gatewayCases(t) {
 		if data["PIN_CHAT"] == nil {
@@ -158,6 +168,7 @@ func TestGatewayCSVRestart(t *testing.T) {
 	data := gatewayCases(t)["one-cell"]
 	s := gatewayStart(t, data)
 	i.TenantID = s.CSV.Pin.Tenant
+	ctx = mandated(ctx, &s)
 	d := TableDraft{Start: s}
 	cap, _ := Find(c.Manifest, BatchTool)
 	limits, err := PublishedLimits(cap)
@@ -195,6 +206,7 @@ func TestGatewayCSVRestart(t *testing.T) {
 	// New worker, no proof or saved transport. A refusal of a different
 	// practice must not reopen an unlimited wait, even without owner text.
 	c, _, _, ctx, bridge = columnRun(t, 2)
+	ctx = mandated(ctx, &d.Start)
 	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		if r.RowOperation == orchestration.RowPin {
 			calls += "P"
@@ -284,6 +296,7 @@ func TestGatewayCSVProfileWindow(t *testing.T) {
 		s := gatewayStart(t, data)
 		c, _, i, ctx, _ := columnRun(t, 2)
 		i.TenantID = s.CSV.Pin.Tenant
+		ctx = mandated(ctx, &s)
 		cap, _ := Find(c.Manifest, BatchTool)
 		limits, err := PublishedLimits(cap)
 		if err != nil {
@@ -356,6 +369,7 @@ func TestGatewayCSVWorkerRefresh(t *testing.T) {
 	for turn := range 3 {
 		c, _, i, ctx, _ := columnRun(t, 2)
 		i.TenantID = s.CSV.Pin.Tenant
+		ctx = mandated(ctx, &d.Start)
 		cap, _ := Find(c.Manifest, BatchTool)
 		limits, e := PublishedLimits(cap)
 		if e != nil {

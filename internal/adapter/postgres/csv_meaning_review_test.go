@@ -182,11 +182,23 @@ func testCSVReviewRestart(t *testing.T, targets bool) {
 			t.Fatal("unproved proposal", e)
 		}
 		now := time.Now().UTC()
-		wake, e := store.ClaimCSVTarget(ctx, now)
+		// The queue is shared: park the practices left open by the other tests.
+		claim := func(at time.Time) (analysis.CSVTargetWake, error) {
+			for {
+				q, e := store.ClaimCSVTarget(ctx, at)
+				if e != nil || q.AnalysisID == "" || q.AnalysisID == id {
+					return q, e
+				}
+				if e = store.FinishCSVTarget(ctx, q, at.Add(24*time.Hour)); e != nil {
+					return q, e
+				}
+			}
+		}
+		wake, e := claim(now)
 		if e != nil || wake.AnalysisID != id || wake.PracticeRef != binding.Pin.PracticeRef || wake.RequestID != key || wake.Serial != saved.Serial {
 			t.Fatal("risveglio della pratica", e)
 		}
-		if duplicate, e := store.ClaimCSVTarget(ctx, now); e != nil || duplicate.AnalysisID != "" {
+		if duplicate, e := claim(now); e != nil || duplicate.AnalysisID != "" {
 			t.Fatal("doppio risveglio", e)
 		}
 		wake.Failures = 151
@@ -196,10 +208,10 @@ func testCSVReviewRestart(t *testing.T, targets bool) {
 		if e = store.FinishCSVTarget(ctx, wake, now); e != nil {
 			t.Fatal(e)
 		}
-		if early, e := store.ClaimCSVTarget(ctx, now.Add(time.Minute)); e != nil || early.AnalysisID != "" {
+		if early, e := claim(now.Add(time.Minute)); e != nil || early.AnalysisID != "" {
 			t.Fatal("attesa persa", e)
 		}
-		if resumed, e := store.ClaimCSVTarget(ctx, now.Add(time.Hour)); e != nil || resumed.RequestID != key || resumed.Fence == wake.Fence || resumed.Failures != 151 {
+		if resumed, e := claim(now.Add(time.Hour)); e != nil || resumed.RequestID != key || resumed.Fence == wake.Fence || resumed.Failures != 151 {
 			t.Fatal("ripresa", e)
 		}
 		blocked := *saved
