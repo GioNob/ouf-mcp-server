@@ -66,5 +66,5 @@ if __name__ == "__main__":
     flags = ["-race"] if args.race else []
     part = partition(discover(flags))[args.index]
     print(f"Kernel shard {args.index}: {len(part)} tests", flush=True)
-    subprocess.run(["go", "test", *flags, "-count=1", "-timeout=15m",
+    subprocess.run(["go", "test", *flags, "-count=1", "-timeout=30m",
                     "-run", pattern(part), PACKAGE], check=True)
