@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -14,24 +13,6 @@ import (
 
 	httpadapter "github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
 )
-
-func batchStateTLS(ca, cert, key string) (*tls.Config, error) {
-	load := func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		cfg, err := httpadapter.BatchMutualTLS(ca, cert, key)
-		if err != nil {
-			return nil, err
-		}
-		cfg.ClientAuth, cfg.ClientCAs, cfg.RootCAs = tls.RequireAndVerifyClientCert, cfg.RootCAs, nil
-		cfg.SessionTicketsDisabled = true
-		return cfg, nil
-	}
-	cfg, err := load(nil)
-	if err != nil {
-		return nil, err
-	}
-	cfg.GetConfigForClient = load
-	return cfg, nil
-}
 
 func configureBatchMandates(ctx context.Context, logger *slog.Logger, store httpadapter.BatchEvidenceStore, checksum string) (*httpadapter.BatchMandateClient, error) {
 	endpoint := os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT")
@@ -60,7 +41,7 @@ func configureBatchMandates(ctx context.Context, logger *slog.Logger, store http
 	if err != nil {
 		return nil, err
 	}
-	stateTLS, err := batchStateTLS(stateCA, stateCert, stateKey)
+	stateTLS, err := listenerTLS(stateCA, stateCert, stateKey, nil)
 	if err != nil {
 		return nil, err
 	}

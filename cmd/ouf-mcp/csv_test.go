@@ -48,7 +48,7 @@ func TestBatchStateTLSRotation(t *testing.T) {
 		}
 	}
 	rotate(1)
-	cfg, err := batchStateTLS(cert, cert, key)
+	cfg, err := listenerTLS(cert, cert, key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

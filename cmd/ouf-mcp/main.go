@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -284,7 +285,29 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 	}
 }
 
+// The local listener never receives the application mux.
+func registerProbes(mux *http.ServeMux, metrics http.Handler, ready func() bool, cfg *tls.Config) *http.ServeMux {
+	probes := http.NewServeMux()
+	for _, m := range []*http.ServeMux{mux, probes} {
+		m.Handle("GET /metrics", metrics)
+		m.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		m.HandleFunc("GET /health/ready", func(w http.ResponseWriter, _ *http.Request) {
+			if !ready() || !tlsFilesReady(cfg) {
+				http.Error(w, "not ready", http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+	return probes
+}
+
 func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr string) {
+	serverTLS, err := mainListenerTLS()
+	if err != nil {
+		logger.Error(err.Error())
+		os.Exit(2)
+	}
 	store, err := pg.NewStore(ctx, databaseURL)
 	if err != nil {
 		logger.Error("invalid MCP_DATABASE_URL")
@@ -446,7 +469,7 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	mux.Handle("/api/internal/v1/mcp/operations/status", metrics.Instrument("operations_status", ownerAPI))
 	mux.Handle("/api/internal/v1/mcp/operations/summary", metrics.Instrument("operations_summary", ownerAPI))
 	mux.Handle("/api/internal/v1/mcp/operations/incidents", metrics.Instrument("operations_incidents", ownerAPI))
-	mux.Handle("GET /metrics", metrics.Handler(func() string {
+	metricsHandler := metrics.Handler(func() string {
 		stat := store.Pool().Stat()
 		indicator := func(open bool) int {
 			if open {
@@ -456,29 +479,16 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		}
 		alerts := fmt.Sprintf("# TYPE ouf_mcp_dependency_outage gauge\nouf_mcp_dependency_outage{dependency=\"postgres\"} %d\nouf_mcp_dependency_outage{dependency=\"iam\"} %d\n", indicator(database.outage.Open()), indicator(authCache.OutageOpen()))
 		return alerts + fmt.Sprintf("# TYPE ouf_mcp_db_pool_connections gauge\nouf_mcp_db_pool_connections{state=\"acquired\"} %d\nouf_mcp_db_pool_connections{state=\"idle\"} %d\nouf_mcp_db_pool_connections{state=\"total\"} %d\n# TYPE ouf_mcp_db_pool_empty_acquire_total counter\nouf_mcp_db_pool_empty_acquire_total %d\n# TYPE ouf_mcp_db_pool_acquire_seconds_total counter\nouf_mcp_db_pool_acquire_seconds_total %.6f\n", stat.AcquiredConns(), stat.IdleConns(), stat.TotalConns(), stat.EmptyAcquireCount(), stat.AcquireDuration().Seconds())
-	}))
-	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
-		if !database.ready.Load() || !authCache.Ready() {
-			http.Error(w, "not ready", http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
 	})
+	probes := registerProbes(mux, metricsHandler, func() bool {
+		return database.ready.Load() && authCache.Ready()
+	}, serverTLS)
 	// Include preview, mandate checks and receipt reconciliation around
 	// the pin, practice read, assessment and proposal.
 	const responseBudget = 4*analysis.PracticeTimeout + analysis.AssessmentTimeout + analysis.BatchLease + 15*time.Second
-	srv := &http.Server{Addr: addr, Handler: barrier(mux, once(func() bool { return database.ready.Load() && authCache.Loaded() })), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: responseBudget, IdleTimeout: 30 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			logger.Error("HTTP shutdown failed", "error", err)
-		}
-	}()
+	srv := &http.Server{Addr: addr, TLSConfig: serverTLS, Handler: barrier(mux, once(func() bool { return database.ready.Load() && authCache.Loaded() })), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: responseBudget, IdleTimeout: 30 * time.Second}
 	logger.Info("OUF MCP server listening", "address", addr, "protocol", kernel.ProtocolVersion, "manifestChecksum", checksum)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := listenMain(ctx, srv, probes); err != nil {
 		logger.Error("HTTP server failed", "error", err)
 		os.Exit(1)
 	}
