@@ -707,6 +707,7 @@ func TestMeaningCorrectionNewCatalog(t *testing.T) {
 // correctionStore applies the catalog refresh and the worker that proves
 // the retained destinations again.
 type correctionStore struct {
+	reused int
 	pipelineStore
 	o     *cardOwner
 	t     *testing.T
@@ -726,6 +727,7 @@ func (s *correctionStore) SaveCSVCatalogCheck(_ context.Context, _ Scope, _ stri
 		s.t.Error("second refresh")
 		return ErrConflict
 	}
+	before := s.draft
 	s.moved = true
 	s.draft.Start.CSV, s.draft.CatalogHash = b, d.CatalogHash
 	s.draft.RowClass.Pipeline = nil
@@ -743,6 +745,16 @@ func (s *correctionStore) SaveCSVCatalogCheck(_ context.Context, _ Scope, _ stri
 		item := &s.items[n]
 		item.Search.RejectedMeanings = append(item.Search.RejectedMeanings, d.CatalogCheck.Rejected[n]...)
 		item.Search = item.Search.RepinCSV(*item, b.Pin)
+		if s.rev != nil && d.CatalogCheck.TargetRequest != "" {
+			if v, ok := s.rev.ReusedDisposition(before, *item, *b, time.Now()); ok {
+				s.reused++
+				item.Disposition = v
+				item.Search.Options = nil
+				item.Search.Sources = nil
+				item.Search.Assessments = []TableCandidate{*v.Preferred}
+				continue
+			}
+		}
 		pub := s.o.active[item.Search.Options[0].TermRef]
 		raw := s.o.assessment(n, &pub)
 		if n == 0 {

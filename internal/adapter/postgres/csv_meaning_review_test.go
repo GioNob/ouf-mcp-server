@@ -181,6 +181,27 @@ func testCSVReviewRestart(t *testing.T, targets bool) {
 		if e = store.SaveCSV(ctx, scope, sum, d, saved, attempted); !errors.Is(e, analysis.ErrConflict) {
 			t.Fatal("unproved proposal", e)
 		}
+		now := time.Now().UTC()
+		wake, e := store.ClaimCSVTarget(ctx, now)
+		if e != nil || wake.AnalysisID != id || wake.PracticeRef != binding.Pin.PracticeRef || wake.RequestID != key || wake.Serial != saved.Serial {
+			t.Fatal("risveglio della pratica", e)
+		}
+		if duplicate, e := store.ClaimCSVTarget(ctx, now); e != nil || duplicate.AnalysisID != "" {
+			t.Fatal("doppio risveglio", e)
+		}
+		wake.Failures = 151
+		if e = store.FinishCSVTarget(ctx, wake, now.Add(time.Hour)); e != nil {
+			t.Fatal(e)
+		}
+		if e = store.FinishCSVTarget(ctx, wake, now); e != nil {
+			t.Fatal(e)
+		}
+		if early, e := store.ClaimCSVTarget(ctx, now.Add(time.Minute)); e != nil || early.AnalysisID != "" {
+			t.Fatal("attesa persa", e)
+		}
+		if resumed, e := store.ClaimCSVTarget(ctx, now.Add(time.Hour)); e != nil || resumed.RequestID != key || resumed.Fence == wake.Fence || resumed.Failures != 151 {
+			t.Fatal("ripresa", e)
+		}
 		blocked := *saved
 		blocked.Serial++
 		blocked.TargetStop = "INCOMPATIBLE"

@@ -53,6 +53,7 @@ func (r *CSVRevision) readTargets(raw json.RawMessage, state string, version int
 		return ErrConflict
 	}
 	if r.MeaningTargets == nil {
+		r.TargetReuse = nil
 		r.TargetRequest, r.TargetReplacementVersion = "", 0
 		r.TargetStop, r.TargetReplacement, r.TargetDispatches, r.TargetHeld = "", "", 0, false
 	}

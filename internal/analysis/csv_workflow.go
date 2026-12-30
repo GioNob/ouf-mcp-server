@@ -165,7 +165,7 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 		deadline = r.Started.Add(batchBudget)
 	}
 	if !r.TargetWaitSince.IsZero() {
-		deadline = r.TargetWaitSince.Add(batchBudget)
+		limit, deadline = 0, time.Time{}
 	} else if r.hasV2Proposal() {
 		// D-155 turns the old ceiling into an escalation threshold.
 		// checkDeadline still enforces the active mandate.
@@ -926,6 +926,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	if s.CSV.ReviewMeanings() != d.Start.CSV.ReviewMeanings() || !sameCSVPin(s.CSV.Pin, d.Start.CSV.Pin) {
 		return zero, ErrEpochChanged
+	}
+	if wake, ok := ctx.Value(targetWorkerKey{}).(CSVTargetWake); ok && (prev == nil || prev.Serial != wake.Serial || prev.Revision != wake.Revision || prev.wakeRequest() != wake.RequestID || d.Start.CSV.Pin.PracticeRef != wake.PracticeRef || s.Mandate.Key() != d.Start.Mandate.Key()) {
+		return zero, ErrConflict
 	}
 	s = d.Start
 	if err = c.csvLocalAuthority(ctx, i, s); err != nil {

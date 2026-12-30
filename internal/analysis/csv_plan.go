@@ -81,6 +81,7 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
+	TargetReuse              *targetReuseProgress           `json:",omitempty"`
 	MeaningTargets           *meaningTargets                `json:",omitempty"`
 	TargetOrigin             *CSVRevision                   `json:",omitempty"`
 	TargetWaitSince          time.Time                      `json:",omitzero"`
@@ -247,7 +248,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	}
 	progress := reopened || r.transition(next.State)
 	if r.MeaningTargets != nil && r.State == "CHANGES_REQUESTED" && next.State == r.State && next.OwnerVersion == r.OwnerVersion {
-		progress = next.TargetHeld || next.TargetStop != "" && (r.TargetStop == "" || next.TargetDispatches > r.TargetDispatches || next.TargetReplacement != r.TargetReplacement || next.Attempts > r.Attempts) || len(next.TargetFits) == len(r.TargetFits)+1 || next.Due.After(r.Due)
+		progress = r.reuseAdvanced(next) || next.TargetHeld || next.TargetStop != "" && (r.TargetStop == "" || next.TargetDispatches > r.TargetDispatches || next.TargetReplacement != r.TargetReplacement || next.Attempts > r.Attempts) || len(next.TargetFits) == len(r.TargetFits)+1 || next.Due.After(r.Due)
 	}
 	if r.State == "PASS" && next.State == "PASS" && next.OwnerVersion == r.OwnerVersion && next.Receipt == r.Receipt {
 		progress = next.Comparing() && next.Due.After(r.Due) && next.Releases == r.Releases ||

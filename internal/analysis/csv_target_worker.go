@@ -42,7 +42,7 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 		return r.Due, nil
 	}
 	if r.MeaningTargets == nil {
-		observed, err := c.CSVStep(context.WithValue(ctx, targetWorkerKey{}, true), i, d.Start, nil)
+		observed, err := c.CSVStep(context.WithValue(ctx, targetWorkerKey{}, CSVTargetWake{PracticeRef: d.Start.CSV.Pin.PracticeRef, RequestID: r.wakeRequest(), Serial: r.Serial, Revision: r.Revision}), i, d.Start, nil)
 		if err != nil || !observed.followCard() {
 			return time.Time{}, err
 		}
@@ -53,12 +53,13 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 		return maxTime(time.Now(), due), nil
 	}
 	store := c.Store.(CSVStore)
+	original := r
 	save := func(next CSVRevision) (time.Time, error) {
 		next.Serial++
-		if err := store.SaveCSV(ctx, IdentityScope(i), sum, d, &r, next); err != nil {
+		if err := store.SaveCSV(ctx, IdentityScope(i), sum, d, &original, next); err != nil {
 			return time.Time{}, err
 		}
-		r = next
+		r, original = next, next
 		if next.TargetHeld || next.MeaningTargets == nil {
 			return time.Time{}, nil
 		}
@@ -107,7 +108,7 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 	if err := c.currentTargets(ctx, i, sum, d.Start, r); err != nil {
 		return fail(err)
 	}
-	pin, err := c.csvPin(ctx, i, d.Start.Profile, d.Start.Epoch, sum, d.Start)
+	pin, err := c.columnPin(ctx, i, sum, d.Start)
 	if err != nil {
 		return fail(err)
 	}
@@ -119,14 +120,24 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 		return fail(ErrEpochChanged)
 	}
 	if !sameCSVPin(pin, d.Start.CSV.Pin) {
-		// A change of set invalidates *all* old proofs. Only the existing
-		// catalog worker can renew them. Never relabel a previous FIT.
+		// Check one proof per durable turn before switching the draft atomically.
 		refresh, ok := c.Store.(csvCatalogStore)
 		if !ok || !d.Start.CSVSuccessor(pin) || len(r.TargetFits) != 0 {
 			return fail(ErrEpochChanged)
 		}
 		b := *d.Start.CSV
 		b.Pin, b.PracticeVersion = pin, r.OwnerVersion
+		next := r
+		more, err := c.advanceReuse(ctx, i, sum, d, items, &next, b)
+		if err != nil {
+			r.TargetReuse = next.TargetReuse
+			return fail(err)
+		}
+		if more {
+			next.ConsecutiveFailures, next.Due = 0, time.Time{}
+			next.TargetWaitSince, next.TargetIncident = time.Time{}, false
+			return save(next)
+		}
 		d.CatalogCheck = &CSVCatalogCheck{TargetRequest: t.RequestID, TargetSerial: r.Serial, Ordinal: -1, Started: time.Now().UTC(), Rejected: d.RowClass.Pipeline.refusals()}
 		d.RowClass = TableRowClass{ClassRef: d.RowClass.ClassRef}
 		d.CatalogHash, d.Due = b.catalog(), time.Now().UTC()
@@ -161,7 +172,7 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 	next.Started = time.Now().UTC()
 	next.Reading = r.Reading
 	origin := r
-	origin.TargetOrigin, origin.TargetFits = nil, nil
+	origin.TargetOrigin, origin.TargetFits, origin.TargetReuse = nil, nil, nil
 	next.TargetOrigin = &origin
 	next.KeyAsked, next.TermHistory, next.CatalogBudgets = r.KeyAsked, r.TermHistory, r.CatalogBudgets
 	next.CommandKey, next.State, next.Delivery, next.Intent = t.RequestID, CSVPrepared, DeliveryPrepared, Digest(t)
@@ -342,7 +353,7 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 		next := r
 		next.TargetRequest, next.TargetReplacementVersion = t.RequestID, r.OwnerVersion+1
 		next.MeaningTargets = nil
-		next.TargetFits = nil
+		next.TargetFits, next.TargetReuse = nil, nil
 		if err = next.review(pin, page.Body); err != nil {
 			return fail(err)
 		}

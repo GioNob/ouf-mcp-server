@@ -155,6 +155,16 @@ func (c *BatchMandateClient) Dispatch(ctx context.Context, input analysis.BatchM
 	return c.post(ctx, "dispatch", input, limit)
 }
 
+// CSVTarget requests a one-turn proof on the existing authenticated channel.
+// It cannot issue, renew or extend a mandate.
+func (c *BatchMandateClient) CSVTarget(ctx context.Context, key analysis.BatchMandateKey, wake analysis.CSVTargetWake) (orchestration.GatewayResponse, error) {
+	response, _, err := c.post(ctx, "csv-target", struct {
+		analysis.BatchMandateKey
+		analysis.CSVTargetWake
+	}{key, wake}, 16384)
+	return response, err
+}
+
 func profileFailure(err error) orchestration.GatewayResponse {
 	if errors.Is(err, analysis.ErrUnavailable) {
 		return orchestration.GatewayResponse{Status: http.StatusServiceUnavailable, RetryAfter: "5", Problem: &orchestration.Problem{Status: http.StatusServiceUnavailable, Code: "CSV_PROFILE_REQUIRED"}}
