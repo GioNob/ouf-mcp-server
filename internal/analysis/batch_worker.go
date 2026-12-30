@@ -29,10 +29,21 @@ const (
 	BatchReviewAdd     = "REVIEW_ADD"
 	BatchReviewInspect = "REVIEW_INSPECT"
 	// Allow a mandate check, dispatch and immediate receipt read, then checkpoint.
-	BatchLease    = 3*batchCallTime + 10*time.Second
-	batchBudget   = 24 * time.Hour
-	batchCallTime = manifest.StandardTimeout
+	BatchLease       = 3*batchCallTime + batchLeaseMargin
+	batchLeaseMargin = 10 * time.Second
+	batchBudget      = 24 * time.Hour
+	batchCallTime    = manifest.StandardTimeout
 )
+
+func BatchWorkLease(stage string) time.Duration {
+	// A HUMAN choice makes one call per claim. Receipt reconciliation and
+	// validation each get a fresh fence. Reserving three calls here would
+	// outlive even a fresh one-minute delegation after a crash.
+	if BatchChoiceStage(stage) {
+		return batchCallTime + batchLeaseMargin
+	}
+	return BatchLease
+}
 
 type BatchWork struct {
 	AnalysisID, Stage, Fence, PreviousFence, Epoch string

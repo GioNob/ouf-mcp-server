@@ -734,12 +734,15 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	backendRequestID := uuid.NewString()
 	dispatchCtx := ctx
-	if in.Timeout > 0 {
-		// Start the caller clock before claiming dispatch. A suspended worker
-		// cannot resume I/O beyond the lease, even with a non-HTTP transport.
+	// Bound dispatch before claiming it, including for non-HTTP transports.
+	// On a tie the caller owns the deadline. Two timers for the same instant
+	// can fire in either order, so ctx.Err() cannot tell us which limit applied.
+	callerEnd, callerLimited := ctx.Deadline()
+	if ownerEnd := time.Now().Add(in.Timeout); in.Timeout > 0 && (!callerLimited || ownerEnd.Before(callerEnd)) {
 		var cancel context.CancelFunc
-		dispatchCtx, cancel = context.WithTimeout(ctx, in.Timeout)
+		dispatchCtx, cancel = context.WithDeadline(ctx, ownerEnd)
 		defer cancel()
+		callerLimited = false
 	}
 	err = s.Admission.Dispatch(ctx, admitted.AttemptID, backendRequestID, in.Timeout+time.Second, admitted.LockVersion)
 	if err != nil {
@@ -753,6 +756,12 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		MaxResultBytes: in.Maximum.ResultBytes, MaxRequestBytes: in.MaxRequestBytes,
 		Upload: in.Upload,
 	}, in.Timeout)
+	clockErr := callErr
+	if callerLimited && errors.Is(callErr, context.DeadlineExceeded) && !time.Now().Before(callerEnd) && !errors.Is(callErr, ErrTransportPermanent) {
+		// Only the saved clock changes. The original error still drives
+		// delivery uncertainty and receipt reconciliation.
+		clockErr = errCallerDeadline
+	}
 	// Only the original typed refusal can attest non-delivery. Normalization
 	// maps even an ambiguous upstream failure to SOURCE_UNAVAILABLE.
 	originalProblem := response.Problem
@@ -788,8 +797,8 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	response = projectFileResponse(in, response, s.PickerURL)
 	clockResponse := response
 	clockResponse.Body = clockBody
-	observation := ObserveOwner(clockResponse, callErr, time.Now())
-	if link || ctx.Value(csvSearchRetry{}) == true {
+	observation := ObserveOwner(clockResponse, clockErr, time.Now())
+	if clockErr != errCallerDeadline && (link || ctx.Value(csvSearchRetry{}) == true) {
 		// Persist the usable delay before a read or assessment can replay it.
 		op := CSVSearch
 		if ctx.Value(columnSearchKey{}) == true {
@@ -798,11 +807,6 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		search := DecideAttempt(AttemptEvent{Operation: op, Result: Result{Observation: observation}, Err: callErr})
 		if search.Action() == Wait {
 			observation = search.Observation()
-		}
-		if callErr != nil && ctx.Value(csvSearchRetry{}) == true && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			// The caller's own window closed, not the owner. Leave no saved
-			// wait behind, or the next read would charge it as an outage.
-			observation.Due = observation.At
 		}
 	}
 	// A status read can use a public COMMAND envelope (picker handoff).

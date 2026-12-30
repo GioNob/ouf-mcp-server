@@ -185,11 +185,11 @@ func TestCSVSearchBoundaries(t *testing.T) {
 	}
 }
 
-type heldOwner struct{}
+type heldOwner struct{ response GatewayResponse }
 
-func (*heldOwner) Execute(ctx context.Context, _ GatewayRequest, _ time.Duration) (GatewayResponse, error) {
+func (g *heldOwner) Execute(ctx context.Context, _ GatewayRequest, _ time.Duration) (GatewayResponse, error) {
 	<-ctx.Done()
-	return GatewayResponse{}, ctx.Err()
+	return g.response, ctx.Err()
 }
 
 // The page's own window may cut a search. Only an owner that stays silent
@@ -232,4 +232,64 @@ func (*timedOutOwner) Execute(ctx context.Context, _ GatewayRequest, d time.Dura
 	defer cancel()
 	<-call.Done()
 	return GatewayResponse{}, call.Err()
+}
+
+func TestDispatchDeadlineAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name, retryAfter, reason string
+		window, delay            time.Duration
+	}{
+		{"caller first", "", callerDeadline, time.Second, 0},
+		{"equal", "", callerDeadline, 2 * time.Second, 0},
+		{"caller with owner floor", "60", callerDeadline, time.Second, time.Minute},
+		{"owner first", "", "OWNER_TIMEOUT", 3 * time.Second, time.Duration(PollIntervalSeconds) * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a := &waitClockAdmission{}
+				g := &heldOwner{response: GatewayResponse{RetryAfter: tc.retryAfter}}
+				s := Service{Auth: &fakeAuth{true}, Gateway: g, Admission: a, FingerprintKey: make([]byte, 32)}
+				in := invocation()
+				in.OperationClass, in.CapabilityID = "READ", "urban.acquisition.read"
+				in.GatewayBindingRef = "capability://" + in.CapabilityID
+				in.Timeout = 2 * time.Second
+				ctx, cancel := context.WithTimeout(t.Context(), tc.window)
+				defer cancel()
+				start := time.Now()
+				r, err := s.Call(ctx, in)
+				if err != context.DeadlineExceeded || time.Since(start) != min(tc.window, in.Timeout) {
+					t.Fatal(err, time.Since(start))
+				}
+				saved, err := s.SavedObservation(t.Context(), in.Identity, in.CapabilityID, in.OperationClass, in.Arguments)
+				var due time.Time
+				if tc.delay > 0 {
+					due = time.Now().Add(tc.delay)
+				}
+				if err != nil || saved != r.Observation || saved.Code != "OWNER_NETWORK_INTERRUPTED" ||
+					saved.Reason != tc.reason || !saved.Due.Equal(due) {
+					t.Fatal(saved, err)
+				}
+			})
+		})
+	}
+}
+
+func TestCallerDeadlineKeepsDispatchedEffectUncertain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &waitClockAdmission{}
+		s := Service{Auth: &fakeAuth{true}, Gateway: &heldOwner{}, Admission: a, FingerprintKey: make([]byte, 32)}
+		in := invocation()
+		in.Identity.ActorType, in.Identity.Delegation = "HUMAN", "proof"
+		in.Owner, in.OperationClass, in.CapabilityID = "semantic", "COMMAND", "ouf.semantic.propose"
+		in.GatewayBindingRef = "capability://" + in.CapabilityID
+		in.IdempotencyKey, in.BatchEffectFence = uuid.NewString(), uuid.NewString()
+		in.Arguments, _ = json.Marshal(map[string]string{"commandKey": in.IdempotencyKey})
+		ctx, cancel := context.WithTimeout(t.Context(), in.Timeout)
+		defer cancel()
+		r, err := s.Call(ctx, in)
+		if err != context.DeadlineExceeded || !r.Decision.Uncertain() || !a.outcome.Decision.Uncertain() ||
+			r.Decision.Action() != Wait || r.Decision.Reason() != callerDeadline {
+			t.Fatal(r.Decision, a.outcome.Decision, err)
+		}
+	})
 }
