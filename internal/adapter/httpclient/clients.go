@@ -213,7 +213,9 @@ func NewGatewayWithTokenSource(endpoint string, source TokenSource) (*GatewayCli
 	if source == nil {
 		return nil, errors.New("workload token source is required")
 	}
-	return &GatewayClient{Endpoint: u, Client: sharedClient(), TokenSource: source}, nil
+	client := sharedClient()
+	client.Transport.(*http.Transport).ResponseHeaderTimeout = manifest.GatewayTimeout
+	return &GatewayClient{Endpoint: u, Client: client, TokenSource: source}, nil
 }
 func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayRequest, timeout time.Duration) (orchestration.GatewayResponse, error) {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)

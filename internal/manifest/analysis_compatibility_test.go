@@ -50,7 +50,7 @@ func TestCSVLocalManifest(t *testing.T) {
 			if sum == historical || !slices.Contains(AnalysisManifests(sum), historical) || AnalysisCSVWriteManifest(sum) != AnalysisCSVWriteManifest(historical) {
 				t.Fatal(sum)
 			}
-		} else if beforeDetails[beforeBoundary[sum]] != "1302b96a0c9ccf968024097128e7c89be016395a8bcaf6699f7ecf2bf8803ff8" || !slices.Contains(AnalysisManifests(sum), "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92") || !slices.Contains(AnalysisManifests(sum), historical) {
+		} else if beforeDetails[beforeBoundary[beforeExchange[sum]]] != "1302b96a0c9ccf968024097128e7c89be016395a8bcaf6699f7ecf2bf8803ff8" || !slices.Contains(AnalysisManifests(sum), "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92") || !slices.Contains(AnalysisManifests(sum), historical) {
 			t.Fatal("disabled", sum)
 		}
 	}

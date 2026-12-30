@@ -41,8 +41,9 @@ func historical(predecessor, version string) *manifest.Snapshot {
 
 // Pair each feature and publication variant with the identical snapshot
 // immediately before CSV header waits. Historical snapshots stay untouched.
-var headerPairs, detailPairs, boundaryPairs [][2]string
+var headerPairs, detailPairs, boundaryPairs, exchangePairs [][2]string
 
+var priorExchange = historical("39920cb2677995a0136fbac43607fa657eca737c", "1.23.0-source-api-schema-change-v1")
 var priorBoundary = historical("4a45a2f2f54ee3da4742c0b36a6761bda7b4f47d", "1.23.0-source-api-schema-change-v1")
 
 // Only these two optional fields changed, in both native proposal schemas.
@@ -60,6 +61,19 @@ func headerChecksums(m *manifest.Snapshot) [3]string {
 	// previous wire contract before generating the older lineage.
 	currentBoundary := *m
 	currentBoundary.Capabilities = slices.Clone(m.Capabilities)
+	exchange := batchChecksums(&currentBoundary)
+	currentBoundary = *m
+	currentBoundary.Capabilities = slices.Clone(m.Capabilities)
+	for i, c := range currentBoundary.Capabilities {
+		old := priorExchange.Capabilities[i]
+		if old.CapabilityID != c.CapabilityID {
+			panic("unexpected exchange capability order")
+		}
+		currentBoundary.Capabilities[i].BaseCostEnvelope = old.BaseCostEnvelope
+		if c.CapabilityID == "urban.object.related_search" {
+			currentBoundary.Capabilities[i].InputSchema = old.InputSchema
+		}
+	}
 	boundary := batchChecksums(&currentBoundary)
 	for i, c := range m.Capabilities {
 		old := priorBoundary.Capabilities[i]
@@ -92,6 +106,7 @@ func headerChecksums(m *manifest.Snapshot) [3]string {
 	old, current := batchChecksums(&before), batchChecksums(m)
 	for i, sum := range current {
 		headerPairs = append(headerPairs, [2]string{sum, old[i]})
+		exchangePairs = append(exchangePairs, [2]string{exchange[i], boundary[i]})
 		boundaryPairs = append(boundaryPairs, [2]string{boundary[i], details[i]})
 		detailPairs = append(detailPairs, [2]string{details[i], sum})
 	}
@@ -191,6 +206,15 @@ func AnalysisPredecessor(current string) string {
 
 // AnalysisManifests lists only approved ancestors for the same batch publication state.
 func AnalysisManifests(current string) []string {
+	if prior:=beforeExchange[current];prior!="" {
+		old:=AnalysisManifests(prior)
+		out:=[]string{current,old[1],prior}
+		for _,ancestor:=range old[2:]{
+			if upgraded:=withExchange[ancestor];upgraded!=""{out=append(out,upgraded)}
+			out=append(out,ancestor)
+		}
+		return out
+	}
 	if prior:=beforeBoundary[current];prior!="" {
 		old:=AnalysisManifests(prior)
 		out:=[]string{current,old[1],prior}
@@ -420,6 +444,17 @@ func AnalysisCSVWriteManifest(current string) string {
 		source += fmt.Sprintf("\tcase %q:\n\t\treturn %q\n", sum, service[i])
 	}
 	source += "\t}\n\treturn AnalysisPredecessor(current)\n}\n"
+	source += "\nvar beforeExchange = map[string]string{\n"
+	for _, pair := range exchangePairs {
+		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])
+	}
+	source += `}
+var withExchange = func() map[string]string {
+ upgrades:=make(map[string]string,len(beforeExchange))
+ for current,previous:=range beforeExchange { upgrades[previous]=current }
+ return upgrades
+}()
+`
 	source += "\nvar beforeBoundary = map[string]string{\n"
 	for _, pair := range boundaryPairs {
 		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])

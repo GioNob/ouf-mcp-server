@@ -24,7 +24,10 @@ func TestOwnerCallBounds(t *testing.T) {
 		}
 		want := 20000
 		switch c.CapabilityID {
-		case "ouf.managed-source.file.handoff-issue", "ouf.managed-source.file.upload", "ouf.managed-source.onboarding.read", "ouf.managed-source.onboarding.review.prepare":
+		case "ouf.source.api.prepare":
+			want = 250000
+		case "ouf.source.api.collections.read", "ouf.source.api.registration.prepare",
+			"ouf.managed-source.file.handoff-issue", "ouf.managed-source.file.upload", "ouf.managed-source.onboarding.read", "ouf.managed-source.onboarding.review.prepare":
 			want = 40000
 		case "ouf.ingestion.acquisition.read", "urban.acquisition.read":
 			want = 30000

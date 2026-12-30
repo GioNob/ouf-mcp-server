@@ -5,6 +5,7 @@ import "time"
 // Caller budgets include five seconds beyond the Gateway read deadline.
 // A parent context and the signed authority can only shorten a call.
 const (
+	GatewayTimeout    = 250 * time.Second
 	StandardTimeout   = 20 * time.Second
 	PracticeTimeout   = 40 * time.Second
 	AssessmentTimeout = 55 * time.Second
@@ -15,12 +16,18 @@ const (
 // Unknown bindings have no budget.
 func OwnerTimeout(id string, practice bool) time.Duration {
 	switch id {
-	case "ouf.managed-source.onboarding.create", "ouf.source.api.prepare", "ouf.source.api.read":
+	case "ouf.source.api.prepare":
+		if practice {
+			return PracticeTimeout
+		}
+		return GatewayTimeout
+	case "ouf.managed-source.onboarding.create", "ouf.source.api.read":
 		if practice {
 			return PracticeTimeout
 		}
 		return StandardTimeout
-	case "ouf.managed-source.file.upload", "ouf.managed-source.file.handoff-issue",
+	case "ouf.source.api.collections.read", "ouf.source.api.registration.prepare",
+		"ouf.managed-source.file.upload", "ouf.managed-source.file.handoff-issue",
 		"ouf.onboarding.row-model.pin.read", "ouf.managed-source.onboarding.read", "ouf.managed-source.onboarding.review.prepare":
 		return PracticeTimeout
 	case "ouf.semantic.discovery.assess":
@@ -36,7 +43,7 @@ func OwnerTimeout(id string, practice bool) time.Duration {
 		"ouf.ingestion.status", "ouf.ingestion.history", "ouf.operations.explain",
 		"authorization.permissions.read", "authorization.permissions.propose", "authorization.proposal.read",
 		"ouf.onboarding.ths-links.ingestion-run-recovery", "ouf.onboarding.ths-links.semantic-review",
-		"ouf.source.api.bindings.read", "ouf.source.api.collections.read", "ouf.source.api.registration.prepare",
+		"ouf.source.api.bindings.read",
 		"ouf.source.api.collections.select", "ouf.source.api.cadence.set", "ouf.ingestion.delta.read", "ouf.onboarding.schema-notices.read":
 		return StandardTimeout
 	}

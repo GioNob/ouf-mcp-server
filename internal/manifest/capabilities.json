@@ -557,7 +557,7 @@
           "relationIri": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 512
+            "maxLength": 256
           },
           "direction": {
             "type": "string",
@@ -9165,7 +9165,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 4,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 20000
+        "hardMaxElapsedMs": 40000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9237,7 +9237,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 20000
+        "hardMaxElapsedMs": 250000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9574,7 +9574,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 20000
+        "hardMaxElapsedMs": 40000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,

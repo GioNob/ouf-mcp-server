@@ -78,8 +78,8 @@ func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) 
 				"INACTIVE": "9dec05adf4f6ae3ff896ba5df07244c91e12e98a94f164f4bdcf96249b0b6fca",
 				"ABSENT":   "5e66f522975b589be2fa17770ee5747084dea2fdacdd5fc68303fae09afa2099",
 			}[tc.state]
-			want := []string{sum, tc.f2, prior, tc.checksum, tc.beforeHeader, tc.dt7BeforeAsset, tc.dt7FullAssess, tc.dt7, tc.dt2, tc.fileBatch, tc.previous, tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
-			if err != nil || beforeBoundary[sum] != prior || beforeDetails[prior] != tc.checksum || AnalysisPredecessor(sum) != tc.f2 || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
+			want := []string{sum, tc.f2, beforeExchange[sum], prior, tc.checksum, tc.beforeHeader, tc.dt7BeforeAsset, tc.dt7FullAssess, tc.dt7, tc.dt2, tc.fileBatch, tc.previous, tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
+			if err != nil || beforeBoundary[beforeExchange[sum]] != prior || beforeDetails[prior] != tc.checksum || AnalysisPredecessor(sum) != tc.f2 || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
 				t.Fatal(tc.state, sum, err)
 			}
 		}
