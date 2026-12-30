@@ -368,7 +368,7 @@ var reviewedConsumers = map[string]string{
 	// TestGatewayCSVProfileWire: expiry is reported to the same decision machine as a 503.
 	"httpclient.profileFailure":                           `RetryAfter`,
 	"httpclient.BatchMandateClient.Dispatch":              `post*2`,
-	"httpclient.BatchMandateClient.post":                  `"Retry-After"*2 RetryAfter*6`,
+	"httpclient.BatchMandateClient.postWithHuman":         `"Retry-After"*2 RetryAfter*6`,
 	"httpclient.RecoveryClient.QueryOutcome":              `"Retry-After"*2 NotBefore OwnerDue csvTokenWait`,
 	"httpclient.GatewayClient.Execute":                    `"Retry-After"*3 RetryAfter*15 csvTokenWait`,
 	"httpclient.csvTokenWait.Error":                       `csvTokenWait`,
@@ -542,6 +542,10 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.delayEffect":       `BatchWork BatchWorkResult DecideAttempt Decision Result SavedDue batchDecision delay`,
 	"analysis.batchEffectResult":             `BatchWorkResult*2`,
 	"analysis.batchCandidateResult":          `BatchWorkResult*2 batchBlocked`,
+
+	// A person finds and stops their own analysis | TestBatchMandatePostgresStopFromNewChat
+	"postgres.Store.RecoveryWork":         `BatchStart ReadBatchStart`,
+	"analysis.RecoveryWork.ReconcileStop": `Read`,
 
 	// Typed mandate decisions and resume | TestMandateIssueReceiptAndResume
 	"analysis.BatchMandateControl.deadline":        `BatchMandateControl`,
