@@ -280,7 +280,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 				switch o.Reason {
 				case CredentialClockInvalid:
 					o.Reason = CredentialWait
-				case CredentialWait, "NOT_DISPATCHED", "OWNER_TIMEOUT":
+				case CredentialWait, "NOT_DISPATCHED", "OWNER_TIMEOUT", callerDeadline:
 				default:
 					o.Reason = "TRANSIENT_OWNER_WAIT"
 				}
@@ -290,7 +290,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 	// Only a dispatch with no reply can be a free look. A 408, 425 or
 	// owner failure keeps its ordinary treatment even on UNKNOWN replay.
 	seen := e.Result.Observation
-	look := e.LookBackoff > 0 && seen.Status == 0 && (seen.Reason == "OWNER_TIMEOUT" ||
+	look := e.LookBackoff > 0 && seen.Status == 0 && (seen.Reason == "OWNER_TIMEOUT" || seen.Reason == callerDeadline ||
 		seen.Code == "OWNER_OUTCOME_UNCERTAIN" && seen.Reason != CredentialWait && seen.Reason != "NOT_DISPATCHED") &&
 		(e.Result.AttemptState == "UNKNOWN" || e.Result.AttemptState == "UNRESOLVED" || e.Err != nil && e.Result.AttemptState == "" && !e.Result.Replay)
 	if look {
@@ -736,8 +736,11 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 			unsent = true
 		}
 	}
+	// Either deadline can interrupt a dispatched command. Only the owner's
+	// timeout supplies a poll floor, but both require delivery reconciliation.
+	interrupted := o.Reason == "OWNER_TIMEOUT" || o.Reason == callerDeadline
 	unknown := !control && !unsent && o.Status != 429 && (invalidWindow && o.Status < 400 || unresolved || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
-		o.Reason == "OWNER_TIMEOUT" || o.Status == 408 || o.Status >= 500 || o.Code == "OWNER_OUTCOME_UNCERTAIN" ||
+		interrupted || o.Status == 408 || o.Status >= 500 || o.Code == "OWNER_OUTCOME_UNCERTAIN" ||
 		o.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN" || err != nil && r.AttemptID != uuid.Nil && o.Status < 400 ||
 		r.Replay && (r.AttemptState == "RUNNING" || r.AttemptState == "ADMITTED"))
 	if unknown {
@@ -751,7 +754,7 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		return d
 	}
 	transient := unsent || o.Status == 429 || o.Status == 408 || o.Status == 503 || o.Status == 502 || o.Status == 504 ||
-		o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == "OWNER_TIMEOUT" ||
+		o.Reason == "TRANSIENT_OWNER_WAIT" || interrupted ||
 		errors.Is(err, ErrIdempotencyOutcomeUnknown) && o.Status < 400 || unresolved && o.Status == 0
 	if control {
 		if transient {

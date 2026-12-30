@@ -122,7 +122,7 @@ func prepareBatchClaim(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id,
 		return analysis.BatchWork{}, err
 	}
 	work := analysis.BatchWork{AnalysisID: id, Epoch: start.Epoch, Profile: start.Profile, Mandate: start.Mandate,
-		Fence: uuid.NewString(), LeaseUntil: now.Add(analysis.BatchLease)}
+		Fence: uuid.NewString()}
 	if rail == 1 && start.Mandate.State == "ACTIVE" {
 		err = tx.QueryRow(ctx, `select exists(select from ouf_mcp.analysis_batch_column
 			where analysis_id=$1 and choice_key is null and state in ('PENDING','RUNNING')
@@ -144,6 +144,7 @@ func prepareBatchClaim(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id,
 	if err != nil {
 		return analysis.BatchWork{}, err
 	}
+	work.LeaseUntil = now.Add(analysis.BatchWorkLease(work.Stage))
 	ordinals := []int{ordinal}
 	if work.Stage == analysis.BatchPublished && state == "PENDING" && !solo && limit > 1 {
 		rows, err := tx.Query(ctx, `select ordinal from ouf_mcp.analysis_batch_column

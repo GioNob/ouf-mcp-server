@@ -136,6 +136,10 @@ func DiscoveryMaintenance(status int, code string) bool {
 	return code == DiscoveryFrameWait && (status == 400 || status == 409 || status == 422)
 }
 
+const callerDeadline = "CALLER_DEADLINE"
+
+var errCallerDeadline = errors.New("caller deadline reached")
+
 func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerObservation {
 	o := OwnerObservation{At: now, Status: response.Status, Code: "SUCCEEDED", Reason: "OWNER_OBSERVATION"}
 	header := response.RetryAfter
@@ -165,6 +169,8 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 	case o.Status == 429 || o.Status == 503 || o.Status == 408 || DiscoveryMaintenance(o.Status, o.Code):
 		o.Reason = "TRANSIENT_OWNER_WAIT"
 		floor = now.Add(time.Duration(PollIntervalSeconds) * time.Second)
+	case callErr == errCallerDeadline:
+		o.Code, o.Reason = "OWNER_NETWORK_INTERRUPTED", callerDeadline
 	case callErr != nil:
 		o.Code = "OWNER_OUTCOME_UNCERTAIN"
 	}
