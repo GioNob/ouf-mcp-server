@@ -415,6 +415,8 @@ type requestIdentity struct {
 	orchestration.Identity
 	CorrelationID, IdempotencyKey string
 	BatchStartProof               string
+	recoveryBearer                string
+	recoveryDeadline              time.Time
 }
 
 func registerGovernedTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
@@ -1415,6 +1417,14 @@ func verifiedGatewayIdentity(r *http.Request) (requestIdentity, error) {
 		CorrelationID:   r.Header.Get("X-Correlation-ID"),
 		IdempotencyKey:  r.Header.Get("Idempotency-Key"),
 		BatchStartProof: r.Header.Get(analysis.BatchStartHeader),
+	}
+	if values := r.Header.Values(analysis.RecoveryHeader); len(values) > 0 {
+		if len(values) != 1 || !analysis.ValidRecoveryBearer(values[0]) || identity.ActorType != "HUMAN" {
+			return requestIdentity{}, orchestration.ErrUnauthorized
+		}
+		identity.recoveryBearer = values[0]
+		identity.recoveryDeadline = time.Now().Add(time.Minute)
+		r.Header.Del(analysis.RecoveryHeader)
 	}
 	claims, err := trustedclaims.Read(r)
 	if err != nil {

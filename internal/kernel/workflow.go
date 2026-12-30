@@ -136,7 +136,7 @@ func (s *workflowServer) valid(name string, args nextstep.Object) bool {
 		_, valid := permissionWindows(v)
 		return valid
 	}
-	return name != "source.analysis.decide" || v["rowAction"] != nil || validBatchDecisionEnvelope(v, raw)
+	return name != "source.analysis.decide" || recoveryInput(name, v) || v["rowAction"] != nil || validBatchDecisionEnvelope(v, raw)
 }
 
 // Keep argument diagnostics inside the tool result. Typed SDK registration
@@ -325,7 +325,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			json.Unmarshal(req.Params.Arguments, &args) == nil && args != nil
 
 		if validArgs {
-			if decide && args["rowAction"] == nil {
+			if decide && args["rowAction"] == nil && !recoveryInput(name, args) {
 				validArgs = validBatchDecisionEnvelope(args, req.Params.Arguments)
 			} else if err := t.input.Validate(args); err != nil {
 				validArgs, invalid = false, nextstep.ArgumentProblems(err.Error())
@@ -362,7 +362,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 				}
 				result = s.summaryFailureFor(ctx, inputErr, id, nil, invalid)
 			}
-		} else if (summaryInput(name, args) || name == "source.analysis.plan" || name == "source.analysis.decide") && !validJCSInput(req.Params.Arguments) {
+		} else if (recoveryInput(name, args) || summaryInput(name, args) || name == "source.analysis.plan" || name == "source.analysis.decide") && !validJCSInput(req.Params.Arguments) {
 			if s.batchReadSelector(ctx, name, args) {
 				result = markBatchResult(errorResult("ANALYSIS_INPUT_INVALID", false))
 			} else {
@@ -387,6 +387,9 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			if err != nil || result == nil {
 				result = errorResult("TOOL_EXECUTION_FAILED", false)
 			}
+		}
+		if validArgs && recoveryInput(name, args) && !result.IsError {
+			return s.validateNextFor(ctx, name, result), nil
 		}
 		// Keep numeric command arguments exact when returning a same-key retry.
 		if args != nil {

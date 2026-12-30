@@ -254,6 +254,16 @@ func (e Engine) TableAssessNext(args Object) Object {
 	return BatchBlock(reason)
 }
 
+// Recovery only chains reads. A stop is always a human decision.
+func (e Engine) MinePage(args Object) Object {
+	if e.Valid == nil || !e.Valid("source.analysis.read", args) {
+		return BatchBlock(BatchUnavailable)
+	}
+	n := e.ownerCall("ANALYSIS_NEXT_PAGE", "source.analysis.read", args, nil)
+	n["userMessage"] = "Controllo le tue analisi attive."
+	return n
+}
+
 func BatchAnalysisDone() Object {
 	next := step("DONE", "ANALYSIS_COMPLETE", "Ogni colonna ha un esito verificato.")
 	next["outcome"] = "SUCCEEDED"

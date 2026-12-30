@@ -399,6 +399,20 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 	if err = lockBatchAnalysis(ctx, tx, scope, job.AnalysisID); err != nil {
 		return err
 	}
+	// An in-flight owner response cannot publish a result after a local
+	// revocation. A fresh claim on a terminal mandate can still record the
+	// blocked outcome. Independent choice effects retain their receipt path.
+	if job.Mandate.State == "ACTIVE" && !analysis.BatchChoiceStage(job.Stage) && job.Stage != analysis.BatchReformulate {
+		var active bool
+		err = tx.QueryRow(ctx, `select state='ACTIVE' from ouf_mcp.analysis_batch_mandate
+ where analysis_id=$1 and mandate_ref=$2 and generation=$3 for share`, job.AnalysisID, job.Mandate.Ref, job.Mandate.Generation).Scan(&active)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !active {
+			return analysis.ErrFenced
+		}
+		if err != nil {
+			return err
+		}
+	}
 	var changed int
 	switch {
 	case analysis.BatchChoiceStage(job.Stage):

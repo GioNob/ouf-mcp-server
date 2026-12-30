@@ -99,8 +99,9 @@ func (g *mandateGatewayFixture) ServeHTTP(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(status)
 		reply(map[string]string{"code": code})
 	}
+	human := r.URL.Path == "/internal/analysis-batch/v1/mine" || r.URL.Path == "/internal/analysis-batch/v1/revoke"
 	if r.TLS == nil || len(r.TLS.VerifiedChains) != 1 || r.Method != http.MethodPost ||
-		r.Header.Get("Authorization") != "" || r.Header.Get("X-OUF-Delegation") != "" {
+		(!human && r.Header.Get("Authorization") != "") || (human && r.Header.Get("Authorization") != "Bearer fixture") || r.Header.Get("X-OUF-Delegation") != "" {
 		problem(403, "GATEWAY_WORKLOAD_DENIED")
 		return
 	}
@@ -114,6 +115,26 @@ func (g *mandateGatewayFixture) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 	const route = "/internal/analysis-batch/v1/"
 	switch r.URL.Path {
+	case route + "mine":
+		var cursor analysis.MineCursor
+		if !decode(&cursor) || cursor != (analysis.MineCursor{}) {
+			problem(400, "INVALID_REQUEST")
+			return
+		}
+		v := g.minted
+		reply(analysis.MinePage{Items: []analysis.MineItem{{ID: v.Ref, Generation: v.Generation, Version: v.Version, ProfileID: g.binding.ProfileID, AssetID: g.binding.AssetID, ExpiresAtMs: v.ExpiresAtMs}}})
+	case route + "revoke":
+		var request struct {
+			MandateRef                  string
+			Generation, ExpectedVersion int
+		}
+		if !decode(&request) || request.MandateRef != g.minted.Ref || request.Generation != g.minted.Generation || request.ExpectedVersion != g.minted.Version {
+			problem(409, "MANDATE_VERSION_CHANGED")
+			return
+		}
+		g.minted.State = "REVOKED"
+		g.minted.Version++
+		reply(g.minted)
 	case route + "prepare":
 		var in struct{ StartProof string }
 		if !decode(&in) {
@@ -645,6 +666,52 @@ func TestBatchMandatePostgresClosedChatRestartAndLostResponse(t *testing.T) {
 		if _, admitted, _ := f.calls(op); admitted != 2 {
 			t.Fatalf("%s admissions=%d", op, admitted)
 		}
+	}
+}
+
+func TestBatchMandatePostgresStopFromNewChat(t *testing.T) {
+	f := newMandatePostgresFixture(t, 1, false)
+	sum, err := f.snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.client.Mine(t.Context(), "Bearer fixture", analysis.MineCursor{})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(page, err)
+	}
+	item := page.Items[0]
+	other := f.scope
+	other.Principal = "other"
+	if _, err = f.store.RecoveryWork(t.Context(), other, sum, item.ID, ""); err != analysis.ErrScope {
+		t.Fatal("other principal", err)
+	}
+	w, err := f.store.RecoveryWork(t.Context(), f.scope, sum, item.ID, "")
+	if err != nil || w.ID != f.id || !w.Matches(item) || w.Finished {
+		t.Fatal("active work", err)
+	}
+	f.dbAdvance(t, time.Second)
+	old, err := f.store.ClaimMandatedBatch(t.Context(), f.scope, f.id, sum, f.now, 1)
+	if err != nil || len(old.Columns) != 1 || old.Mandate.State != "ACTIVE" {
+		t.Fatal("missing worker claim", err)
+	}
+	if got := w.Stop(t.Context(), f.client, f.store, "Bearer fixture"); got != "REVOKED" {
+		t.Fatal(got)
+	}
+	if err := f.store.FinishBatchWork(t.Context(), f.scope, old, []analysis.BatchWorkResult{{Ordinal: 0}}, nil, f.now); err != analysis.ErrFenced {
+		t.Fatal("late result", err)
+	}
+	f.dbAdvance(t, analysis.BatchLease)
+	f.restart(t)
+	w, err = f.store.RecoveryWork(t.Context(), f.scope, sum, "", f.id)
+	if err != nil || w.Mandate.State != "REVOKED" || w.Stop(t.Context(), f.client, f.store, "Bearer fixture") != "ALREADY_REVOKED" {
+		t.Fatal("lost stop", err)
+	}
+	f.dbAdvance(t, time.Second)
+	f.drain(t)
+	_, code, _, _, due := f.column(t, 0)
+	sent, _, effects := f.calls("semantic.discovery.request")
+	if code != "MANDATE_REVOKED" || due != nil || sent != 0 || effects != 0 {
+		t.Fatal(code, due, sent, effects)
 	}
 }
 

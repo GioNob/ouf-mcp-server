@@ -122,6 +122,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		}
 		tool.OutputSchema = &output
 	}
+	recoverySchema(tool)
 	addWorkflowTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
 		i, ok := ctx.Value(identityKey{}).(requestIdentity)
 		if !ok || i.Delegation == "" || i.ActorType != "HUMAN" {
@@ -155,6 +156,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		}
 		coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot, Onboarding: railCommand, PreviewPageSize: server.summaryLimits.PreviewPageSize, MaxColumnReformulations: &server.summaryLimits.MaxColumnReformulations,
 			BatchProviderDispatchLimit: server.summaryLimits.BatchProviderDispatches}
+		if recoveryInput(c.ToolName, input) {
+			return server.recoverAnalysis(ctx, coordinator, i, c.ToolName, input), nil, nil
+		}
 		if c.ToolName == "source.analysis.decide" {
 			return server.decideAnalysisBatch(ctx, coordinator, i.Identity, input, req.Params.Arguments), nil, nil
 		}

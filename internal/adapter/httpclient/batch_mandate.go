@@ -163,6 +163,10 @@ func profileFailure(err error) orchestration.GatewayResponse {
 }
 
 func (c *BatchMandateClient) post(ctx context.Context, action string, input any, limit int64) (orchestration.GatewayResponse, string, error) {
+	return c.postWithHuman(ctx, action, input, limit, "")
+}
+
+func (c *BatchMandateClient) postWithHuman(ctx context.Context, action string, input any, limit int64, bearer string) (orchestration.GatewayResponse, string, error) {
 	raw, err := json.Marshal(input)
 	if err != nil || len(raw) > 65536 {
 		return orchestration.GatewayResponse{}, "", analysis.ErrInvalid
@@ -172,6 +176,12 @@ func (c *BatchMandateClient) post(ctx context.Context, action string, input any,
 		return orchestration.GatewayResponse{}, "", analysis.ErrInvalid
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		if action != "mine" && action != "revoke" {
+			return orchestration.GatewayResponse{}, "", analysis.ErrInvalid
+		}
+		req.Header.Set("Authorization", bearer)
+	}
 	client := c.client
 	if c.reload != nil {
 		client, err = c.reload()
