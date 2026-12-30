@@ -42,6 +42,7 @@ type objectSearchInput struct {
 	PageSize       *int   `json:"pageSize,omitempty"`
 	Cursor         string `json:"cursor,omitempty"`
 	PublicationRef string `json:"publicationRef,omitempty"`
+	PracticeRef    string `json:"practiceRef,omitempty"`
 }
 
 type relatedSearchInput struct {

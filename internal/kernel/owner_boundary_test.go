@@ -3,7 +3,6 @@ package kernel
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -112,8 +111,7 @@ func TestOwnerPageThroughChat(t *testing.T) {
 					t.Errorf("timeout %s, want %s", d, tc.timeout)
 				}
 				var got nextstep.Object
-				expected := maps.Clone(tc.args)
-				delete(expected, "practiceRef") // local chat context, never sent to UDP
+				expected := tc.args // the Gateway requires both references or neither
 				if json.Unmarshal(r.Arguments, &got) != nil || analysis.Digest(got) != analysis.Digest(expected) {
 					t.Errorf("changed selector %s", r.Arguments)
 				}
