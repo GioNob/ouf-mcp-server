@@ -371,7 +371,9 @@ type Invocation struct {
 	Upload                                                                   *UploadStream
 }
 type Result struct {
-	CSVSemanticAttempt  int // last admission visited in a Semantic attempt chain
+	// Display only. The normalized problem governs admission and retries.
+	OnboardingReason    string `json:"-"`
+	CSVSemanticAttempt  int    // last admission visited in a Semantic attempt chain
 	Decision            Decision
 	Observation         OwnerObservation
 	RetryAfter          string
@@ -754,6 +756,14 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	// Only the original typed refusal can attest non-delivery. Normalization
 	// maps even an ambiguous upstream failure to SOURCE_UNAVAILABLE.
 	originalProblem := response.Problem
+	var onboardingReason string
+	if in.Owner == "onboarding" && originalProblem != nil && response.Status >= 400 && strictjson.Valid(response.Body) {
+		var envelope map[string]json.RawMessage
+		var reason string
+		if json.Unmarshal(response.Body, &envelope) == nil && json.Unmarshal(envelope["code"], &reason) == nil && reason == originalProblem.Code && observationCode.MatchString(reason) {
+			onboardingReason = reason
+		}
+	}
 	csvRoute := in.CodelistExchange || in.CSVReceiptRead || in.Owner == "onboarding" && (in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.create" || in.CapabilityID == "ouf.managed-source.onboarding.read")
 	technicalForbidden := response.Status == 403 && (response.Problem == nil || response.Problem.Code == "")
 	if callErr == nil && (in.CodelistV2 && in.CodelistExchange || csvRoute && technicalForbidden) {
@@ -1007,7 +1017,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if outcome.SourceAPIRead != nil {
 		return Result{AttemptID: admitted.AttemptID}, outcome.SourceAPIRead
 	}
-	return Result{Decision: delivery, Observation: observation, Body: response.Body, RetryAfter: response.RetryAfter, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
+	return Result{OnboardingReason: onboardingReason, Decision: delivery, Observation: observation, Body: response.Body, RetryAfter: response.RetryAfter, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
 }
 
 // AdoptionRefusal lists definitive candidate rejections for an owner 4xx.

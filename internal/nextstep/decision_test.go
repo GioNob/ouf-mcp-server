@@ -347,6 +347,21 @@ func TestPrivateRecovery(t *testing.T) {
 	}
 	delete(args, "analysisId")
 	fallback := replica.Signer.issuePoll(e.Binding, poll, Object{}, now, now, 0)
+	checkRecovery := func(step Object) {
+		t.Helper()
+		message, _ := step["userMessage"].(string)
+		if step["action"] != "BLOCKED" || strings.Contains(message, "scaduto") || !strings.Contains(message, "stessa chiave") || !strings.Contains(message, "esito") || strings.Contains(fmt.Sprint(step), "CELL-SECRET") {
+			t.Error("unsafe or unclear recovery", step)
+		}
+	}
+	checkRecovery(fallback)
+	original := e.Signer.issuePoll(e.Binding, poll, Object{}, now, now, 0)
+	opaque := original["arguments"].(Object)["waitRef"].(string)
+	lost, err := replica.Signer.Open(opaque, e.Binding)
+	if err != ErrPrivateInput {
+		t.Fatal(err)
+	}
+	checkRecovery(lost.RecoverPrivate(replica))
 	if fallback["actor"] != "AGENT" || !strings.Contains(fmt.Sprint(fallback["userMessage"]), ref.Read) {
 		t.Fatal(fallback)
 	}

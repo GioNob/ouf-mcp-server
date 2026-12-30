@@ -93,7 +93,7 @@ func IsBatchStatusPoll(reason string) bool {
 func (e Engine) WithAnalysisStart(id string, createdAt time.Time) Engine {
 	now := e.clock()
 	if createdAt.IsZero() || createdAt.After(now) {
-		return e.firstSeen(now, "source.analysis.plan", Object{"analysisId": id}, nil)
+		return e.firstSeen(now, "source.analysis.plan", Object{"analysisId": id})
 	}
 	e.WaitStarted = createdAt
 	return e

@@ -872,6 +872,7 @@ var chatRuleCodes = map[string]struct{}{
 	"VALUE_EVIDENCE_MISSING":                               {},
 	"VETO_CONFIRMED":                                       {},
 	"VOCABULARY":                                           {},
+	"WAIT_START_UNAVAILABLE":                               {},
 	"WITHDRAWN":                                            {},
 	"XLSX_CELL_ERROR":                                      {},
 	"XLSX_COLUMN_LIMIT":                                    {},

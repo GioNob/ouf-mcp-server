@@ -245,7 +245,11 @@ func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolRe
 		}
 	}
 	wire, _ := json.Marshal(body)
-	return &mcp.CallToolResult{Meta: waitProjection(), IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
+	meta := waitProjection()
+	if reason, ok := result.Meta[onboardingReasonMeta].(string); ok {
+		meta[onboardingReasonMeta] = reason
+	}
+	return &mcp.CallToolResult{Meta: meta, IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
 }
 
 func (s *workflowServer) registerWait(c manifest.Capability) {

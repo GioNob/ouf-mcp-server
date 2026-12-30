@@ -338,6 +338,8 @@ func Guide(next Object) {
 	case "BLOCKED":
 		turn = "rispondi qui a questa domanda sulla pratica"
 		switch next["reasonCode"] {
+		case "PRIVATE_INPUT_REQUIRED", "WAIT_START_UNAVAILABLE":
+			turn = "rispondi qui a verifica conclusa"
 		case "TABLE_REVIEW_DISABLED":
 			turn = "scegli il file CSV da caricare"
 		case BackgroundWait:
@@ -382,6 +384,9 @@ func Guide(next Object) {
 			}
 			turn = "apri il link, fai " + task + ", poi torna qui e scrivi «fatto»"
 		}
+	}
+	if next["action"] == "BLOCKED" && strings.HasSuffix(msg, " Non riparto da solo.") {
+		turn = "rispondi qui a verifica conclusa"
 	}
 	line := "\nAdesso: " + turn
 	msg = strings.TrimSuffix(msg, line)

@@ -69,6 +69,35 @@ func TestServiceWaitIsReadableInEveryStation(t *testing.T) {
 	}
 }
 
+func TestCorrectionKeepsPublicReason(t *testing.T) {
+	for reason, fragment := range map[string]string{
+		"CSV_READER_LEADING_ZERO":  "zeri iniziali",
+		"CSV_TYPED_NOT_NEGOTIATED": "non è abilitata",
+		"UDP_STORE_FULL":           "spazio",
+		"CSV_FUTURE_PUBLIC_REASON": "CSV_FUTURE_PUBLIC_REASON",
+	} {
+		if message := CSVCorrection(reason); !strings.Contains(message, fragment) || strings.Contains(message, "chiave locale") {
+			t.Error(reason, message)
+		}
+	}
+	if message := CSVCorrection("private row: 123"); strings.Contains(message, "123") {
+		t.Fatal(message)
+	}
+}
+
+func TestCSVStoredRefusalKeepsReason(t *testing.T) {
+	for reason, fragment := range map[string]string{
+		"CSV_READER_LIMIT":           "dimensioni della tabella e dei numeri",
+		"CSV_POINT_REQUIRES_LAT_LON": "latitudine e longitudine",
+		"GROUP_OVERLAP":              "più gruppi",
+	} {
+		message := csvRefusal(analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{reason}})
+		if !strings.Contains(message, fragment) || strings.Contains(message, "512") || !strings.Contains(message, "Rileggo") {
+			t.Error(reason, message)
+		}
+	}
+}
+
 func TestExplainedRefusalNamesTheCorrection(t *testing.T) {
 	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
 	e, id := serviceWaitEngine(t, now), strings.Repeat("a", 64)

@@ -111,9 +111,9 @@ func (r WaitRef) selector() (string, Object) {
 
 func (r WaitRef) RecoverPrivate(e Engine) Object {
 	tool, args := r.selector()
-	message := "Ripeti la richiesta originale a " + r.Read + " con gli stessi argomenti e la stessa chiave, senza usare il riferimento scaduto."
+	message := "Non ho più i dati della richiesta. Verifica prima l’esito nella pratica. Solo se non è stata eseguita, ripresenta la richiesta a " + r.Read + " con gli stessi dati e la stessa chiave. Non incollare dati riservati in chat."
 	if tool == "" || e.Valid != nil && !e.Valid(tool, args) {
-		return Block("PRIVATE_INPUT_REQUIRED", r.Read, message)
+		return ManualBlock("PRIVATE_INPUT_REQUIRED", message, "AGENT")
 	}
 	var obs Object
 	if r.NotBefore != "" {
@@ -123,7 +123,7 @@ func (r WaitRef) RecoverPrivate(e Engine) Object {
 	if next["action"] == "BLOCKED" {
 		return next
 	}
-	next["userMessage"] = "Rileggi lo stato della pratica e segui il passo indicato dal server."
+	next["userMessage"] = "Non ho più i dati della richiesta. Rileggo la pratica per riprendere dall’ultimo passaggio registrato."
 	if tool == "semantic.proposal.read" {
 		next["userMessage"] = "Verifica la ricevuta e segui il passo indicato. Se il servizio conferma che la proposta manca, ripeti la richiesta originale a semantic.propose con la stessa chiave."
 	}

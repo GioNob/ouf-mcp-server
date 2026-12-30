@@ -144,8 +144,14 @@ func CSVCorrection(code string) string {
 			return "Copia la proposta in csvPlan.fields[nome].codelist e scegli un elenco offerto per la proprietà, oppure escludi la colonna. Non inserire valori, mappe, conteggi o esempi."
 		}
 		return "Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna, senza trasformarlo."
-	default:
+	case "CSV_LOCAL_KEY_INVALID":
 		return "Correggi la scelta della chiave locale. Usa solo colonne di testo già esaminate e lascia il codice riservato."
+	default:
+		message, _ := OnboardingReason(code)
+		if message == "" {
+			message = "Non conosco il motivo del rifiuto. Chiedi all’operatore di verificare la pratica."
+		}
+		return message + " Non riparto da solo."
 	}
 }
 
@@ -187,6 +193,9 @@ func csvRefusal(r analysis.CSVRevision) string {
 		if r.Reasons[0] == orchestration.CodelistInvalid {
 			return "La verifica di un vocabolario è illeggibile. Rivedo la proposta interessata."
 		}
+		if message, known := OnboardingReason(r.Reasons[0]); known {
+			return message + " Rileggo la bozza."
+		}
 		return "La verifica ha fermato la proposta perché " + csvRefusalTopic(r.Reasons[0]) + ". Rileggo la bozza."
 	}
 	if r.State == analysis.CSVRefused && len(r.Reasons) == 1 && r.Reasons[0] == "IDENTICAL_ROWS" {
@@ -201,8 +210,10 @@ func csvRefusal(r analysis.CSVRevision) string {
 		}
 		return ""
 	}
-	if r.Reasons[0] == "CSV_READER_LIMIT" {
-		return "Il file ha più di 512 colonne e non può essere verificato (" + r.Reasons[0] + "). Correggere la proposta non basta: dividi il file alla fonte e carica le parti."
+	if message, known := OnboardingReason(r.Reasons[0]); known {
+		// The draft can be read automatically. The refusal alone does not
+		// prove which numeric or size limit was reached.
+		return message + " Rileggo la bozza (" + r.Reasons[0] + "). Le tue scelte sono conservate."
 	}
 	return "La verifica ha respinto la proposta: " + strings.ToLower(csvRefusalTopic(r.Reasons[0])) + " (" + r.Reasons[0] + "). Le tue scelte sono conservate: rileggo la bozza e la correggo."
 }

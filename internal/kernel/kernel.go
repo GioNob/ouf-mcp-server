@@ -366,7 +366,10 @@ func registerUploadTool(server *workflowServer, c manifest.Capability, service *
 				CorrelationID: identity.CorrelationID, Window: orchestration.AdmissionWindow, Timeout: c.OwnerTimeout(),
 				RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 4096},
 				Upload: &orchestration.UploadStream{Reader: staged.File, Size: staged.Size, SHA256: staged.SHA256, FileID: descriptor.FileID}})
-			defer func() { attachObservation(out, result.Observation) }()
+			defer func() {
+				attachObservation(out, result.Observation)
+				attachOnboardingReason(out, c.ToolName, result.OnboardingReason)
+			}()
 			if err != nil {
 				return governedCallErrorResult(err), nil, nil
 			}
@@ -619,7 +622,7 @@ func registerObjectSearchTool(server *workflowServer, c manifest.Capability, ser
 		}
 		args, _ := json.Marshal(input)
 		result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, 100, 262144)
-		if input.PublicationRef != "" && err == nil && result != nil && !result.IsError && ownerObject(result)["publicationRef"] != input.PublicationRef {
+		if input.PublicationRef != "" && err == nil && result != nil && !result.IsError && !nextstep.MatchesPublicationPage(ownerObject(result), input.PublicationRef, input.Cursor) {
 			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
 		}
 		return result, structured, err
@@ -798,7 +801,10 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		in.IdempotencyKey = uuid.NewString()
 		result, err = service.Call(ctx, in)
 	}
-	defer func() { attachObservation(out, result.Observation) }()
+	defer func() {
+		attachObservation(out, result.Observation)
+		attachOnboardingReason(out, c.ToolName, result.OnboardingReason)
+	}()
 	if err != nil {
 		return governedCallErrorResult(err), nil, nil
 	}

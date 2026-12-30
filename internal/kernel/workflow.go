@@ -430,6 +430,8 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 }
 
 func (s *workflowServer) validateNextFor(ctx context.Context, name string, result *mcp.CallToolResult) *mcp.CallToolResult {
+	reason, _ := result.Meta[onboardingReasonMeta].(string)
+	delete(result.Meta, onboardingReasonMeta)
 	body, _ := result.StructuredContent.(nextstep.Object)
 	raw, err := json.Marshal(body["next"])
 	var next nextstep.Object
@@ -472,6 +474,11 @@ func (s *workflowServer) validateNextFor(ctx context.Context, name string, resul
 			if message, ok := option["userMessage"].(string); ok {
 				option["userMessage"] = s.activeText(ctx, message)
 			}
+		}
+		// Target checks can turn an automatic step into a manual stop.
+		// Review preparation already has a validated, constraint-specific remedy.
+		if name != "source.onboarding.review.prepare" || reason != "ONB_GOVERNED_IDENTITY_INVALID" {
+			explainOnboarding(reason, checked)
 		}
 		nextstep.Guide(checked)
 		updated, _ := json.Marshal(checked)
@@ -557,11 +564,23 @@ type retryDeadlineKey struct{}
 type summaryRetryKey struct{}
 
 func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
+	var firstStart func([32]byte, time.Time) (time.Time, error)
+	if s.analysisService != nil {
+		if store, ok := s.analysisService.Admission.(interface {
+			FirstWaitStart(context.Context, [32]byte, time.Time) (time.Time, error)
+		}); ok {
+			firstStart = func(id [32]byte, now time.Time) (time.Time, error) {
+				ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+				return store.FirstWaitStart(ctx, id, now)
+			}
+		}
+	}
 	waitRead, _ := ctx.Value(internalWaitReadKey{}).(bool)
 	attempt, _ := ctx.Value(retryAttemptKey{}).(int)
 	deadline, _ := ctx.Value(retryDeadlineKey{}).(time.Time)
 	summary, _ := ctx.Value(summaryRetryKey{}).(*nextstep.SummaryRetry)
-	return nextstep.Engine{Summary: summary, WaitRead: waitRead, RetryAttempt: attempt, RetryDeadline: deadline, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
+	return nextstep.Engine{FirstWaitStart: firstStart, Summary: summary, WaitRead: waitRead, RetryAttempt: attempt, RetryDeadline: deadline, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
 		if s.analysisService == nil {
 			return orchestration.OwnerObservation{}, nil
 		}
@@ -1000,6 +1019,10 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	}
 	issueSourceAPICommandKey(structured, next)
 	if result.IsError {
+		if next["action"] == "POLL" {
+			reason, _ := result.Meta[onboardingReasonMeta].(string)
+			explainOnboarding(reason, next)
+		}
 		s.waits.signer.BindPollMessage(waitBinding(ctx), next)
 	} else {
 		s.waits.signer.ContinuePoll(waitBinding(ctx), next, nextstep.WaitRef{}, nextstep.Observation(c.ToolName, args, obs))

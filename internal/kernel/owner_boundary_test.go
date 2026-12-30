@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,7 @@ func TestOwnerPageThroughChat(t *testing.T) {
 		page, last   nextstep.Object
 		timeout      time.Duration
 	}{
+		{"urban.object.search", nextstep.Object{"type": "TEATRO", "pageSize": 2, "practiceRef": id, "publicationRef": "pub"}, "cursor", strings.Repeat("x", 59), nextstep.Object{"items": []any{}, "partial": true, "outcome": "PARTIAL"}, nextstep.Object{"items": []any{nextstep.Object{"urbanObjectId": id}}, "partial": false, "outcome": "COMPLETE", "publicationRef": "pub"}, 20 * time.Second},
 		{"urban.object.related_search", nextstep.Object{"anchorObjectId": id, "anchorTypeCode": "A", "direction": "OUTBOUND", "relationIri": "urn:test:r", "targetTypeCodes": []string{"B"}, "limit": 2, "applicationSessionRef": "session"}, "continuation", "_-" + strings.Repeat("x", 254), nextstep.Object{"hits": []any{}, "partial": true}, nextstep.Object{"hits": []any{}, "partial": false}, 20 * time.Second},
 		{"urban.object.search", nextstep.Object{"type": "TEATRO", "pageSize": 2}, "cursor", strings.Repeat("x", 59), nextstep.Object{"items": []any{}, "partial": true}, nextstep.Object{"items": []any{}, "partial": false}, 20 * time.Second},
 		{"urban.acquisition.read", nextstep.Object{"runId": id, "sourceId": "s-1", "limit": 2}, "afterHandoffId", strings.Repeat("x", 200), nextstep.Object{"outcome": "PARTIAL"}, nextstep.Object{"outcome": "COMPLETE"}, 30 * time.Second},
@@ -110,7 +112,9 @@ func TestOwnerPageThroughChat(t *testing.T) {
 					t.Errorf("timeout %s, want %s", d, tc.timeout)
 				}
 				var got nextstep.Object
-				if json.Unmarshal(r.Arguments, &got) != nil || analysis.Digest(got) != analysis.Digest(tc.args) {
+				expected := maps.Clone(tc.args)
+				delete(expected, "practiceRef") // local chat context, never sent to UDP
+				if json.Unmarshal(r.Arguments, &got) != nil || analysis.Digest(got) != analysis.Digest(expected) {
 					t.Errorf("changed selector %s", r.Arguments)
 				}
 				body := tc.page
@@ -137,6 +141,22 @@ func TestOwnerPageThroughChat(t *testing.T) {
 			}
 			if last := call(next["arguments"]); calls != 2 || last["action"] == "CALL_TOOL" {
 				t.Fatal(calls, last)
+			}
+			if tc.args["publicationRef"] != nil {
+				for _, bad := range []nextstep.Object{
+					{"items": []any{}, "partial": true, "nextCursor": "more", "publicationRef": "different"},
+					{"items": []any{}, "partial": true, "nextCursor": "more", "publicationRef": nil},
+					{"items": []any{nextstep.Object{"urbanObjectId": id}}, "partial": true, "nextCursor": "more"},
+					{"items": []any{}, "partial": false, "nextCursor": "more"},
+					{"items": []any{}, "partial": true, "nextCursor": tc.token},
+					{"items": []any{}, "partial": true},
+					{"partial": true, "nextCursor": "more"},
+				} {
+					tc.page = bad
+					if rejected := call(tc.args); rejected["action"] != "BLOCKED" || rejected["reasonCode"] != "OWNER_RESULT_INVALID" {
+						t.Errorf("bad publication page accepted: %v", rejected)
+					}
+				}
 			}
 			if tc.field == "continuation" {
 				for _, bad := range []string{"", "x.y", "x=", "a b", tc.token + "x"} {

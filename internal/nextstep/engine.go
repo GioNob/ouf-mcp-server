@@ -52,6 +52,8 @@ type Engine struct {
 	RetryDeadline       time.Time // Original cutoff from the signed read.
 	batchPollStart      time.Time
 	WaitStarted         time.Time // Recorded start of a replayable command.
+	FirstWaitStart      func([32]byte, time.Time) (time.Time, error)
+	waitStartFailed     bool
 }
 
 func step(action, reason, message string) Object {
@@ -359,6 +361,17 @@ func call(action, reason, tool string, args Object) Object {
 // AnalysisPlanPageSize bounds the first public task page of source.analysis.plan.
 const AnalysisPlanPageSize = 8
 
+// UDP verifies the publication only when it can show an object. An empty
+// partial page provides a continuation, never a receipt for the publication.
+func MatchesPublicationPage(page Object, publication, current string) bool {
+	if ref, present := page["publicationRef"]; present {
+		return ref == publication
+	}
+	items, ok := page["items"].([]any)
+	cursor, _ := page["nextCursor"].(string)
+	return ok && len(items) == 0 && page["partial"] == true && cursor != "" && cursor != current
+}
+
 func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, owner Object, failed bool) Object {
 	obs := owner
 	if !failed {
@@ -371,7 +384,9 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 	if !failed && (c.ToolName == "urban.object.search" || c.ToolName == "semantic.search") {
 		if items, ok := owner["items"].([]any); ok && len(items) == 0 && (owner["nextCursor"] != nil && owner["nextCursor"] != "" || owner["hasMore"] == true || owner["truncated"] == true) {
 			cursor, _ := owner["nextCursor"].(string)
-			if c.ToolName == "urban.object.search" && input != nil && input["canonicalType"] == nil && cursor != "" && cursor != input["cursor"] && (input["publicationRef"] == nil || owner["publicationRef"] == input["publicationRef"]) {
+			publication, _ := input["publicationRef"].(string)
+			current, _ := input["cursor"].(string)
+			if c.ToolName == "urban.object.search" && input != nil && input["canonicalType"] == nil && cursor != "" && cursor != current && (publication == "" || MatchesPublicationPage(owner, publication, current)) {
 				args := maps.Clone(input)
 				args["cursor"] = cursor
 				if e.Valid != nil && e.Valid(c.ToolName, args) {
@@ -1085,6 +1100,9 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	}
 	if due.IsZero() {
 		due = now
+	}
+	if e.waitStartFailed {
+		return ManualBlock("WAIT_START_UNAVAILABLE", "Non posso verificare da quando il lavoro è in attesa. Chiedi all’operatore di ripristinare lo storico, poi rileggi lo stato della pratica senza reinviare il comando.", "OPERATOR")
 	}
 	// The signed batch reason selects the durable STATUS observation in ouf.wait.
 	if reason != AnalysisRunning && (ownerReason == "OWNER_TIMEOUT" || ownerReason == "TRANSIENT_OWNER_WAIT") && due.After(now) && !admission {

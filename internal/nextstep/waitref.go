@@ -81,15 +81,26 @@ func (e Engine) commandWait(tool string, input, obs Object) Engine {
 			}
 		}
 	}
-	return e.firstSeen(now, tool, input, obs)
+	return e.firstSeen(now, tool, Object{"commandKey": key})
 }
 
-func (e Engine) firstSeen(now time.Time, tool string, input, obs Object) Engine {
-	raw, err := json.Marshal([]any{e.Binding, tool, input, obs})
+func (e Engine) firstSeen(now time.Time, tool string, input Object) Engine {
+	// A receipt may acquire new metadata between reads of the same command.
+	raw, err := json.Marshal([]any{e.Binding, tool, input})
 	if err != nil || e.Signer == nil {
+		e.waitStartFailed = true
 		return e
 	}
 	id := sha256.Sum256(raw)
+	if e.FirstWaitStart != nil {
+		start, err := e.FirstWaitStart(id, now)
+		if err != nil || start.IsZero() || start.After(now) {
+			e.waitStartFailed = true
+			return e
+		}
+		e.WaitStarted = start
+		return e
+	}
 	s := e.Signer
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
