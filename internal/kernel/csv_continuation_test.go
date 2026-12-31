@@ -16,7 +16,7 @@ import (
 func TestCSVContinuationRestart(t *testing.T) {
 	enableCodelist255(t)
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
-	for _, scenario := range []string{"total", "partial", "csv-open", "csv-propose", "csv-reconcile", "anomalies", "replaced", "wrong receipt", "wrong selector", "wrong link"} {
+	for _, scenario := range []string{"total", "partial", "recheck", "rename", "csv-open", "csv-propose", "csv-reconcile", "anomalies", "replaced", "wrong receipt", "wrong selector", "wrong link"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				pending := chatbotJSON(t, "csv-visible-anomalies")
@@ -27,12 +27,31 @@ func TestCSVContinuationRestart(t *testing.T) {
 					after = chatbotJSON(t, "csv-read")
 					// The draft example belongs to a different file.
 					after["profileHash"] = pending["profileHash"]
-				case "partial", "csv-open", "csv-propose", "csv-reconcile":
+				case "rename":
+					pending = chatbotJSON(t, "csv-read")
+					pending["state"], pending["revision"], pending["version"], pending["lockVersion"] = "VERIFIED", 1, 3, 3
+					pending["basisHash"], pending["receiptRef"], pending["profileHash"] = after["basisHash"], after["receiptRef"], after["profileHash"]
+					pending["reviewUrl"] = "https://ouf.example/trusted-human/onboarding/?view=rename&practice=" + pending["practiceRef"].(string) + "&revision=1"
+					pending["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "HUMAN", "alternatives": []any{}, "reasonCode": "CSV_RENAME", "userMessage": sentinel}
+					link := pending["reviewUrl"].(string)
+					for _, bad := range []string{link + "0", link + "#x", strings.Replace(link, "ouf.example", "other.example", 1), strings.Replace(link, pending["practiceRef"].(string), unitAsset, 1)} {
+						pending["reviewUrl"] = bad
+						raw, _ := json.Marshal(pending)
+						if _, ok := orchestration.ReadCSVContinuation(raw); ok {
+							t.Fatal("accepted wrong rename page")
+						}
+					}
+					pending["reviewUrl"] = link
+					after = chatbotJSON(t, "csv-read")
+					after["profileHash"], after["basisHash"] = pending["profileHash"], chatbotJSON(t, "csv-quarantine-partial")["basisHash"]
+					after["state"], after["revision"], after["version"], after["lockVersion"] = "VERIFYING", 2, 4, 4
+					after["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "POLL", "reasonCode": "CSV_VERIFYING", "tool": "source.onboarding.read", "arguments": after["resume"].(nextstep.Object)["arguments"], "terminalStates": []string{"VERIFIED", "IN_REVIEW", "BLOCKED", "STALE", "HELD"}, "pollAfterSeconds": 5, "userMessage": sentinel}
+				case "partial", "recheck", "csv-open", "csv-propose", "csv-reconcile":
 					pending = chatbotJSON(t, "csv-quarantine-partial")
 					// Onboarding ChatbotContractTest:698,753-757. Follow the
 					// returned read selector through a real MCP session, with
 					// the review and publication rebound to the typed file.
-					if scenario != "partial" {
+					if strings.HasPrefix(scenario, "csv-") {
 						receipt := chatbotJSON(t, scenario)
 						raw, _ := json.Marshal(receipt)
 						c, ok := orchestration.ReadCSVContinuation(raw)
@@ -50,6 +69,13 @@ func TestCSVContinuationRestart(t *testing.T) {
 					pending["expiresAt"], n["deadline"], n["human"].(nextstep.Object)["expiresAt"] = deadline, deadline, deadline
 					// The sample publication is for another proposal. Keep this revision.
 					after["profileHash"], after["basisHash"] = pending["profileHash"], pending["basisHash"]
+					if scenario == "recheck" {
+						delete(pending, "reviewUrl")
+						delete(pending, "challengeId")
+						pending["humanReviewPending"], pending["termVerificationWaiting"], pending["termVerificationPending"] = false, true, true
+						pending["reasonCode"], pending["allowedActions"] = "DEPENDENCY_RECHECK_REQUIRED", []string{"HUMAN_RECHECK", "READ_AGAIN"}
+						n["reasonCode"], n["human"].(nextstep.Object)["decisionKind"] = "CSV_REVIEW_TERMS_WAITING", "RECHECK"
+					}
 				case "wrong receipt":
 					after["outcomeReceiptRef"] = after["receiptRef"]
 				case "wrong selector":
@@ -120,10 +146,24 @@ func TestCSVContinuationRestart(t *testing.T) {
 				if pending["rowOutcome"] != nil && first["rowOutcome"] == nil || pending["loadOutcome"] != nil && first["loadOutcome"] == nil {
 					t.Fatal("lost public outcome")
 				}
-				if n["action"] != "WAIT_FOR_HUMAN" || n["tool"] != "ouf.wait" || strings.Count(n["userMessage"].(string), pending["reviewUrl"].(string)) != 1 || strings.Contains(n["userMessage"].(string), "fatto") {
+				link := pending["reviewUrl"]
+				if scenario == "recheck" {
+					link = pending["next"].(nextstep.Object)["human"].(nextstep.Object)["reviewUrl"]
+					if human, _ := n["human"].(nextstep.Object); human["decisionKind"] != "RECHECK" || human["expiresAt"] != pending["expiresAt"] {
+						t.Fatal(n["reasonCode"], human)
+					}
+				}
+				if n["action"] != "WAIT_FOR_HUMAN" || n["tool"] != "ouf.wait" || strings.Count(n["userMessage"].(string), link.(string)) != 1 || strings.Contains(n["userMessage"].(string), "fatto") {
 					t.Fatal(n["action"], n["reasonCode"])
 				}
-				if scenario == "anomalies" {
+				if scenario == "rename" {
+					current = chatbotJSON(t, "csv-read")
+					for _, k := range []string{"state", "revision", "version", "lockVersion", "basisHash", "receiptRef", "profileHash"} {
+						current[k] = pending[k]
+					}
+					current["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "CALL_TOOL", "reasonCode": "PREPARE_SOURCE_REVIEW", "tool": "source.onboarding.review.prepare", "userMessage": sentinel, "arguments": nextstep.Object{"sourceId": pending["sourceId"], "onboardingVersionId": pending["practiceRef"], "expectedVersion": 3, "analysisId": analysis.Digest("table")}}
+				}
+				if scenario == "anomalies" || scenario == "rename" {
 					unchanged := call("ouf.wait", n["arguments"])
 					n = unchanged["next"].(nextstep.Object)
 					wire, _ := json.Marshal(unchanged)

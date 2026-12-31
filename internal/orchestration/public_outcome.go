@@ -62,6 +62,12 @@ func exactPublic(raw []byte, target any) bool {
 	if json.Unmarshal(raw, &obj) != nil {
 		return false
 	}
+	// Onboarding serializes an unknown pending flag as either null or absent.
+	if _, load := target.(*LoadDecision); load {
+		if fields, ok := obj.(map[string]any); ok && fields["hasPending"] == nil {
+			delete(fields, "hasPending")
+		}
+	}
 	expected, _ := json.Marshal(obj)
 	data, _ := json.Marshal(target)
 	var projection any
@@ -78,6 +84,21 @@ func ordinalSet(list []int, n int) bool {
 			return false
 		}
 		last = i
+	}
+	return true
+}
+
+// A question follows the declared key order, unlike the sorted summary sets.
+func questionOrdinals(list []int, n int) bool {
+	if len(list) == 0 || len(list) > n {
+		return false
+	}
+	seen := make(map[int]bool, len(list))
+	for _, i := range list {
+		if i < 0 || i >= n || seen[i] {
+			return false
+		}
+		seen[i] = true
 	}
 	return true
 }
@@ -99,7 +120,7 @@ func PublicRows(raw []byte, n int) *RowDecision {
 		last = p
 	}
 	for _, q := range d.Questions {
-		if len(q.Ordinals) == 0 || !ordinalSet(q.Ordinals, n) {
+		if !questionOrdinals(q.Ordinals, n) {
 			return nil
 		}
 		if q.Code == keyRepeated {
@@ -169,6 +190,9 @@ func CSVOutcomeFields(kind string, raw json.RawMessage) json.RawMessage {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return raw
+	}
+	if kind == "loadOutcome" && string(fields["hasPending"]) == "null" {
+		delete(fields, "hasPending")
 	}
 	allowed := strings.Fields(keys)
 	for k, v := range fields {

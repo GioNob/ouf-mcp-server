@@ -12,6 +12,9 @@ func (s CodelistSummary) V2() bool { return s.V3() || s.Contract == codelistv2.C
 
 // Text is built from checked counts and closed codes, never owner prose.
 func (s CodelistSummary) VocabularyMessage() string {
+	if s.Public.Reason == "CODELIST_ABSTENTION" || s.ThreeClasses.Reason == "CODELIST_ABSTENTION" || s.Aggregate.Reason == "CODELIST_ABSTENTION" {
+		return "Le informazioni disponibili non sono sufficienti per confermare il vocabolario. Puoi mantenere la colonna come testo oppure escluderla."
+	}
 	if s.Public.Contract != "" {
 		switch s.Status {
 		case "VERIFIED":

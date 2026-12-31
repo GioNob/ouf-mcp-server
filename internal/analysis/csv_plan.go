@@ -316,7 +316,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 		progress = true
 	}
 	if r.State == "IN_REVIEW" && next.State == r.State {
-		progress = next.OwnerVersion > r.OwnerVersion || next.OwnerVersion == r.OwnerVersion && next.ChallengeRenewable && !r.ChallengeRenewable
+		progress = next.OwnerVersion > r.OwnerVersion || next.OwnerVersion == r.OwnerVersion && (next.ChallengeRenewable && !r.ChallengeRenewable || r.termsWaitChanged(next))
 	}
 	if r.observing() {
 		progress = progress || next.State == "HELD" || next.State == r.State && next.Attempts == r.Attempts+1

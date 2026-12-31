@@ -26,6 +26,7 @@ import (
 const CSVHeaderWait = "CSV_HEADER_CONFIRMATION_REQUIRED"
 
 type WaitRef struct {
+	Successor      string        `json:"cs,omitempty"`
 	CSVVersion     int64         `json:"cv,omitempty"`
 	ResumeCall     bool          `json:"br,omitempty"`
 	Since          int64         `json:"z,omitempty"`
@@ -404,6 +405,9 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	ref.State = ObservedState(obs)
 	if CSVHuman(r.Reason) {
 		ref.CSVVersion, _ = obs["csvVersion"].(int64)
+		if r.Reason == orchestration.CSVRename {
+			ref.Successor, _ = obs["successor"].(string)
+		}
 	}
 	if r.Reason == ReviewBatch {
 		ref.Resource, _ = obs["reviewBatchId"].(string)
@@ -735,10 +739,14 @@ func (r WaitRef) Next(token string) Object {
 	}
 	if CSVHuman(r.Reason) {
 		s["actor"] = "HUMAN_THS"
-		if r.Reason != CSVPartial {
+		if r.Reason != CSVPartial && r.Reason != orchestration.CSVTermRecheck {
 			delete(s["human"].(Object), "expiresAt")
 		}
 		switch r.Reason {
+		case orchestration.CSVTermRecheck:
+			s["userMessage"] = "La verifica dei termini è in attesa. Quando il registro torna disponibile, aggiorna la scheda nella THS."
+		case orchestration.CSVRename:
+			s["userMessage"] = "Conferma nella pagina privata quali colonne hanno cambiato nome. Dopo la conferma riprendo la verifica."
 		case CSVPartial:
 			s["userMessage"] = csvPartialMessage
 		case CSVAnomalies:

@@ -21,6 +21,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.Closed":              "CSVRevision",
 	"analysis.CSVRevision.waitingRows":         "CSVRevision",
 	"analysis.CSVRevision.anomaliesResolved":   "CSVRevision*2",
+	"analysis.CSVRevision.termsWaitChanged":    "CSVRevision*2",
 	"analysis.CSVRevision.practiceOutcomes":    "CSVRevision",
 	"analysis.CSVRevision.continuation":        "CSVRevision",
 	"analysis.CSVRevision.quarantine":          "CSVRevision",

@@ -43,11 +43,35 @@ func (r CSVRevision) waitingRows() bool {
 	return c != nil && !c.Terminal && c.Next.Actor == "HUMAN_THS" && c.Next.Reason == CSVAllRowsQuarantined && r.State == CSVRefused && r.AllRowsQuarantined()
 }
 
+// The terms registry can pause or resume a live card without issuing a new one.
+func (r CSVRevision) termsWaitChanged(next CSVRevision) bool {
+	a, b := r.Continuation, next.Continuation
+	return a != nil && b != nil && !a.Terminal && !b.Terminal && a.State == "IN_REVIEW" && b.State == a.State &&
+		a.Next.Action == "WAIT_FOR_HUMAN" && b.Next.Action == a.Next.Action &&
+		(a.Next.Reason == orchestration.CSVTermRecheck) != (b.Next.Reason == orchestration.CSVTermRecheck) &&
+		b.For(a.SourceID, a.PracticeRef, a.ProfileHash) && a.Version == b.Version && a.Revision == b.Revision &&
+		a.BasisHash == b.BasisHash && a.ReceiptRef == b.ReceiptRef && r.Receipt == next.Receipt &&
+		r.ReviewURL != "" && next.ReviewURL == r.ReviewURL && next.ReviewEnd.Equal(r.ReviewEnd)
+}
+
 func (r CSVRevision) anomaliesResolved(next CSVRevision) bool {
 	a, b := r.Continuation, next.Continuation
 	return a != nil && b != nil && !a.Terminal && b.Terminal && a.AnomalyReviewPending != nil && *a.AnomalyReviewPending &&
 		b.AnomalyReviewPending != nil && !*b.AnomalyReviewPending && b.For(a.SourceID, a.PracticeRef, a.ProfileHash) &&
 		b.Revision == a.Revision && b.BasisHash == a.BasisHash && b.ReceiptRef == a.ReceiptRef && b.OutcomeReceiptRef == a.OutcomeReceiptRef && next.Receipt == r.Receipt
+}
+
+// A withdrawn publication no longer exposes the lot. Only a read or a
+// final stop can replace the visible checkpoint, never another command.
+func withdrawalAfterVisible(old, c *orchestration.CSVContinuation) bool {
+	if old.State != "VISIBLE" || old.OutcomeReceiptRef == "" || c.OutcomeReceiptRef != "" || c.State != "HELD" ||
+		c.ReceiptRef != old.ReceiptRef || c.BasisHash != old.BasisHash || !c.For(old.SourceID, old.PracticeRef, old.ProfileHash) {
+		return false
+	}
+	if c.Terminal {
+		return c.WorkflowState == "WITHDRAWN" && c.ReasonCode == "PUBLICATION_WITHDRAWN" && c.Next.Action == "BLOCKED" && c.Next.Actor == "HUMAN_THS" && c.Next.Reason == "CSV_WITHDRAWN"
+	}
+	return c.WorkflowState == "APPROVED" && c.ReasonCode == "READINESS_BACKOFF" && c.Next.Action == "POLL" && c.Next.Reason == "CSV_SERVICE_WAIT" && slices.Equal(c.Next.TerminalStates, []string{"BLOCKED"})
 }
 
 // Compare after applying any separately verified change of plan.
@@ -63,7 +87,7 @@ func (r *CSVRevision) continuation(p CSVPin, body []byte) error {
 		r.Receipt != "" && c.ReceiptRef != r.Receipt && c.State != "STALE" {
 		return ErrConflict
 	}
-	if old := r.Continuation; old != nil && old.Revision == c.Revision {
+	if old := r.Continuation; old != nil && old.Revision == c.Revision && !withdrawalAfterVisible(old, c) {
 		if old.ReceiptRef != "" && old.ReceiptRef != c.ReceiptRef && c.State != "STALE" || old.OutcomeReceiptRef != "" && c.OutcomeReceiptRef != old.OutcomeReceiptRef || old.Terminal && !c.Terminal {
 			return ErrConflict
 		}

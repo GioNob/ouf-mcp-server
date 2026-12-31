@@ -63,6 +63,9 @@ func declaredCSV(engine nextstep.Engine, args, obs nextstep.Object) (nextstep.Ob
 			}
 		}
 	}
+	if c.ReviewURL != "" {
+		obs["reviewUrl"] = c.ReviewURL
+	}
 	next := engine.CSVDeclared(args, obs, c)
 	if stamp, ok := obs["expiresAt"].(string); ok {
 		if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {

@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,4 +195,123 @@ func TestCSVContinuationCheckpoints(t *testing.T) {
 			t.Fatal("different proposal")
 		}
 	})
+}
+
+func TestCSVOwnerOutcomes(t *testing.T) {
+	t.Run("question", func(t *testing.T) {
+		raw := `{"status":"PARTIAL","hasExcluded":false,"hasIdenticalCopies":false,"hasMoreQuestions":false,"reasons":["KEY_REPEATED"],"keyOrdinals":[0,1],"questions":[{"code":"KEY_UNIQUENESS_OR_MINIMALITY","answeredIn":"CHAT","ordinals":[1,0],"alternativeOrdinal":2}]}`
+		d := orchestration.PublicRows([]byte(raw), 3)
+		if d == nil || Digest(d.Questions[0].Ordinals) != Digest([]int{1, 0}) {
+			t.Fatal("lost key order")
+		}
+		for _, bad := range []string{"[1,1]", "[3,0]", "[-1,0]", "[]"} {
+			if orchestration.PublicRows([]byte(strings.Replace(raw, "[1,0]", bad, 1)), 3) != nil {
+				t.Fatal(bad)
+			}
+		}
+		if orchestration.PublicRows([]byte(strings.Replace(raw, "[0,1]", "[1,0]", 1)), 3) != nil {
+			t.Fatal("unordered set")
+		}
+	})
+	t.Run("pending", func(t *testing.T) {
+		raw := `{"hasExcluded":false,"hasAnomalies":false,"hasUnreadable":false,"hasPending":null,"hasBlocks":false,"anomalyOrdinals":[],"unreadableOrdinals":[],"pendingOrdinals":[]}`
+		d := orchestration.PublicLoad([]byte(raw), 3)
+		if d == nil || d.HasPending != nil {
+			t.Fatal("null pending")
+		}
+		d = orchestration.PublicLoad([]byte(strings.Replace(raw, "null", "false", 1)), 3)
+		if d == nil || d.HasPending == nil || *d.HasPending {
+			t.Fatal("false pending")
+		}
+	})
+	t.Run("abstention", func(t *testing.T) {
+		t.Setenv(manifest.RowModelSetting, "true")
+		t.Setenv(manifest.RowModelV2Setting, "true")
+		t.Setenv(manifest.CodelistV3Setting, "true")
+		o := previewObject(example934(t, "csv-open"))
+		o["code"], o["state"] = "CODELIST_ABSTAIN", "RETURNED"
+		o["next"] = csvObject{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "AGENT", "reasonCode": "CODELIST_ABSTAIN", "alternatives": []any{}, "userMessage": "Rivedi il vocabolario della colonna indicata e ripresenta la proposta."}
+		o["codelistSummaries"] = []csvObject{{"contract": "ouf.codelist.summary.v3", "field": "f", "status": "ABSTAINED", "reason": "CODELIST_ABSTENTION"}}
+		a, err := abstention(wire255(o), map[string]bool{"f": true}, true, true)
+		if err != nil || !strings.Contains(a.Summary.VocabularyMessage(), "sufficienti") || a.Summary.unrecognized() {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestCSVRecheckSameVersion(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
+	o := previewObject(example934(t, "csv-quarantine-partial"))
+	p := CSVPin{SourceID: o["sourceId"].(string), PracticeRef: o["practiceRef"].(string), ProfileHash: o["profileHash"].(string)}
+	r := CSVRevision{State: "IN_REVIEW", Revision: 1, OwnerVersion: 4, BasisHash: o["basisHash"].(string), Receipt: o["receiptRef"].(string), Delivery: CSVReceived}
+	step := o["next"].(csvObject)
+	human := step["human"].(csvObject)
+	end := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	o["expiresAt"], step["deadline"], human["expiresAt"] = end, end, end
+	if err := r.review(p, wire255(o)); err != nil {
+		t.Fatal(err)
+	}
+	approval := wire255(o)
+	delete(o, "reviewUrl")
+	delete(o, "challengeId")
+	o["humanReviewPending"], o["termVerificationWaiting"], o["termVerificationPending"] = false, true, true
+	o["reasonCode"], o["allowedActions"] = "DEPENDENCY_RECHECK_REQUIRED", []string{"HUMAN_RECHECK", "READ_AGAIN"}
+	step["reasonCode"], human["decisionKind"] = "CSV_REVIEW_TERMS_WAITING", "RECHECK"
+	for _, body := range [][]byte{wire255(o), approval} {
+		next := r
+		next.Serial++
+		if err := next.review(p, body); err != nil || next.ReviewURL != human["reviewUrl"] || next.ReviewEnd != r.ReviewEnd || !CSVCanSave(&r, &r, next) {
+			t.Fatal("card transition", err)
+		}
+		if err := json.Unmarshal(wire255(next), &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(string(wire255(o)), "ouf.example", "other.example", 1),
+		strings.Replace(string(wire255(o)), end, "invalid", 1),
+		strings.Replace(string(wire255(o)), p.PracticeRef, "00000000-0000-0000-0000-000000000001", 1),
+		strings.Replace(string(wire255(o)), `"decisionKind":"RECHECK"`, `"decisionKind":"APPROVE_OR_REJECT"`, 1),
+	} {
+		if _, ok := orchestration.ReadCSVContinuation([]byte(bad)); ok {
+			t.Error("accepted inconsistent recheck")
+		}
+	}
+}
+
+func TestCSVWithdrawnPublication(t *testing.T) {
+	o := previewObject(example934(t, "csv-visible-reviewed"))
+	p := CSVPin{SourceID: o["sourceId"].(string), PracticeRef: o["practiceRef"].(string), ProfileHash: o["profileHash"].(string)}
+	r := CSVRevision{State: "VISIBLE", Revision: 1, OwnerVersion: 5, BasisHash: o["basisHash"].(string), Receipt: o["receiptRef"].(string), Delivery: CSVReceived}
+	if err := r.continuation(p, wire255(o)); err != nil {
+		t.Fatal(err)
+	}
+	var saved CSVRevision
+	if err := json.Unmarshal(wire255(r), &saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"outcomeReceiptRef", "publicationRef", "canonicalType", "anomalyReviewPending", "loadOutcome"} {
+		delete(o, k)
+	}
+	o["state"] = "HELD"
+	for _, done := range []bool{false, true} {
+		o["terminal"] = done
+		if done {
+			delete(o, "resume")
+			o["workflowState"], o["reasonCode"], o["allowedActions"] = "WITHDRAWN", "PUBLICATION_WITHDRAWN", []string{"NONE"}
+			o["next"] = csvObject{"action": "BLOCKED", "actor": "HUMAN_THS", "contract": "ouf.next-step.v1", "reasonCode": "CSV_WITHDRAWN", "alternatives": []any{}, "userMessage": "Ritirata."}
+		} else {
+			o["workflowState"], o["reasonCode"], o["allowedActions"] = "APPROVED", "READINESS_BACKOFF", []string{"READ_AGAIN"}
+			o["resume"] = previewObject(example934(t, "csv-visible-anomalies"))["resume"]
+			o["next"] = csvObject{"action": "POLL", "contract": "ouf.next-step.v1", "reasonCode": "CSV_SERVICE_WAIT", "tool": "source.onboarding.read", "arguments": o["resume"].(csvObject)["arguments"], "terminalStates": []string{"BLOCKED"}, "pollAfterSeconds": 15, "deadline": time.Now().UTC().Add(900 * time.Second), "userMessage": "Ritiro in corso."}
+		}
+		next := saved
+		if err := next.continuation(p, wire255(o)); err != nil || next.Closed() != done {
+			t.Errorf("withdrawn %v: %v", done, err)
+		}
+		o["reasonCode"] = "READINESS_BLOCKED"
+		if saved.continuation(p, wire255(o)) == nil {
+			t.Fatal("unrelated regression")
+		}
+	}
 }
