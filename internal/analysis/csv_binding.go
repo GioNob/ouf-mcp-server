@@ -244,7 +244,7 @@ func csvRowClass(ref string) bool {
 	return len(ref) <= 512 && ValidTableReference(ref) && strings.Contains(ref, ":")
 }
 
-var propertyIRI = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9:._~/#%@+\\p{L}\\p{N}-]*$")
+var propertyIRI = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:._~/#%@+\p{L}\p{N}-]*$`)
 
 func validPropertyIRI(ref string) bool {
 	return len(ref) <= 2048 && strings.Contains(ref, ":") && propertyIRI.MatchString(ref)
