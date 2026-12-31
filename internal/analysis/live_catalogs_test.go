@@ -724,6 +724,7 @@ func externalDocuments(t *testing.T) (csvObject, csvObject, BatchStart) {
 
 func TestExternalV2Contract(t *testing.T) {
 	f, g, s := externalDocuments(t)
+	proof := previewObject(liveFixture(t, "owner-proof-tenant"))
 	same := func(got, want any) {
 		t.Helper()
 		if Digest(previewObject(wire255(got))) != Digest(want) {
@@ -783,7 +784,7 @@ func TestExternalV2Contract(t *testing.T) {
 	same(tc, f["tableContext"])
 	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
 	c := TableCandidate{Origin: in.Candidate, TermRef: opt.TermRef, Path: in.Target.Path, SubjectRef: in.Target.SubjectRef, Transform: in.Target.Transform}
-	if !c.decodeAssessment(wire255(f["assessmentResponse"]), s.CSV, 1, "", nil, now) || !externalFit(c, 1, "catalog-a", s.CSV) || externalFit(c, 1, "catalog-b", s.CSV) {
+	if !c.decodeAssessment(wire255(proof["verified"].(csvObject)["assessment"]), s.CSV, 1, "", nil, now) || !externalFit(c, 1, "catalog-a", s.CSV) || externalFit(c, 1, "catalog-b", s.CSV) {
 		t.Fatal("provider evidence")
 	}
 	card := liveCard{Revision: 2, ExpectedVersion: 7, ConfigurationHash: g["delivery"].(csvObject)["discoveryUpdate"].(csvObject)["configurationHash"].(string), ChallengeID: "00000000-0000-4000-8000-000000000006", PublicationSetID: s.CSV.Pin.Catalog.PublicationSetID}
@@ -805,6 +806,23 @@ func TestExternalV2Contract(t *testing.T) {
 		t.Fatal("delivery")
 	}
 	d := l.V2.Delivery
+	checkProof := func(update csvObject, query, result string) {
+		t.Helper()
+		q := csvObject{"contract": "CsvDiscoveryProofV1", "tenantId": s.CSV.Pin.Tenant}
+		for _, k := range []string{"operationId", "classificationGeneration", "evidenceHash", "publicationSetId", "state"} {
+			q[k] = update[k]
+		}
+		if offer, ok := update["offer"].(csvObject); ok {
+			for _, k := range []string{"requestId", "candidateId", "assessRef", "bindingHash"} {
+				q[k] = offer[k]
+			}
+		}
+		same(q, proof[query])
+		if h, err := rowHash(previewObject(wire255(q))); err != nil || h != proof[result].(csvObject)["requestHash"] {
+			t.Fatal("tenant proof", query, h, err)
+		}
+	}
+	checkProof(d.Arguments["discoveryUpdate"].(csvObject), "query", "verified")
 	same(d.Arguments, g["delivery"])
 	same(d.query(s), g["reconcile"])
 	d.Phase = "RECONCILE_REQUIRED"
@@ -826,6 +844,7 @@ func TestExternalV2Contract(t *testing.T) {
 		t.Fatal("no match")
 	}
 	same(l.V2.Delivery.Arguments["discoveryUpdate"], g["noMatch"])
+	checkProof(l.V2.Delivery.Arguments["discoveryUpdate"].(csvObject), "completeQuery", "complete")
 }
 
 func TestExternalV2PartialAndPressure(t *testing.T) {
@@ -886,7 +905,7 @@ func TestExternalV2HumanAndTargets(t *testing.T) {
 }
 
 func TestExternalV2DelegatedDelivery(t *testing.T) {
-	for _, mode := range []string{"recorded", "response lost", "stale", "empty", "partial save", "not received", "legacy receipt"} {
+	for _, mode := range []string{"recorded", "response lost", "stale", "empty", "partial save", "not received", "legacy receipt", "replacement", "release", "release empty", "release successor", "release retry", "expired", "lost then replaced"} {
 		t.Run(mode, func(t *testing.T) {
 			f, g, _ := externalDocuments(t)
 			c, base, i, ctx, bridge := columnRun(t, 3)
@@ -929,9 +948,34 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 			var states []string
 			var hash string
 			posts, reads, searches, metadataReads := 0, 0, 0, 0
+			empty := mode == "empty" || mode == "release empty"
+			release := strings.HasPrefix(mode, "release")
+			replaced := mode == "replacement" || mode == "lost then replaced"
+			var firstKey string
+			assessments, pins := 0, 0
+			currentPin := b.Pin
+			if mode == "release successor" {
+				currentPin.Version++
+				currentPin.Generation = "urn:test:next"
+				currentPin.Catalog.PublicationSetID = uuid.NewString()
+				currentPin.Catalog.Hash = "sha256:" + Digest(currentPin.Generation)
+				currentPin.Catalog.Version = "next"
+			}
+			replace := func() {
+				challenge = uuid.NewString()
+				owner.OwnerVersion++
+				owner.Serial++
+				before = Digest(owner)
+			}
 			bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				args := previewObject(r.Arguments)
 				switch r.CapabilityID {
+				case pinRead:
+					pins++
+					if mode == "release retry" && pins == 1 {
+						return orchestration.GatewayResponse{Status: 599, RetryAfter: "108000"}, nil
+					}
+					return liveResponse(currentPin), nil
 				case csvRead:
 					if r.RowOperation == 0 {
 						return liveResponse(csvObject{"sourceId": b.Pin.SourceID, "onboardingVersionId": b.Pin.PracticeRef, "state": "IN_REVIEW", "version": owner.OwnerVersion, "lockVersion": owner.OwnerVersion, "profileHash": b.Pin.ProfileHash, "revision": 2, "basisHash": owner.BasisHash, "meaningReview": owner.MeaningReview, "receiptRef": owner.Receipt, "challengeStatus": "CREATED", "challengeId": challenge, "configurationHash": owner.BasisHash, "humanReviewPending": true, "expiresAt": owner.ReviewEnd, "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
@@ -950,34 +994,61 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 						return liveResponse(saved), nil
 					}
 					metadataReads++
+					if (replaced || release) && metadataReads == 2 {
+						if mode == "lost then replaced" && reads != 1 {
+							t.Fatal("uncertain delivery not reconciled")
+						}
+						return liveResponse(g["human"]), nil
+					}
+					if (replaced || release) && metadataReads == 3 {
+						doc["classificationGeneration"], doc["operationId"] = json.Number("4"), uuid.NewString()
+						delete(doc, "evidenceHash")
+						doc["evidenceHash"], _ = rowHash(doc)
+						f["waiting"].(csvObject)["requestId"] = uuid.NewString()
+						f["page"].(csvObject)["requestId"] = f["waiting"].(csvObject)["requestId"]
+					}
 					if args["view"] != "MEANING_METADATA_V2" || args["ordinal"] != json.Number("1") {
 						t.Fatal("selector", args)
 					}
 					return liveResponse(doc), nil
 				case "ouf.semantic.discovery":
 					searches++
+					if searches == 1 {
+						firstKey = args["idempotencyKey"].(string)
+					} else if metadataReads < 3 || firstKey == args["idempotencyKey"] {
+						t.Fatal("reused old authority")
+					}
 					if args["intent"] != "colore" || len(args) != 7 {
 						t.Fatal("projection")
 					}
 					return liveResponse(f["waiting"]), nil
 				case "ouf.semantic.discovery.status":
-					return liveResponse(csvObject{"requestId": args["requestId"], "state": "SUCCEEDED", "recoveryState": "ACTIVE", "candidateCount": map[bool]int{true: 0, false: 1}[mode == "empty"]}), nil
+					return liveResponse(csvObject{"requestId": args["requestId"], "state": "SUCCEEDED", "recoveryState": "ACTIVE", "candidateCount": map[bool]int{true: 0, false: 1}[empty]}), nil
 				case "ouf.semantic.discovery.candidates":
 					page := f["page"].(csvObject)
-					if mode == "empty" {
+					if empty {
 						page["candidateCount"] = 0
 						page["candidates"] = []any{}
 						page["adoptableCandidateIds"] = []any{}
 					}
 					return liveResponse(page), nil
 				case "ouf.semantic.discovery.assess":
-					fit := f["assessmentResponse"].(csvObject)
+					assessments++
+					fit := previewObject(liveFixture(t, "owner-proof-tenant"))["verified"].(csvObject)["assessment"].(csvObject)
 					fit["expiresAt"] = time.Now().UTC().Add(time.Hour)
 					root := fit["terms"].([]any)[0].(csvObject)
 					root["semanticId"] = p.Root
 					root["published"].(csvObject)["semanticId"] = p.Root
 					root["published"].(csvObject)["publicationSetId"] = b.Pin.Catalog.PublicationSetID
-					if mode == "stale" {
+					if assessments == 2 && release {
+						root["published"].(csvObject)["publicationSetId"] = currentPin.Catalog.PublicationSetID
+						if previewObject(r.TableContext)["catalogHash"] != strings.TrimPrefix(currentPin.Catalog.Hash, "sha256:") {
+							t.Fatal("old assessment catalog")
+						}
+					}
+					if mode == "replacement" && assessments == 1 {
+						replace()
+					} else if mode == "stale" {
 						challenge = uuid.NewString()
 					} else if mode == "partial save" {
 						owner.OwnerVersion++
@@ -989,22 +1060,38 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 				case csvReview:
 					update := args["discoveryUpdate"].(csvObject)
 					states = append(states, update["state"].(string))
+					if release && metadataReads >= 3 && update["publicationSetId"] != currentPin.Catalog.PublicationSetID {
+						t.Fatal("old publication")
+					}
 					if update["challengeId"] != challenge || args["basis"] != nil || len(args) != 6 {
 						t.Fatal("card changed")
 					}
 					saved = previewObject(wire255(g["recorded"]))
+					saved["operationId"] = update["operationId"]
 					saved["commandKey"], saved["sequence"], saved["practiceVersion"] = args["commandKey"], update["sequence"], args["expectedVersion"]
 					if update["state"] != "CANDIDATE_AVAILABLE" {
 						delete(saved, "offerId")
 					}
 					if update["state"] == "CANDIDATE_AVAILABLE" || update["state"] == "NO_MATCH" {
 						posts++
+						if posts == 1 && (release || mode == "expired") {
+							code := "DISCOVERY_RELEASE_CHANGED"
+							if !release {
+								code = "ASSESS_RECEIPT_EXPIRED"
+							}
+							return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: code}, Body: wire255(csvObject{"code": code})}, nil
+						}
+						if posts == 1 && mode == "lost then replaced" {
+							hash, _ = mutationHash("PROPOSE", args)
+							replace()
+							return orchestration.GatewayResponse{Status: 504}, nil
+						}
 						if mode == "partial save" && (metadataReads != 2 || args["expectedVersion"] != json.Number("8")) {
 							t.Fatal("unverified new version")
 						}
 						previous := hash
 						hash, _ = mutationHash("PROPOSE", args)
-						if posts > 1 && (reads != 1 || previous != hash) {
+						if posts > 1 && !release && !replaced && mode != "expired" && (reads != 1 || previous != hash) {
 							t.Fatal("retry without scoped absence or changed key")
 						}
 						if mode == "not received" && posts == 1 || mode == "response lost" || mode == "legacy receipt" {
@@ -1017,9 +1104,17 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 				return orchestration.GatewayResponse{}, ErrProfile
 			}
 			sum, _ := c.Manifest.Checksum()
-			for range 14 {
+			for range 24 {
 				d.RowClass.Pipeline = restartPipeline(t, d.RowClass.Pipeline)
 				l := d.RowClass.Pipeline.Columns[1].Live
+				if mode == "release retry" && pins == 1 && l.V2.RefreshRelease && l.Failures > 0 {
+					if l.Due.Before(time.Now().Add(29*time.Hour)) || l.V2.State != "RETRY_WAIT" {
+						t.Fatal("lost temporary pin delay", l.Due, l.V2.State)
+					}
+					incident := d.RowClass.Pipeline.LiveIncidents["PIN"]
+					incident.Due = time.Time{}
+					d.RowClass.Pipeline.LiveIncidents["PIN"] = incident
+				}
 				l.Due = time.Time{}
 				if v := l.V2; v != nil && v.Delivery != nil {
 					v.Delivery.Due = time.Time{}
@@ -1036,8 +1131,27 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 			if len(states) < 3 || strings.Join(states[:3], ",") != "QUEUED,RETRY_WAIT,SEARCHING" {
 				t.Fatal("missing progress", states)
 			}
-			if before != Digest(owner) || d.Revision != revision || choices != Digest(st.items) || searches != 1 {
+			if before != Digest(owner) || d.Revision != revision || choices != Digest(st.items) {
 				t.Fatal("changed the review", searches)
+			}
+			if release || replaced || mode == "expired" {
+				wantSearches, wantPosts := 2, 2
+				if mode == "replacement" {
+					wantPosts = 1
+				}
+				if mode == "expired" {
+					wantSearches = 1
+				}
+				if (release || replaced) && (len(l.V2.History) != 1 || l.V2.History[0].SearchKey != firstKey || l.V2.History[0].RequestID == l.RequestID || l.V2.History[0].Sequence >= l.V2.Sequence || mode == "lost then replaced" && len(l.V2.History[0].Receipt) == 0) {
+					t.Fatal("retired generation lost")
+				}
+				if searches != wantSearches || posts != wantPosts || release && pins == 0 || !empty && assessments != 2 || l.V2.Delivery == nil || l.V2.Delivery.Phase != "RECORDED" || empty && !l.V2.noMatchRecorded() {
+					t.Fatalf("state=%s reason=%s stages=%v metadata=%d searches=%d assessments=%d pins=%d posts=%d reads=%d", l.V2.State, l.LocalOnlyReason, states, metadataReads, searches, assessments, pins, posts, reads)
+				}
+				return
+			}
+			if searches != 1 {
+				t.Fatal("repeated search", searches)
 			}
 			if mode == "stale" {
 				if posts != 0 || l.V2.State != "STALE" {

@@ -27,6 +27,10 @@ func (r CSVRevision) liveCard(pin CSVPin) (liveCard, bool) {
 
 // The search cursor and the independent dispatch cursor share one JSONB CAS.
 type liveDiscovery struct {
+	History               []liveGeneration `json:",omitempty"`
+	RefreshRelease        bool             `json:",omitempty"`
+	Release               *liveRelease     `json:",omitempty"`
+	SearchAfter           time.Time        `json:",omitzero"`
 	Card                  liveCard
 	Evidence              meaningEvidence
 	Sequence              int64
@@ -41,6 +45,63 @@ type liveDiscovery struct {
 	LastCursor            []string
 	SearchKey, SearchHash string
 }
+
+// Preserve the fence and the outcome without retaining another copy of the
+// words, the candidates or a redispatchable command.
+type liveGeneration struct {
+	Card                                liveCard
+	Release                             *liveRelease `json:",omitempty"`
+	WaitingProvider                     string       `json:",omitempty"`
+	Evidence                            meaningEvidence
+	RequestID, SearchKey, State, Reason string
+	Sequence                            int64
+	CommandKey, RequestHash, Phase      string
+	Receipt                             json.RawMessage `json:",omitempty"`
+}
+
+type liveRelease struct {
+	Catalog    RowCatalog
+	Generation string
+	Version    int64
+}
+
+func (v *liveDiscovery) replacing(owner *CSVRevision) bool {
+	return owner != nil && v.Card.ExpectedVersion > 0 && owner.OwnerVersion > v.Card.ExpectedVersion &&
+		owner.LiveChallenge != v.Card.ChallengeID && liveID(owner.LiveChallenge) &&
+		v.State != "CANCELLED" && v.State != "BLOCKED" && v.State != "LOCAL_ONLY"
+}
+
+func (v *liveDiscovery) reconciling() bool {
+	return v.pending() && v.Delivery.Phase == "RECONCILE_REQUIRED"
+}
+
+func (l *liveCatalogSearch) reclassify(card liveCard, reason string, truncated bool) {
+	v := l.V2
+	history := v.History
+	if v.Evidence.OperationID != "" || l.RequestID != "" {
+		old := liveGeneration{
+			Card: v.Card, Release: v.Release, Evidence: v.Evidence, RequestID: l.RequestID,
+			SearchKey: v.SearchKey, State: v.State, Reason: reason, Sequence: v.Sequence,
+		}
+		if len(v.Missing) == 1 {
+			old.WaitingProvider = v.Missing[0]
+		}
+		if d := v.Delivery; d != nil {
+			old.CommandKey, old.RequestHash, old.Phase, old.Receipt = d.CommandKey, d.RequestHash, d.Phase, d.Receipt
+		}
+		history = append(history, old)
+	}
+	// The owner can classify a replacement card while the provider is down.
+	// Keep the original poll floor for the next external request.
+	after := v.SearchAfter
+	if l.Stage != liveWaiting && l.Stage != "" {
+		after = maxTime(after, l.Due)
+	}
+	*l = liveCatalogSearch{Started: l.Started, Attempts: l.Attempts, Stage: liveWaiting, ModelRevision: card.Revision,
+		V2: &liveDiscovery{Card: card, State: liveWaiting, History: history, Sequence: v.Sequence, SearchAfter: after,
+			RefreshRelease: v.RefreshRelease || reason == "DISCOVERY_RELEASE_CHANGED", Release: v.Release, Incomplete: truncated}}
+}
+
 type liveDelivery struct {
 	Phase, State, CommandKey, RequestHash string
 	Arguments                             csvObject
@@ -83,6 +144,14 @@ func externalFit(c TableCandidate, n int, provider string, b *CSVBinding) bool {
 func (l *liveCatalogSearch) deliveryArgs(s BatchStart, key string, sequence int64) csvObject {
 	v := l.V2
 	e, card := v.Evidence, v.Card
+	// A successor pin belongs only to the new search. The ordinary review
+	// and the fence of the original card remain unchanged.
+	if v.Release != nil {
+		if v.Release.Catalog != s.CSV.Pin.Catalog {
+			return nil
+		}
+		card.PublicationSetID = v.Release.Catalog.PublicationSetID
+	}
 	if !liveID(card.ChallengeID) || !unitHash.MatchString(card.ConfigurationHash) || card.ExpectedVersion < 1 || card.PublicationSetID != s.CSV.Pin.Catalog.PublicationSetID {
 		return nil
 	}
@@ -167,18 +236,26 @@ type liveProgress struct {
 func (l *liveCatalogSearch) progress(raw []byte, page bool, now time.Time) bool {
 	var r liveProgress
 	v := l.V2
-	if json.Unmarshal(raw, &r) != nil || len(r.MissingProviderIDs) > 16 || len(r.SourceProviderIDs) > 16 || r.CandidateCount != nil && *r.CandidateCount < 0 {
+	if json.Unmarshal(raw, &r) != nil || len(r.MissingProviderIDs) > maxLiveCatalogs || len(r.SourceProviderIDs) > maxLiveCatalogs+1 || r.CandidateCount != nil && (*r.CandidateCount < 0 || *r.CandidateCount > maxLiveCandidates) {
 		return false
 	}
-	for _, id := range slices.Concat(r.MissingProviderIDs, r.SourceProviderIDs) {
+	for _, id := range r.MissingProviderIDs {
 		if !catalogID.MatchString(id) {
 			return false
 		}
 	}
+	// The local mirror is a consulted source, never an adoptable catalog.
+	const mirror = "ONTOPIA_MIRROR"
 	for _, id := range r.SourceProviderIDs {
+		if id != mirror && !catalogID.MatchString(id) {
+			return false
+		}
 		if !slices.Contains(v.Providers, id) {
 			v.Providers = append(v.Providers, id)
 		}
+	}
+	if len(v.Providers) > maxLiveCatalogs+1 || len(v.Providers) > maxLiveCatalogs && !slices.Contains(v.Providers, mirror) {
+		return false
 	}
 	v.Missing = r.MissingProviderIDs
 	if r.Truncated || r.ReasonCode == "SEARCH_INCOMPLETE" && r.ContinuationRequestID == "" {
@@ -205,7 +282,8 @@ func (l *liveCatalogSearch) progress(raw []byte, page bool, now time.Time) bool 
 	if r.CompletedCandidateCount != nil && (r.CandidateCount == nil || *r.CompletedCandidateCount != *r.CandidateCount) {
 		v.Incomplete = true
 	}
-	if r.Truncated || r.HasMore && l.Cursor == "" || r.ReasonCode != "" || r.RecoveryState != "ACTIVE" || l.LocalOnlyReason != "" {
+	empty := r.ReasonCode == "NO_CREDIBLE_CANDIDATE" && r.CandidateCount != nil && *r.CandidateCount == 0 && len(l.Offers) == 0
+	if r.Truncated || r.HasMore && l.Cursor == "" || r.ReasonCode != "" && !empty || r.RecoveryState != "ACTIVE" || l.LocalOnlyReason != "" {
 		v.Incomplete = true
 	}
 	for _, n := range r.ExcludedCandidates {
@@ -225,7 +303,7 @@ func (l *liveCatalogSearch) progress(raw []byte, page bool, now time.Time) bool 
 			v.Incomplete = true
 		}
 		if l.Cursor != "" {
-			if slices.Contains(v.LastCursor, l.Cursor) || len(v.LastCursor) >= 100 {
+			if slices.Contains(v.LastCursor, l.Cursor) || len(v.LastCursor) >= maxLiveCandidates {
 				return false
 			}
 			v.LastCursor = append(v.LastCursor, l.Cursor)
@@ -249,6 +327,16 @@ func (l *liveCatalogSearch) classify(r orchestration.Result, start BatchStart, n
 		}
 		l.Due = maxTime(r.Observation.Due, now.Add(delay))
 	case "ALLOWED":
+		if n := len(v.History); n > 0 {
+			old := v.History[n-1].Evidence
+			if old.OperationID == m.Evidence.OperationID || old.Generation >= m.Evidence.Generation || old.EvidenceHash == m.Evidence.EvidenceHash {
+				// Only the owner can issue a new operation. Never change the key
+				// locally to force a replay of a retired generation.
+				l.Stage, v.State = liveWaiting, liveWaiting
+				l.Due = maxTime(r.Observation.Due, now.Add(15*time.Second))
+				return
+			}
+		}
 		if m.Evidence.EvidenceHash == l.StaleHash {
 			l.finish("MEANING_METADATA_STALE")
 			return
@@ -257,7 +345,7 @@ func (l *liveCatalogSearch) classify(r orchestration.Result, start BatchStart, n
 		args := m.request(scope, start.CSV.Pin)
 		v.SearchKey = args["idempotencyKey"].(string)
 		v.SearchHash = Digest(args)
-		l.Meaning, l.Stage, l.Due = r.Body, BatchRequest, r.Observation.Due
+		l.Meaning, l.Stage, l.Due = r.Body, BatchRequest, maxTime(v.SearchAfter, r.Observation.Due)
 		state = "QUEUED"
 	default:
 		l.finish(reason)
@@ -275,6 +363,9 @@ type liveIncident struct {
 }
 
 func (l *liveCatalogSearch) dependency() string {
+	if l.V2 != nil && l.V2.RefreshRelease {
+		return "PIN"
+	}
 	if l.V2.pending() {
 		return "DELIVERY"
 	}
@@ -297,6 +388,14 @@ func (l *liveCatalogSearch) dependency() string {
 }
 
 func (p *CSVPipeline) trackLive(n int, dependency string, l *liveCatalogSearch, now time.Time) {
+	// A replacement request may succeed immediately, without polling the
+	// previous job. Only fresh evidence from the waiting provider clears it.
+	if v := l.V2; len(v.History) > 0 && l.Stage == BatchCandidates && l.Failures == 0 && (dependency == "REQUEST" || dependency == "STATUS") {
+		provider := v.History[len(v.History)-1].WaitingProvider
+		if provider != "" && slices.Contains(v.Providers, provider) && !p.LiveIncidents["PROVIDER:"+provider].Due.After(now) {
+			delete(p.LiveIncidents, "PROVIDER:"+provider)
+		}
+	}
 	failures, due := l.Failures, l.Due
 	if dependency == "DELIVERY" {
 		failures, due = l.V2.Delivery.Failures, l.V2.Delivery.Due

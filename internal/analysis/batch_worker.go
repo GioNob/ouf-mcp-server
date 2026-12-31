@@ -864,13 +864,17 @@ func batchDiscoveryResult(col BatchWorkColumn, stage string, r orchestration.Res
 		var timing struct {
 			ContinuationRequestID string
 			NextAttemptAt         *time.Time
-			PollAfterSeconds      int
+			PollAfterSeconds      int64
 		}
-		if json.Unmarshal(r.Body, &timing) != nil || timing.PollAfterSeconds < 0 || timing.PollAfterSeconds > 86400 {
+		if json.Unmarshal(r.Body, &timing) != nil {
+			return batchBlocked(col, InvalidOwner)
+		}
+		poll, ok := orchestration.OwnerDelay(r.Observation.At, timing.PollAfterSeconds)
+		if !ok {
 			return batchBlocked(col, InvalidOwner)
 		}
 		if receipt.State == "RUNNING" || receipt.State == "PENDING" || receipt.State == "RETRY_WAIT" {
-			r.Observation.Due = maxTime(r.Observation.Due, r.Observation.At.Add(time.Duration(timing.PollAfterSeconds)*time.Second))
+			r.Observation.Due = maxTime(r.Observation.Due, poll)
 			if timing.NextAttemptAt != nil {
 				r.Observation.Due = maxTime(r.Observation.Due, *timing.NextAttemptAt)
 			}

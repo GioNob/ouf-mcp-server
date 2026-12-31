@@ -246,8 +246,10 @@ var reviewedConsumers = map[string]string{
 	"analysis.liveCatalogSearch.deliveryArgs":    `BatchStart`,
 	"analysis.liveCatalogSearch.prepareDelivery": `BatchStart`,
 	"analysis.liveCatalogSearch.progress":        `Due*2`,
-	"analysis.liveCatalogSearch.classify":        `BatchStart Due*4 Observation*2 Result`,
-	"analysis.CSVPipeline.trackLive":             `Due*3`,
+	"analysis.liveDiscovery.replacing":           `CSVRevision`,
+	"analysis.liveCatalogSearch.reclassify":      `Due`,
+	"analysis.liveCatalogSearch.classify":        `BatchStart Due*6 Observation*3 Result`,
+	"analysis.CSVPipeline.trackLive":             `Due*4`,
 	"analysis.liveCatalogSearch.revalidate":      `BatchStart Due*3 csvCall`,
 	"analysis.liveDelivery.query":                `BatchStart CSVRevision`,
 	"analysis.liveDelivery.accept":               `Due`,
@@ -262,7 +264,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.liveCatalogSearch.exhausted":     `Slow`,
 	"analysis.liveCatalogSearch.metadataStart": `BatchStart*2`,
 	"analysis.CSVPipeline.nextLive":            `CSVRevision Due*5`,
-	"analysis.Coordinator.advanceLive":         `CSVRevision Due*2 Result TableDraft csvAuthority`,
+	"analysis.Coordinator.advanceLive":         `CSVRevision Due*2 Result*2 TableDraft csvAuthority`,
 	"kernel.discoveryForChat":                  `"notBefore"`,
 	"analysis.Coordinator.advanceColumns":      `AssessTableTarget Due TableDraft csvAuthority`,
 	// Reader selection uses the locked plan, and a type refusal schedules
@@ -628,7 +630,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.batchOwnerFailure":          `OwnerObservation`,
 	"analysis.BatchWorker.batchDecision":  `DecideAttempt Decision*3 Due Observation*2 Result ownerDecision`,
 	"analysis.BatchWorker.delay":          `Action*2 BatchWork BatchWorkResult*2 Code DecideAttempt Decision*4 Due*2 Observation PauseRoute RateLimited*2 Result WaitReason batchBlock batchBlocked batchPending`,
-	"analysis.batchDiscoveryResult":       `BatchWorkResult*2 Due*7 Observation*17 Result batchBlocked*7 batchPending*5`,
+	"analysis.batchDiscoveryResult":       `BatchWorkResult*2 Due*7 Observation*17 Result batchBlocked*8 batchPending*5`,
 
 	// Profile data, distinct from owner clocks | TestCSVIndependentSchemaHashes
 	"analysis.BatchStart.CurrentCatalog": `BatchStart`,

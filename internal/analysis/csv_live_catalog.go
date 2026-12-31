@@ -39,6 +39,11 @@ type liveOffer struct{ RequestID, CandidateID, CanonicalURI, ProviderID, Provide
 
 var catalogID = regexp.MustCompile("^[a-z][a-z0-9-]{0,31}$")
 
+const (
+	maxLiveCatalogs   = 16
+	maxLiveCandidates = maxLiveCatalogs * 16
+)
+
 func (l *liveCatalogSearch) finish(reason string) {
 	if l.V2 != nil {
 		l.endDiscovery(reason)
@@ -57,7 +62,7 @@ func (l *liveCatalogSearch) observe(raw []byte, now time.Time) bool {
 	}
 	r := orchestration.Result{Body: raw, Observation: orchestration.OwnerObservation{At: now, Status: 200}}
 	parsed := batchDiscoveryResult(BatchWorkColumn{RequestID: l.RequestID}, l.Stage, r)
-	if parsed.State != "PENDING" || json.Unmarshal(raw, &state) != nil || len(state.CatalogWaits) > 16 || len(state.LocalMatches) > 100 {
+	if parsed.State != "PENDING" || json.Unmarshal(raw, &state) != nil || len(state.CatalogWaits) > maxLiveCatalogs || len(state.LocalMatches) > 100 {
 		return false
 	}
 	for _, m := range state.LocalMatches {
@@ -169,7 +174,7 @@ func (l *liveCatalogSearch) candidates(raw []byte) bool {
 		if slices.ContainsFunc(l.Offers, func(o liveOffer) bool { return o.CandidateID == c.CandidateID }) {
 			continue
 		}
-		if len(l.Offers) >= 100 {
+		if len(l.Offers) >= maxLiveCandidates {
 			return false
 		}
 		l.Offers = append(l.Offers, liveOffer{l.RequestID, c.CandidateID, c.CanonicalURI, c.ProviderID, c.ProviderTrust, meaningText(c.Label, "").Label})
@@ -467,7 +472,10 @@ func (p *CSVPipeline) nextLive(items []TableReviewItem, now time.Time, owner *CS
 			if !manifest.ExternalDiscoveryEnabled() {
 				continue
 			}
-			if owner != nil && v.Card.ExpectedVersion > 0 && owner.OwnerVersion > v.Card.ExpectedVersion && (!v.pending() || v.Delivery.Phase != "RECONCILE_REQUIRED") && p.LiveIncidents["METADATA"].Due.After(now) {
+			if v.replacing(owner) && !v.reconciling() {
+				return n
+			}
+			if owner != nil && v.Card.ExpectedVersion > 0 && owner.OwnerVersion > v.Card.ExpectedVersion && !v.reconciling() && p.LiveIncidents["METADATA"].Due.After(now) {
 				continue
 			}
 			if p.LiveIncidents[l.dependency()].Due.After(now) {

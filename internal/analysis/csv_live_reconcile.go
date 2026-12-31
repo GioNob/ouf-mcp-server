@@ -68,7 +68,7 @@ func (l *liveCatalogSearch) stopDelivery(reason string) {
 
 // PREPARED -> RECONCILE_REQUIRED is persisted before I/O, including the
 // very first send. The next worker can only read the owner after a crash.
-func (l *liveCatalogSearch) deliver(ctx context.Context, c Coordinator, i orchestration.Identity, sum string, s BatchStart, lookup bool) {
+func (l *liveCatalogSearch) deliver(ctx context.Context, c Coordinator, i orchestration.Identity, sum string, s BatchStart, lookup, truncated bool) {
 	v := l.V2
 	d := v.Delivery
 	args := l.deliveryArgs(s, d.CommandKey, v.Sequence)
@@ -98,17 +98,24 @@ func (l *liveCatalogSearch) deliver(ctx context.Context, c Coordinator, i orches
 	if r.Problem != nil {
 		code, status = r.Problem.Code, r.Problem.Status
 	}
-	switch code {
-	case "DISCOVERY_CARD_STALE", "MEANING_METADATA_STALE", "DISCOVERY_SELECTION_CONFLICT":
-		l.stopDelivery("DISCOVERY_CARD_STALE")
+	if status == 409 && !lookup && code == "DISCOVERY_RELEASE_CHANGED" && (d.State == "CANDIDATE_AVAILABLE" || d.State == "NO_MATCH") {
+		d.Phase = "REJECTED"
+		l.reclassify(v.Card, code, truncated)
 		return
-	case "ASSESS_RECEIPT_EXPIRED":
-		if !lookup && l.Proposal != nil && l.Checked > 0 {
-			v.Renewals++
-			l.Checked--
-			l.Stage, l.Proposal, l.AssessmentSlot = TableAssess, nil, v.Renewals+1
-			v.Delivery, v.State = nil, "SEARCHING"
+	}
+	if status == 409 {
+		switch code {
+		case "DISCOVERY_CARD_STALE", "MEANING_METADATA_STALE", "DISCOVERY_SELECTION_CONFLICT":
+			l.stopDelivery("DISCOVERY_CARD_STALE")
 			return
+		case "ASSESS_RECEIPT_EXPIRED":
+			if !lookup && l.Proposal != nil && l.Checked > 0 {
+				v.Renewals++
+				l.Checked--
+				l.Stage, l.Proposal, l.AssessmentSlot = TableAssess, nil, v.Renewals+1
+				v.Delivery, v.State = nil, "SEARCHING"
+				return
+			}
 		}
 	}
 	op := orchestration.Propose

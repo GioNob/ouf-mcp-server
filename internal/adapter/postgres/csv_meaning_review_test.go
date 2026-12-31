@@ -185,6 +185,38 @@ func testCSVReviewRestart(t *testing.T, targets, live bool) {
 		if e != nil || r.Serial != card.Serial || saved.Revision != d.Revision || saved.RowClass.Pipeline.Columns[1].Live.V2.Delivery.RequestHash != "original" {
 			t.Fatal("outbox restart", e)
 		}
+		t.Run("Reclassification", func(t *testing.T) {
+			// A later generation and its original deadline share the same CAS
+			// as the incident and the retired delivery. A late save must lose.
+			pipeline := saved.RowClass.Pipeline
+			if err := json.Unmarshal([]byte(`{
+				"Columns":{"1":{"Stage":8,"Live":{"Attempts":178,"Stage":"WAIT_CLASSIFICATION","V2":{
+					"State":"WAIT_CLASSIFICATION","RefreshRelease":true,"SearchAfter":"2030-01-03T06:00:00Z",
+					"History":[{"Sequence":4,"Reason":"DISCOVERY_RELEASE_CHANGED","RequestHash":"original","Phase":"REJECTED"}]}}}},
+				"LiveIncidents":{"PROVIDER:catalog-a":{"ID":"same","Failures":177,"Affected":1,"Since":"2030-01-02T00:00:00Z","Due":"2030-01-03T06:00:00Z"}}
+			}`), pipeline); err != nil {
+				t.Fatal(err)
+			}
+			pipeline.LiveSerial++
+			if err := store.SaveCSVLive(ctx, scope, sum, saved, &card, nil); err != nil {
+				t.Fatal("new generation", err)
+			}
+			p.LiveSerial++
+			if err := store.SaveCSVLive(ctx, scope, sum, d, &card, nil); !errors.Is(err, analysis.ErrConflict) {
+				t.Fatal("old result replaced generation", err)
+			}
+			reloaded, _, review, err := store.CSVSnapshot(ctx, scope, id, sum)
+			if err != nil || review.Serial != card.Serial || reloaded.Revision != d.Revision {
+				t.Fatal("review changed", err)
+			}
+			restart := reloaded.RowClass.Pipeline
+			incident := restart.LiveIncidents["PROVIDER:catalog-a"]
+			search := restart.Columns[1].Live
+			v := search.V2
+			if incident.ID != "same" || incident.Failures != 177 || incident.Due.Sub(incident.Since) != 30*time.Hour || !incident.Due.Equal(v.SearchAfter) || search.Attempts != 178 || !v.RefreshRelease || v.Delivery != nil || len(v.History) != 1 || v.History[0].RequestHash != "original" || v.History[0].Reason != "DISCOVERY_RELEASE_CHANGED" {
+				t.Fatal("lost history or incident")
+			}
+		})
 		p.LiveSerial++
 		card.Receipt = uuid.NewString()
 		if err = store.SaveCSVLive(ctx, scope, sum, d, &card, nil); !errors.Is(err, analysis.ErrConflict) {
