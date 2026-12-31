@@ -39,8 +39,19 @@ func referencePractice(next, args, obs nextstep.Object) {
 
 var referenceCursor = regexp.MustCompile("^[A-Za-z0-9_-]{1,256}$")
 
+const referenceTypeLimit = 256
+
+// The Gateway permits percent escapes only in absolute IRIs. Simple codes
+// without a percent sign use the common character checks alone.
+var encodedReferenceType = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:([^%<>"{}|\\^]|%[0-9A-Fa-f]{2})+$`)
+
 func referenceType(s string) bool {
-	return s != "" && utf8.RuneCountInString(s) <= 128 && !strings.ContainsAny(s, "*?") && strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+	if s == "" || utf8.RuneCountInString(s) > referenceTypeLimit || strings.IndexFunc(s, func(r rune) bool {
+		return r == '*' || unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 {
+		return false
+	}
+	return !strings.Contains(s, "%") || encodedReferenceType.MatchString(s)
 }
 
 // Compare the exact property names as well as their decoded values. Go's
@@ -139,7 +150,7 @@ func validReferencePage(args, raw []byte) bool {
 		return false
 	}
 	keys := []string{"hits", "truncated", "partial", "plan"}
-	if page.Truncated || page.Partial {
+	if page.Partial || (page.Truncated && page.NextCursor != "") {
 		keys = append(keys, "nextCursor")
 		if !referenceCursor.MatchString(page.NextCursor) || page.NextCursor == q.Continuation {
 			return false

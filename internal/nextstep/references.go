@@ -68,6 +68,10 @@ func ReferenceReview(next Object, practice string) {
 }
 
 func (e Engine) relatedPage(tool string, input, owner Object) Object {
+	_, hasCursor := owner["nextCursor"]
+	if owner["truncated"] == true && owner["partial"] == false && !hasCursor {
+		return apiDone("RELATED_OBJECTS_READ", "Elenco incompleto. Ci sono altri collegamenti, ma non è disponibile una pagina successiva.", "SUCCEEDED")
+	}
 	if owner["partial"] == true || owner["truncated"] == true {
 		cursor, _ := owner["nextCursor"].(string)
 		args := maps.Clone(input)
@@ -76,7 +80,7 @@ func (e Engine) relatedPage(tool string, input, owner Object) Object {
 			return ManualBlock("OWNER_RESULT_INVALID", "La consultazione è incompleta. Non posso verificare la pagina successiva.", "OPERATOR")
 		}
 		n := e.apiCall("UDP_NEXT_PAGE", tool, args)
-		n["userMessage"] = "La consultazione è incompleta. Continuo dalla pagina successiva."
+		n["userMessage"] = "Elenco incompleto. Continuo dalla pagina successiva."
 		return n
 	}
 	return apiDone("RELATED_OBJECTS_READ", "Consultazione completata per i collegamenti confermati che puoi vedere.", "SUCCEEDED")

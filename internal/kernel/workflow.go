@@ -219,6 +219,8 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		schema = &public
 	}
 	if name == "urban.object.related_search" && manifest.ReferencesEnabled() {
+		schema.Properties["anchorTypeCode"].MaxLength = new(referenceTypeLimit)
+		schema.Properties["targetTypeCodes"].Items.MaxLength = new(referenceTypeLimit)
 		tool.Description += " Usa la relazione principale di semantic.get. Per l’inversa dichiarata parti dalla destinazione e usa INBOUND. Segui next anche se la pagina è vuota. I dubbi si esaminano solo nella pagina riservata."
 	}
 	switch name {

@@ -233,6 +233,19 @@ func TestE6ClosedQuery(t *testing.T) {
 	}
 }
 
+func TestReferenceTypeGrammar(t *testing.T) {
+	for _, code := range []string{"T2", "urn:t:a?b", "https://example.org/a%20b?q=%3F#c", "urn:" + strings.Repeat("è", 252)} {
+		if !referenceType(code) {
+			t.Errorf("rejected %q", code)
+		}
+	}
+	for _, code := range []string{"", "urn:" + strings.Repeat("a", 253), "T*", "T\u00a0A", "A\x7f", "T%20", "urn:a%", "urn:a%xx", "urn:a%20<", "1a:b%20"} {
+		if referenceType(code) {
+			t.Errorf("accepted %q", code)
+		}
+	}
+}
+
 func TestE6Related(t *testing.T) {
 	t.Setenv("OUF_ANALYSIS_REFERENCES_ENABLED", "true")
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
@@ -271,6 +284,7 @@ func TestE6Related(t *testing.T) {
 	session := revisionSessionInProcess(t, svc, analysis.Scope{Principal: "user-a", Tenant: "tenant-a", Service: "ouf-chatgpt"}, tool)
 	defer session.Close()
 	contract := nextContract(t)
+	var plain nextstep.Object
 	run := func(success bool) nextstep.Object {
 		t.Helper()
 		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
@@ -282,7 +296,7 @@ func TestE6Related(t *testing.T) {
 		if strings.Contains(string(wire), "PRIVATE") {
 			t.Fatal("private owner data")
 		}
-		var plain nextstep.Object
+		plain = nil
 		if success && (json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &plain) != nil || analysis.Digest(plain) != analysis.Digest(res.StructuredContent)) {
 			t.Fatal("missing next in text")
 		}
@@ -293,8 +307,8 @@ func TestE6Related(t *testing.T) {
 		args["direction"] = dir
 		if dir == "INBOUND" {
 			args["anchorObjectId"], b = b, a.(string)
-			args["anchorTypeCode"] = "T2"
-			args["targetTypeCodes"] = []string{"T1"}
+			args["anchorTypeCode"] = "urn:" + strings.Repeat("a", 252)
+			args["targetTypeCodes"] = []any{"https://example.org/t?" + strings.Repeat("b", 150) + "%20"}
 		}
 		plan := nextstep.Object{"anchorObjectId": args["anchorObjectId"], "anchorType": args["anchorTypeCode"], "direction": dir, "relationIri": args["relationIri"], "targetTypes": args["targetTypeCodes"], "maxResults": 20, "physicalStrategy": "FIXED_RELATIONSHIP_JOIN"}
 		page := nextstep.Object{"plan": plan, "hits": []any{}, "partial": true, "truncated": false, "nextCursor": "first"}
@@ -307,7 +321,7 @@ func TestE6Related(t *testing.T) {
 		page["partial"], page["truncated"], page["nextCursor"] = false, true, "second"
 		var hits []nextstep.Object
 		for k := range 20 {
-			hits = append(hits, nextstep.Object{"urbanObjectId": b, "relationshipId": fmt.Sprintf("00000000-0000-4000-8000-%012d", 47+k), "canonicalType": map[string]string{"OUTBOUND": "T2", "INBOUND": "T1"}[dir]})
+			hits = append(hits, nextstep.Object{"urbanObjectId": b, "relationshipId": fmt.Sprintf("00000000-0000-4000-8000-%012d", 47+k), "canonicalType": args["targetTypeCodes"].([]any)[0]})
 		}
 		page["hits"] = hits[:1]
 		body, _ = json.Marshal(page)
@@ -315,7 +329,7 @@ func TestE6Related(t *testing.T) {
 		page["hits"] = hits
 		body, _ = json.Marshal(page)
 		n = run(true)
-		if n["tool"] != tool || n["arguments"].(nextstep.Object)["continuation"] != "second" {
+		if n["tool"] != tool || n["arguments"].(nextstep.Object)["continuation"] != "second" || !strings.Contains(n["userMessage"].(string), "incompleto") {
 			t.Fatal("truncated page lost")
 		}
 		args["continuation"] = "second"
@@ -340,7 +354,20 @@ func TestE6Related(t *testing.T) {
 		run(false)
 		delete(page, "nextCursor")
 		runInvalid := func() { body, _ = json.Marshal(page); run(false) }
+		for _, cursor := range []any{nil, "", "bad cursor"} {
+			page["nextCursor"] = cursor
+			runInvalid()
+		}
+		delete(page, "nextCursor")
+		page["partial"] = true
 		runInvalid()
+		page["partial"] = false
+		body, _ = json.Marshal(page)
+		n = run(true)
+		if n["action"] != "DONE" || n["reasonCode"] != "RELATED_OBJECTS_READ" || n["arguments"] != nil ||
+			!strings.Contains(n["userMessage"].(string), "incompleto") || analysis.Digest(plain["hits"]) != analysis.Digest(hits) {
+			t.Fatal("missing hits or truncation notice", n)
+		}
 		page["truncated"] = false
 		body, _ = json.Marshal(page)
 		n = run(true)
