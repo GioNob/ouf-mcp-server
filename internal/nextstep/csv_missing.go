@@ -35,7 +35,7 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 	case analysis.CSVMissingReserved:
 		return csvReserved(practice, m.Summary)
 	case analysis.CSVMissingStopped:
-		_, stop := e.CSVNext(m.AnalysisID, analysis.CSVPin{}, m.Revision, time.Time{})
+		_, stop := e.CSVNext(m.AnalysisID, m.Pin, m.Revision, time.Time{})
 		return stop
 	case analysis.CSVMissingHeld:
 		// No row can arrive meanwhile, and only the practice knows the reason.

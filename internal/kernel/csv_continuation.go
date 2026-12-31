@@ -47,19 +47,32 @@ func csvControls() map[string]*jsonschema.Schema {
 // The owner asks the agent for a proposal, but only the analysis can compile
 // one. Its row model holds the notes of the person and the next choice.
 func (s *workflowServer) csvProposalNext(ctx context.Context, engine nextstep.Engine, obs, next nextstep.Object) nextstep.Object {
-	if next["reasonCode"] != "CSV_PROPOSAL_REQUIRED" || s.analysisService == nil {
+	code, _ := next["reasonCode"].(string)
+	if next["action"] != "BLOCKED" || next["actor"] != "AGENT" || obs["terminal"] != false || s.analysisService == nil {
+		return next
+	}
+	if code != "CSV_PROPOSAL_REQUIRED" {
+		if obs["workflowState"] != "DRAFT" || obs["reasonCode"] != "CSV_REQUIREMENTS_REMAIN" || (obs["state"] != "STALE" && obs["state"] != "BLOCKED") ||
+			!(analysis.CSVCorrectable(code) || code == analysis.CSVNodeKeyRepeated || code == analysis.TableAssessBindingStale || code == "CSV_REVISION_REQUIRED" || code == "CSV_REVIEW_TERMS_BLOCKED") {
+			return next
+		}
+	} else if obs["workflowState"] != "DRAFT" && obs["workflowState"] != "CHANGES_REQUESTED" {
 		return next
 	}
 	i, _ := ctx.Value(identityKey{}).(requestIdentity)
 	store, _ := s.analysisService.Admission.(analysis.Store)
 	practice, _ := obs["onboardingVersionId"].(string)
 	source, _ := obs["sourceId"].(string)
-	id, err := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}.CSVPracticeAnalysis(ctx, i.Identity, practice, source)
-	if err != nil {
+	profile, _ := obs["profileHash"].(string)
+	id, model, err := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}.CSVPracticeAnalysis(ctx, i.Identity, practice, source, profile)
+	if err != nil || id == "" {
 		if passing, _ := orchestration.StoreFault(err); passing {
 			return engine.CSVPracticeRetry(source, practice)
 		}
-		return next
+		return nextstep.ManualBlock(code, "Riprendi l’analisi del file per controllare le colonne e preparare la proposta.", "AGENT")
+	}
+	if !model {
+		return engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "STATUS"}, false)
 	}
 	return engine.CSVProposal(id)
 }

@@ -25,12 +25,25 @@ func ending(o nextstep.Object) any {
 func TestCSVContinuationRestart(t *testing.T) {
 	enableCodelist255(t)
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
-	for _, scenario := range []string{"total", "partial", "recheck", "rename", "csv-open", "csv-propose", "csv-reconcile", "anomalies", "replaced", "new revision", "other basis", "wrong receipt", "wrong selector", "wrong link"} {
+	for _, scenario := range []string{"rejected", "withdrawing", "withdrawn", "withdrawal drift", "total", "partial", "recheck", "rename", "csv-open", "csv-propose", "csv-reconcile", "anomalies", "replaced", "new revision", "other basis", "wrong receipt", "wrong selector", "wrong link"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				pending := chatbotJSON(t, "csv-visible-anomalies")
 				after := chatbotJSON(t, "csv-visible-reviewed")
 				switch scenario {
+				case "withdrawing", "withdrawn", "withdrawal drift":
+					for _, k := range []string{"publicationRef", "canonicalType", "outcomeReceiptRef", "anomalyReviewPending", "loadOutcome"} {
+						delete(after, k)
+					}
+					after["state"], after["workflowState"], after["reasonCode"] = "HELD", "WITHDRAWN", "PUBLICATION_WITHDRAWN"
+					after["next"] = nextstep.Object{"contract": nextstep.Contract, "action": "BLOCKED", "actor": "HUMAN_THS", "reasonCode": "CSV_WITHDRAWN"}
+					if scenario == "withdrawing" {
+						after["terminal"], after["resume"], after["workflowState"], after["reasonCode"] = false, pending["resume"], "APPROVED", "READINESS_BACKOFF"
+						after["next"] = nextstep.Object{"contract": nextstep.Contract, "action": "POLL", "tool": "source.onboarding.read", "arguments": pending["resume"].(nextstep.Object)["arguments"], "reasonCode": "CSV_SERVICE_WAIT", "pollAfterSeconds": 15, "terminalStates": []string{"BLOCKED"}}
+					}
+					if scenario == "withdrawal drift" {
+						after["receiptRef"] = unitAsset
+					}
 				case "total":
 					pending = chatbotJSON(t, "csv-quarantine-total")
 					after = chatbotJSON(t, "csv-read")
@@ -55,7 +68,7 @@ func TestCSVContinuationRestart(t *testing.T) {
 					after["profileHash"], after["basisHash"] = pending["profileHash"], chatbotJSON(t, "csv-quarantine-partial")["basisHash"]
 					after["state"], after["revision"], after["version"], after["lockVersion"] = "VERIFYING", 2, 4, 4
 					after["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "POLL", "reasonCode": "CSV_VERIFYING", "tool": "source.onboarding.read", "arguments": after["resume"].(nextstep.Object)["arguments"], "terminalStates": []string{"VERIFIED", "IN_REVIEW", "BLOCKED", "STALE", "HELD"}, "pollAfterSeconds": 5, "userMessage": sentinel}
-				case "partial", "recheck", "csv-open", "csv-propose", "csv-reconcile", "new revision", "other basis":
+				case "rejected", "partial", "recheck", "csv-open", "csv-propose", "csv-reconcile", "new revision", "other basis":
 					pending = chatbotJSON(t, "csv-quarantine-partial")
 					// Onboarding ChatbotContractTest:698,753-757. Follow the
 					// returned read selector through a real MCP session, with
@@ -78,6 +91,13 @@ func TestCSVContinuationRestart(t *testing.T) {
 					pending["expiresAt"], n["deadline"], n["human"].(nextstep.Object)["expiresAt"] = deadline, deadline, deadline
 					// The sample publication is for another proposal. Keep this revision.
 					after["profileHash"], after["basisHash"] = pending["profileHash"], pending["basisHash"]
+					if scenario == "rejected" {
+						for _, k := range []string{"publicationRef", "canonicalType", "outcomeReceiptRef", "anomalyReviewPending", "loadOutcome"} {
+							delete(after, k)
+						}
+						after["state"], after["workflowState"], after["reasonCode"], after["challengeStatus"] = "REJECTED", "REJECTED", "REVIEW_REJECTED", "REJECTED"
+						after["next"] = nextstep.Object{"contract": nextstep.Contract, "action": "DONE", "reasonCode": "CSV_REJECTED", "outcome": "REJECTED_BY_HUMAN"}
+					}
 					if scenario == "new revision" || scenario == "other basis" {
 						after["basisHash"] = "sha256:" + strings.Repeat("e", 64)
 						version, _ := pending["version"].(json.Number).Int64()
@@ -194,7 +214,7 @@ func TestCSVContinuationRestart(t *testing.T) {
 				next := result["next"].(nextstep.Object)
 				obs, _ := result["observation"].(nextstep.Object)
 				switch scenario {
-				case "wrong receipt", "other basis":
+				case "wrong receipt", "other basis", "withdrawal drift":
 					if next["reasonCode"] != "WAIT_RESOURCE_CHANGED" {
 						t.Fatal(next["reasonCode"])
 					}
@@ -203,6 +223,12 @@ func TestCSVContinuationRestart(t *testing.T) {
 						t.Fatal(next["reasonCode"])
 					}
 				default:
+					if scenario == "rejected" && (next["outcome"] != "REJECTED_BY_HUMAN" || !strings.Contains(next["userMessage"].(string), "rifiutata")) {
+						t.Fatal(next)
+					}
+					if scenario == "withdrawing" && !strings.Contains(strings.ToLower(next["userMessage"].(string)), "ritiro") {
+						t.Fatal(next["reasonCode"], next["userMessage"])
+					}
 					if result["changed"] != true || obs["practiceRef"] != pending["practiceRef"] || obs["terminal"] != after["terminal"] || next["action"] != ending(after) {
 						t.Fatal("resume", result["changed"], obs["terminal"], next["action"], next["reasonCode"])
 					}
@@ -269,8 +295,11 @@ func TestCSVContinuationBatchRestart(t *testing.T) {
 		step, _ = done["next"].(nextstep.Object)
 		obs, _ := done["observation"].(nextstep.Object)
 		data, _ = obs["data"].(nextstep.Object)
-		if done["changed"] != true || step["action"] != "DONE" || data["terminal"] != true || data["practiceRef"] != p.PracticeRef || data["resume"] != nil || !table.store.head.Closed() {
-			t.Fatal("not concluded", step["action"], step["reasonCode"], data["terminal"])
+		search, _ := step["arguments"].(nextstep.Object)
+		if done["changed"] != true || step["action"] != "CALL_TOOL" || step["tool"] != "urban.object.search" ||
+			search["practiceRef"] != p.PracticeRef || search["sourceId"] != p.SourceID || search["publicationRef"] != current["publicationRef"] || search["canonicalType"] != current["canonicalType"] || search["limit"] != json.Number("1") ||
+			data["terminal"] != true || data["practiceRef"] != p.PracticeRef || data["resume"] != nil || !table.store.head.Closed() {
+			t.Fatal("not concluded", step["action"], step["reasonCode"], data["terminal"], search)
 		}
 	})
 }

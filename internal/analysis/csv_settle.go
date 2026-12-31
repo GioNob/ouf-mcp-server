@@ -127,10 +127,11 @@ func csvComparisonStep(raw json.RawMessage, state, source, practice string, vers
 			ExpectedVersion                           int64
 		}
 	}
-	if !manifest.CSVVersionEnabled() || !rowOwnerNext(raw) || json.Unmarshal(raw, &step) != nil {
+	if !rowOwnerNext(raw) || json.Unmarshal(raw, &step) != nil {
 		return
 	}
-	if state == "HELD" && step.Action == "BLOCKED" && step.ReasonCode == CSVComparisonEnded {
+	versions := manifest.CSVVersionEnabled()
+	if versions && state == "HELD" && step.Action == "BLOCKED" && step.ReasonCode == CSVComparisonEnded {
 		phase = CSVComparisonEnded
 		return
 	}
@@ -139,7 +140,7 @@ func csvComparisonStep(raw json.RawMessage, state, source, practice string, vers
 		return
 	}
 	switch {
-	case step.Action == "POLL" && step.Tool == "source.onboarding.read" && (step.ReasonCode == "CSV_VERIFYING" || step.ReasonCode == csvServiceWait):
+	case versions && step.Action == "POLL" && step.Tool == "source.onboarding.read" && (step.ReasonCode == "CSV_VERIFYING" || step.ReasonCode == csvServiceWait):
 		if step.PollAfterSeconds > 0 && step.PollAfterSeconds <= 900 && !step.Deadline.IsZero() {
 			phase, due, end = "WAITING", time.Now().Add(time.Duration(step.PollAfterSeconds)*time.Second), step.Deadline
 			if step.ReasonCode == csvServiceWait {
@@ -147,7 +148,10 @@ func csvComparisonStep(raw json.RawMessage, state, source, practice string, vers
 			}
 		}
 	case step.Action == "CALL_TOOL" && step.Tool == "source.onboarding.review.prepare" && step.ReasonCode == "PREPARE_SOURCE_REVIEW" && a.ExpectedVersion == version && ValidateID(a.AnalysisID) == nil:
-		phase, id = "READY", a.AnalysisID
+		id = a.AnalysisID
+		if versions {
+			phase = "READY"
+		}
 	}
 	return
 }

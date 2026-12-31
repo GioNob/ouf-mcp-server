@@ -473,6 +473,7 @@ func TestCSVLoadedButReserved(t *testing.T) {
 		{"seen by the owner only", "DELIVERED", "VISIBLE", reserved, 1, 0, false, 404, 0, "CSV_DATA_RESERVED", "Nessuna colonna è pubblica", "", 0, 0},
 		{"opened in the card, then closed", "DELIVERED", "VISIBLE", reserved, 2, 0, false, 404, 0, "CSV_DATA_RESERVED", "Nessuna colonna è pubblica", "", 0, 0},
 		{"permission changed", "RUNNING", "VISIBLE", reserved, 1, 0, true, 404, 0, "CSV_DATA_RESERVED", "Nessuna colonna è pubblica", "", 0, 0},
+		{"declared withdrawal", "VISIBLE", "CSV_WITHDRAWN", opened, 1, untold, false, 404, 0, "CSV_WITHDRAWN", "ritirata", "", 0, 0},
 		{"withdrawn", "VISIBLE", "CSV_WITHDRAWN", opened, 1, untold, false, 404, 0, "CSV_WITHDRAWN", "ritirata", "", 0, 0},
 		{"withdrawn during a change", "VISIBLE", "CSV_WITHDRAWN", opened, 1, untold, false, 409, 0, "CSV_WITHDRAWN", "ritirata", "", 0, 0},
 		{"revoked", "VISIBLE", "CSV_REVOKED", opened, 1, untold, false, 404, 0, "CSV_REVOKED", "revocata", "", 0, 0},
@@ -528,6 +529,11 @@ func TestCSVLoadedButReserved(t *testing.T) {
 					case strings.HasPrefix(c.owner, "CSV_"):
 						reply := practiceReply(table, basis, "HELD", c.revision)
 						reply["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": c.owner, "userMessage": "PRIVATE"}
+						if c.name == "declared withdrawal" {
+							reply["workflowState"], reply["reasonCode"], reply["challengeStatus"] = "WITHDRAWN", "PUBLICATION_WITHDRAWN", "CONFIRMED"
+							reply["terminal"], reply["practiceRef"] = true, pin.PracticeRef
+							reply["next"].(nextstep.Object)["actor"] = "HUMAN_THS"
+						}
 						return batchDecisionOwnerReply(reply)
 					}
 					if c.owner == busy {

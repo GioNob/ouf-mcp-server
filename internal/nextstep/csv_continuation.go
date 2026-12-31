@@ -2,6 +2,7 @@ package nextstep
 
 import (
 	"encoding/json"
+	"maps"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -46,6 +47,20 @@ func RenameBinding(c *orchestration.CSVContinuation, revision int64) string {
 }
 
 func (e Engine) csvHuman(c *orchestration.CSVContinuation, obs Object, tool string, args Object, end time.Time) Object {
+	if c.WaitingForTerms() && e.Valid != nil && e.Valid(tool, args) {
+		// The registry is still working. Discard only the old card's clock.
+		card := maps.Clone(obs)
+		delete(card, "expiresAt")
+		delete(card, "reviewUrl")
+		if !end.IsZero() {
+			card["deadline"] = end.UTC().Format(time.RFC3339Nano)
+		}
+		wait := e.ownerPoll(CSVProgress, tool, args, card, []string{"ACTIVE", "REVOKED", "SUPERSEDED"})
+		if wait["action"] == "POLL" {
+			setWaitMessage(wait, need("La verifica dei termini è ancora in corso. Attendo la risposta del registro e ricontrollo la pratica."))
+		}
+		return wait
+	}
 	reason, decision := c.Next.Reason, "RECHECK"
 	link, _ := obs["reviewUrl"].(string)
 	challenge, _ := obs["challengeId"].(string)
@@ -103,6 +118,9 @@ func (e Engine) csvHuman(c *orchestration.CSVContinuation, obs Object, tool stri
 	card := Object{"reviewUrl": link, "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": CSVWaitBinding(c, pub, reason), "csvVersion": c.Version}
 	if reason == orchestration.CSVRename {
 		card["successor"] = RenameBinding(c, c.Revision+1)
+	} else if reason == CSVAnomalies {
+		// Withdrawal removes the lot, never the underlying proposal receipt.
+		card["successor"] = CSVWaitBinding(c, "", "")
 	}
 	for _, k := range []string{"notBefore", "transportNotBefore", "retryAfterSeconds", "pollAfterSeconds"} {
 		if v := obs[k]; v != nil {
@@ -131,11 +149,19 @@ func (e Engine) CSVDeclared(input, obs Object, c *orchestration.CSVContinuation)
 	}
 	if c.Terminal {
 		if n.Action == "DONE" {
+			if n.Reason == "CSV_REJECTED" {
+				return apiDone(n.Reason, csvMessages["REJECTED"], n.Outcome)
+			}
 			if n.Reason == "CSV_VISIBLE" {
 				raw, _ := json.Marshal(obs["loadOutcome"])
 				return apiDone(n.Reason, csvLoadMessage(orchestration.PublicLoad(raw, analysis.CSVMaxColumns)), n.Outcome)
 			}
 			return apiDone(n.Reason, "La pratica è conclusa.", n.Outcome)
+		}
+		if n.Action == "BLOCKED" && n.Reason == "CSV_DUPLICATE" && c.WorkflowState == "SUPERSEDED" {
+			step := e.csvDuplicate("source.onboarding.read", Object{"sourceId": c.SourceID, "onboardingVersionId": c.PracticeRef})
+			AddDuplicatePage(step, analysis.CSVDuplicateLink(obs["visibilityUrl"]))
+			return step
 		}
 		if n.Reason == "CSV_WITHDRAWN" && c.WorkflowState == "WITHDRAWN" {
 			return ManualBlock(n.Reason, csvStopMessage(n.Reason), "AGENT")
@@ -159,11 +185,15 @@ func (e Engine) CSVDeclared(input, obs Object, c *orchestration.CSVContinuation)
 	}
 	if n.Action == "POLL" && n.Tool == tool {
 		e.PollIntervalSeconds = max(e.PollIntervalSeconds, n.PollAfterSeconds)
-		return e.ownerPoll(n.Reason, tool, args, obs, n.TerminalStates)
+		wait := e.ownerPoll(n.Reason, tool, args, obs, n.TerminalStates)
+		if analysis.CSVWithdrawal(c) && wait["action"] == "POLL" {
+			setWaitMessage(wait, need(csvHoldMessage("WITHDRAWAL")))
+		}
+		return wait
 	}
 	if n.Action == "CALL_TOOL" && n.Tool == "source.onboarding.review.prepare" {
 		raw, _ := json.Marshal(obs)
-		if state := analysis.ReadCSVPracticeState(raw); state.Comparison == "READY" {
+		if state := analysis.ReadCSVPracticeState(raw); state.AnalysisID != "" && (input["analysisId"] == nil || input["analysisId"] == state.AnalysisID) && (obs["analysisId"] == nil || obs["analysisId"] == state.AnalysisID) {
 			return e.csvPrepareCard(state.AnalysisID)
 		}
 		return e.PublicPractice(input, obs, invalid())

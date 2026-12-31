@@ -279,6 +279,28 @@ func TestCSVRecheckSameVersion(t *testing.T) {
 	}
 }
 
+func TestCSVExitsExpiredTermsCheckpoint(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
+	o := previewObject(example934(t, "csv-quarantine-partial"))
+	p := CSVPin{SourceID: o["sourceId"].(string), PracticeRef: o["practiceRef"].(string), ProfileHash: o["profileHash"].(string)}
+	r := CSVRevision{State: "IN_REVIEW", Revision: 1, OwnerVersion: 4, BasisHash: o["basisHash"].(string), Receipt: o["receiptRef"].(string), Delivery: CSVReceived}
+	step := o["next"].(csvObject)
+	step["reasonCode"], step["human"].(csvObject)["decisionKind"] = orchestration.CSVTermRecheck, "RECHECK"
+	o["allowedActions"], o["reasonCode"] = []string{"HUMAN_RECHECK", "READ_AGAIN"}, "DEPENDENCY_RECHECK_REQUIRED"
+	o["humanReviewPending"], o["termVerificationWaiting"], o["termVerificationPending"] = false, true, true
+	if err := r.review(p, wire255(o)); err != nil {
+		t.Fatal(err)
+	}
+	o["challengeExpired"] = true
+	delete(o, "reviewUrl")
+	o["next"] = csvObject{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "HUMAN_THS", "reasonCode": orchestration.CSVTermRecheck}
+	next := r
+	next.Serial++
+	if err := next.review(p, wire255(o)); err != nil || next.ReviewURL != "" || !CSVCanSave(&r, &r, next) {
+		t.Fatal("expired terms not saved", err)
+	}
+}
+
 func TestCSVWithdrawnPublication(t *testing.T) {
 	o := previewObject(example934(t, "csv-visible-reviewed"))
 	p := CSVPin{SourceID: o["sourceId"].(string), PracticeRef: o["practiceRef"].(string), ProfileHash: o["profileHash"].(string)}
