@@ -67,3 +67,38 @@ func (n *CSVLinkFailures) Record(r Result, d Decision) {
 		(*n)++
 	}
 }
+
+type discoveryUpdateKey struct{}
+
+// The admission is for this exact private body only. No public tool can
+// supply the marker or combine a supplemental update with a basis.
+func WithDiscoveryUpdate(ctx context.Context, raw []byte) context.Context {
+	return context.WithValue(ctx, discoveryUpdateKey{}, sha256.Sum256(raw))
+}
+func PrivateProposal(raw []byte) bool {
+	return HasTargetStop(raw) || hasDiscoveryUpdate(raw)
+}
+func hasDiscoveryUpdate(raw []byte) bool {
+	var a struct{ DiscoveryUpdate json.RawMessage }
+	return json.Unmarshal(raw, &a) == nil && a.DiscoveryUpdate != nil
+}
+func validBoundProposal(ctx context.Context, in Invocation, contract string) bool {
+	if !hasDiscoveryUpdate(in.Arguments) {
+		return validProposalVariant(in, contract)
+	}
+	h, ok := ctx.Value(discoveryUpdateKey{}).([32]byte)
+	var fields map[string]json.RawMessage
+	var a struct {
+		PracticeRef     string
+		DiscoveryUpdate struct{ Contract string }
+	}
+	if !ok || h != sha256.Sum256(in.Arguments) || !manifest.ExternalDiscoveryEnabled() || json.Unmarshal(in.Arguments, &fields) != nil || len(fields) != 6 || json.Unmarshal(in.Arguments, &a) != nil {
+		return false
+	}
+	for _, k := range []string{"practiceRef", "analysisId", "batchId", "expectedVersion", "commandKey", "discoveryUpdate"} {
+		if fields[k] == nil {
+			return false
+		}
+	}
+	return a.DiscoveryUpdate.Contract == "ouf.csv.discovery-update.v1" && in.Resource.ResourceType == "source" && in.Resource.ResourceID != "" && in.Resource.Attributes["onboardingVersionId"] == a.PracticeRef
+}

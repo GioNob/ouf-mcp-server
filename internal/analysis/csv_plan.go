@@ -151,6 +151,7 @@ type CSVRevision struct {
 	KeyAgain    bool                     `json:",omitempty"` // The person has already confirmed this key: the same proposal goes again.
 	KeyOffer    *CSVKeyOffer             `json:"-"`
 	// Approval challenges always require a fresh owner read.
+	LiveChallenge, LiveConfiguration                  string        `json:"-"`
 	ReviewURL                                         string        `json:"-"`
 	ReviewRows                                        CSVReviewRows `json:"-"`
 	ReviewEnd                                         time.Time     `json:"-"`

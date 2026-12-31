@@ -2074,7 +2074,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	var reply struct {
 		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview, MeaningTargets json.RawMessage
 		ReviewRenewal                                                                json.RawMessage
-		ChallengeID                                                                  string
+		ChallengeID, ConfigurationHash                                               string
 		SourceID, OnboardingVersionID, State                                         string
 		Version, LockVersion                                                         int64
 		ChallengeRenewable, ChallengeExpired, HumanReviewPending                     bool
@@ -2224,6 +2224,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 				return err
 			}
 		}
+		r.LiveChallenge, r.LiveConfiguration = reply.ChallengeID, reply.ConfigurationHash
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
 	}
 	if r.State == "IN_REVIEW" && reply.State == "IN_REVIEW" {

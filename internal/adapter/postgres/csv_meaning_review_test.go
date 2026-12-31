@@ -50,9 +50,10 @@ func TestCSVPostgresColumnRefusal(t *testing.T) {
 	}
 }
 
-func TestCSVPostgresMeaningReviewRestart(t *testing.T) { testCSVReviewRestart(t, false) }
-func TestCSVPostgresTargetFence(t *testing.T)          { testCSVReviewRestart(t, true) }
-func testCSVReviewRestart(t *testing.T, targets bool) {
+func TestCSVPostgresMeaningReviewRestart(t *testing.T) { testCSVReviewRestart(t, false, false) }
+func TestCSVPostgresTargetFence(t *testing.T)          { testCSVReviewRestart(t, true, false) }
+func TestCSVPostgresLiveDeliveryFence(t *testing.T)    { testCSVReviewRestart(t, false, true) }
+func testCSVReviewRestart(t *testing.T, targets, live bool) {
 	ctx, store, scope, sum, id, model, binding, _ := csvDraftFixture(t, false, true)
 	binding.MeaningReview = true
 	if _, err := store.pool.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, id, binding); err != nil {
@@ -148,6 +149,49 @@ func testCSVReviewRestart(t *testing.T, targets bool) {
 		t.Fatal("refresh restart", err)
 	}
 
+	if live {
+		pass := *head
+		pass.State, pass.Receipt = "PASS", uuid.NewString()
+		pass.Serial++
+		pass.OwnerVersion++
+		if err = store.SaveCSV(ctx, scope, sum, d, head, pass); err != nil {
+			t.Fatal(err)
+		}
+		card := pass
+		card.State = "IN_REVIEW"
+		card.Serial++
+		card.OwnerVersion++
+		if err = store.SaveCSV(ctx, scope, sum, d, &pass, card); err != nil {
+			t.Fatal(err)
+		}
+		card.ReviewEnd = time.Now().Add(time.Hour)
+		var p analysis.CSVPipeline
+		if err = json.Unmarshal([]byte(`{"Stage":8,"Columns":{"1":{"Stage":8,"Live":{"Attempts":177,"Stage":"DONE","V2":{"State":"NO_MATCH","Delivery":{"Phase":"RECONCILE_REQUIRED","RequestHash":"original"}}}}}}`), &p); err != nil {
+			t.Fatal(err)
+		}
+		p.Version, p.Root = binding.Pin.SearchVersion(), d.RowClass.ClassRef
+		d.RowClass.Pipeline = &p
+		if _, err = store.pool.Exec(ctx, "update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1", id, d.RowClass); err != nil {
+			t.Fatal(err)
+		}
+		p.LiveSerial++
+		if err = store.SaveCSVLive(ctx, scope, sum, d, &card, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err = store.SaveCSVLive(ctx, scope, sum, d, &card, nil); !errors.Is(err, analysis.ErrConflict) {
+			t.Fatal("late worker", err)
+		}
+		saved, _, r, e := store.CSVSnapshot(ctx, scope, id, sum)
+		if e != nil || r.Serial != card.Serial || saved.Revision != d.Revision || saved.RowClass.Pipeline.Columns[1].Live.V2.Delivery.RequestHash != "original" {
+			t.Fatal("outbox restart", e)
+		}
+		p.LiveSerial++
+		card.Receipt = uuid.NewString()
+		if err = store.SaveCSVLive(ctx, scope, sum, d, &card, nil); !errors.Is(err, analysis.ErrConflict) {
+			t.Fatal("wrong receipt", err)
+		}
+		return
+	}
 	if targets {
 		pass := *head
 		pass.State, pass.Receipt = "PASS", uuid.NewString()

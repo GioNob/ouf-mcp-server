@@ -515,7 +515,10 @@ func TestTargetStopEnvelopeLimit(t *testing.T) {
 		return nil, nil
 	})
 	req := orchestration.GatewayRequest{Owner: "onboarding", OperationClass: "COMMAND", CapabilityID: "ouf.managed-source.onboarding.review.prepare", Identity: orchestration.Identity{ActorType: "HUMAN", Delegation: "test"}, RowOperation: orchestration.RowPropose, MaxResultBytes: 2 << 20, Arguments: []byte(`{"targetStop":"INCOMPATIBLE","padding":"` + strings.Repeat("x", 65536) + `"}`)}
-	if r, err := c.Execute(t.Context(), req, time.Second); err != nil || r.Status != 413 {
-		t.Error(err, r.Status)
+	for _, field := range []string{"targetStop", "discoveryUpdate"} {
+		req.Arguments = []byte(strings.Replace(string(req.Arguments), "targetStop", field, 1))
+		if r, err := c.Execute(t.Context(), req, time.Second); err != nil || r.Status != 413 {
+			t.Error(err, r.Status)
+		}
 	}
 }

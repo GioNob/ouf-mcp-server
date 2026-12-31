@@ -89,9 +89,11 @@ func csvClassPriority(c TableClassCandidate, hint string) int {
 // that saves stage 6, before handing back to the fenced mandate worker.
 type CSVPipeline struct {
 	// Private checkpoints do not invalidate the person's draft revision.
-	LiveSerial    int64          `json:",omitempty"`
-	LiveUntil     time.Time      `json:",omitzero"`
-	Review        *meaningReopen `json:",omitempty"`
+	LiveNext      int                     `json:",omitempty"`
+	LiveIncidents map[string]liveIncident `json:",omitempty"`
+	LiveSerial    int64                   `json:",omitempty"`
+	LiveUntil     time.Time               `json:",omitzero"`
+	Review        *meaningReopen          `json:",omitempty"`
 	Root, Version string
 	Stage         int
 	Journal       CSVTerms

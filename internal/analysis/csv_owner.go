@@ -202,6 +202,9 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		// The public preparation is dispatched only by BindFileReview's caller.
 		CheckDecision: steadyDecision(epoch), LookupOnly: lookup || id == csvOpen && c.savedOpening || id == csvReview && op == 0,
 	}
+	if op == orchestration.RowPropose && args["discoveryUpdate"] != nil {
+		ctx = orchestration.WithDiscoveryUpdate(ctx, raw)
+	}
 	var result orchestration.Result
 	if id == csvOpen {
 		result, err = c.openCSVCommand(ctx, invocation)

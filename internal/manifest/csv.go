@@ -7,6 +7,13 @@ import (
 	"strings"
 )
 
+// Set only after the Gateway, Semantic and Onboarding contracts are qualified together.
+const ExternalDiscoverySetting = "OUF_CSV_EXTERNAL_DISCOVERY_V2_ENABLED"
+
+func ExternalDiscoveryEnabled() bool {
+	return LiveCatalogsEnabled() && strings.EqualFold(os.Getenv(ExternalDiscoverySetting), "true")
+}
+
 const LiveCatalogsSetting = "OUF_ANALYSIS_LIVE_CATALOGS_ENABLED"
 const ReferencesSetting = "OUF_ANALYSIS_REFERENCES_ENABLED"
 

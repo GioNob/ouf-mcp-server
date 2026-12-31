@@ -78,7 +78,7 @@ func (p *CSVPipeline) reopenMeanings(items []TableReviewItem, prev *CSVRevision)
 			}
 			// A later live FIT was never on the issued card. Offer it through
 			// the ordinary correction, only inside the owner's reopened scope.
-			if old := p.Columns[n]; manifest.LiveCatalogsEnabled() && old != nil && old.Live != nil && old.Live.Proposal != nil && old.Live.ModelRevision == prev.Revision && column.Intent == csvIntent(item) {
+			if old := p.Columns[n]; manifest.LiveCatalogsEnabled() && old != nil && old.Live != nil && old.Live.V2 == nil && old.Live.Proposal != nil && old.Live.ModelRevision == prev.Revision && column.Intent == csvIntent(item) {
 				fit := *old.Live.Proposal
 				c := fit.Candidate
 				if old.Live.provider(c.Origin) != "" && c.ExpiresAt.After(time.Now()) && !item.Search.excludesCSVTerm(c.TermRef) && !rejectedMeaning(rejected, c.TermRef, c.Path) {

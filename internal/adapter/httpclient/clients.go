@@ -230,7 +230,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	// The receipt lookup has no exchange route. The ordinary one requires the attempt key,
 	// and so does a definitive stop of the chosen meanings on either channel.
 	keyless := in.CodelistExchange && in.RowOperation != orchestration.RowReconcile &&
-		!(in.RowOperation == orchestration.RowPropose && orchestration.HasTargetStop(in.Arguments))
+		!(in.RowOperation == orchestration.RowPropose && orchestration.PrivateProposal(in.Arguments))
 	var body []byte
 	if keyless && in.OperationClass == "READ" {
 		in.IdempotencyKey = ""
@@ -272,7 +272,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	if csv && in.RowOperation == orchestration.RowPropose || in.CodelistV2 && in.CodelistExchange {
 		maxEnvelope = 2 << 20
 	}
-	if csv && in.RowOperation == orchestration.RowPropose && orchestration.HasTargetStop(in.Arguments) {
+	if csv && in.RowOperation == orchestration.RowPropose && orchestration.PrivateProposal(in.Arguments) {
 		maxEnvelope = 65536
 	}
 	if csv && in.MaxResultBytes > 2<<20 {

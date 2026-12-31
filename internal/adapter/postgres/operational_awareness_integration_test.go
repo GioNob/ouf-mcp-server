@@ -204,3 +204,36 @@ func TestDraftRetryIncidentWithoutWorker(t *testing.T) {
 	p.Retry.WaitSince = time.Time{}
 	check(analysis.TableRowClass{Pipeline: p}, 0)
 }
+
+func TestCSVLiveIncidentScopeAndRecovery(t *testing.T) {
+	ctx, store, scope, _, id, _, _, _ := csvDraftFixture(t, true, true)
+	incident := uuid.NewString()
+	if _, err := store.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,'{"State":"IN_REVIEW"}')`, id, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []bool{true, false} {
+		payload := map[string]any{}
+		if active {
+			payload["METADATA"] = map[string]any{"ID": incident, "Since": time.Now().UTC().Add(-48 * time.Hour), "Failures": 192, "Affected": 512}
+		}
+		if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=jsonb_build_object('pipeline',jsonb_build_object('LiveIncidents',$2::jsonb)) where analysis_id=$1`, id, payload); err != nil {
+			t.Fatal(err)
+		}
+		for _, tenant := range []string{scope.Tenant, uuid.NewString()} {
+			raw, err := store.SystemStatus(ctx, orchestration.Identity{TenantID: tenant})
+			var status selfStatus
+			if err != nil || json.Unmarshal(raw, &status) != nil {
+				t.Fatal(err)
+			}
+			found := 0
+			for _, i := range status.Incidents {
+				if i.IncidentKey == "mcp:"+incident && i.DetailCode == "CSV_DISCOVERY_WAIT" {
+					found++
+				}
+			}
+			if (found == 1) != (active && tenant == scope.Tenant) {
+				t.Fatal("incident scope", found)
+			}
+		}
+	}
+}

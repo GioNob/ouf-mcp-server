@@ -16,6 +16,7 @@ import (
 // Private part of the revision-fenced CSV search. Keep the same request
 // across reads and authentication sessions. Never persist a bearer.
 type liveCatalogSearch struct {
+	V2                       *liveDiscovery `json:",omitempty"`
 	ModelRevision            int64          `json:",omitempty"`
 	AssessmentSlot           int            `json:",omitempty"`
 	Proposal                 *csvCatalogFit `json:",omitempty"`
@@ -39,6 +40,9 @@ type liveOffer struct{ RequestID, CandidateID, CanonicalURI, ProviderID, Provide
 var catalogID = regexp.MustCompile("^[a-z][a-z0-9-]{0,31}$")
 
 func (l *liveCatalogSearch) finish(reason string) {
+	if l.V2 != nil {
+		l.endDiscovery(reason)
+	}
 	l.Stage, l.Meaning, l.Cursor = "DONE", nil, ""
 	if reason != "" {
 		l.LocalOnlyReason = reason
@@ -94,7 +98,7 @@ func (l *liveCatalogSearch) observe(raw []byte, now time.Time) bool {
 	}
 	l.Stage, l.RequestID, l.Due = parsed.Stage, id, parsed.Due
 	l.Meaning = nil
-	return true
+	return l.V2 == nil || l.progress(raw, false, now)
 }
 
 func compactFields(raw []byte) bool {
@@ -141,6 +145,7 @@ func (l *liveCatalogSearch) candidates(raw []byte) bool {
 	if len(raw) > 4096 || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &page) != nil || page.RequestID != l.RequestID || page.State != "SUCCEEDED" || page.Candidates == nil || len(page.Candidates) > 16 || len(page.NextCursor) > 256 || page.NextCursor != "" && (page.NextCursor == l.Cursor || len(page.Candidates) == 0) {
 		return false
 	}
+	before := len(l.Offers)
 	for _, raw := range page.Candidates {
 		var c struct {
 			CandidateID, CanonicalURI, ProviderID, ProviderTrust, ProviderName, Term, Label, State string
@@ -169,11 +174,14 @@ func (l *liveCatalogSearch) candidates(raw []byte) bool {
 		}
 		l.Offers = append(l.Offers, liveOffer{l.RequestID, c.CandidateID, c.CanonicalURI, c.ProviderID, c.ProviderTrust, meaningText(c.Label, "").Label})
 	}
+	if l.V2 != nil && len(l.Offers)-before != len(page.Candidates) {
+		l.V2.Incomplete = true
+	}
 	l.Cursor = page.NextCursor
 	if l.Cursor == "" {
 		l.Stage = TableAssess
 	}
-	return true
+	return l.V2 == nil || l.progress(raw, true, time.Now())
 }
 
 func (l *liveCatalogSearch) refusal(r orchestration.Result, err error, now time.Time) {
@@ -181,13 +189,16 @@ func (l *liveCatalogSearch) refusal(r orchestration.Result, err error, now time.
 	if r.Problem != nil {
 		code, status = r.Problem.Code, r.Problem.Status
 	}
-	if status == 401 || status == 403 || errors.Is(err, ErrScope) || errors.Is(err, orchestration.ErrUnauthorized) {
-		l.finish("MEANING_ORIGIN_DENIED")
+	if (status == 401 || status == 403 || errors.Is(err, ErrScope) || errors.Is(err, orchestration.ErrUnauthorized)) && r.Observation.Reason != orchestration.CredentialWait {
+		l.stopDelivery("MEANING_ORIGIN_DENIED")
 		return
 	}
 	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Result: r, Err: passing(r, err)})
-	if d.Action() == orchestration.Wait || d.Action() == orchestration.Retry || orchestration.ExchangeTransient(status, err) || errors.As(err, new(tls.AlertError)) || errors.As(err, new(tls.RecordHeaderError)) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnavailable) {
+	if r.Observation.Reason == orchestration.CredentialWait || d.Action() == orchestration.Wait || d.Action() == orchestration.Retry || orchestration.ExchangeTransient(status, err) || errors.As(err, new(tls.AlertError)) || errors.As(err, new(tls.RecordHeaderError)) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnavailable) {
 		l.Failures++
+		if l.V2 != nil {
+			l.V2.State = "RETRY_WAIT"
+		}
 		if l.Stage == liveWaiting {
 			l.LocalOnlyReason = ""
 		}
@@ -196,12 +207,21 @@ func (l *liveCatalogSearch) refusal(r orchestration.Result, err error, now time.
 	}
 	switch code {
 	case "SEM_DISCOVERY_CURSOR_EXPIRED":
+		if v := l.V2; v != nil {
+			v.VerifiedPage = false
+			v.LastCursor = nil
+		}
 		l.Stage, l.Cursor, l.Offers, l.Checked = BatchStatus, "", nil, 0
 	case "MEANING_METADATA_STALE":
 		// Re-read once under the original pin. Only a genuinely changed
 		// proof can start a different command, with the remaining budget.
 		var old meaningEvidence
 		if l.Stage == BatchRequest && l.StaleHash == "" && json.Unmarshal(l.Meaning, &old) == nil && old.EvidenceHash != "" {
+			if v := l.V2; v != nil {
+				v.Evidence = meaningEvidence{}
+				v.State = liveWaiting
+				v.Delivery = nil
+			}
 			l.StaleHash, l.Meaning, l.Stage = old.EvidenceHash, nil, ""
 			return
 		}
@@ -219,7 +239,7 @@ const (
 )
 
 func (l *liveCatalogSearch) exhausted(now time.Time) bool {
-	return (orchestration.AttemptEvent{Number: l.Attempts, Limit: MaxRetryAttempts, Deadline: l.Started.Add(batchBudget)}).Slow(now)
+	return l.V2 == nil && (orchestration.AttemptEvent{Number: l.Attempts, Limit: MaxRetryAttempts, Deadline: l.Started.Add(batchBudget)}).Slow(now)
 }
 
 // The immutable typed-reader selector belongs to OPEN. Metadata instead
@@ -237,7 +257,7 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 	n := item.Ordinal
 	start := d.Start
 	metadata := l.metadataStart(start)
-	query, ok := meaningRead(metadata, n)
+	query, ok := meaningReadVersion(metadata, n, l.V2 != nil)
 	if !ok {
 		l.finish("NO_VERIFIED_MEANING")
 		return
@@ -259,6 +279,10 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
 		r, err = c.csvCall(ctx, i, sum, start.Epoch, csvRead, orchestration.RowRead, query, start.CSV.Pin)
 		if err == nil {
+			if l.V2 != nil {
+				l.classify(r, metadata, n, w.now(), IdentityScope(i))
+				return
+			}
 			m, code := verifyMeaning(r.Body, metadata, n)
 			if code == classificationPending {
 				l.Stage, l.LocalOnlyReason = liveWaiting, classificationPending
@@ -285,6 +309,9 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 		o := l.Offers[l.Checked]
 		if item.Search.excludesCSVTerm(o.CanonicalURI) || rejectedMeaning(item.Search.RejectedMeanings, o.CanonicalURI, []string{o.CanonicalURI}) {
 			l.Checked++
+			if l.V2 != nil {
+				l.V2.Incomplete = true
+			}
 			return
 		}
 		opt := TableWorkOption{TermRef: o.CanonicalURI, CandidateID: o.CandidateID, RequestID: o.RequestID}
@@ -294,7 +321,14 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 		candidate, err = w.AssessTableTarget(orchestration.WithColumnAssessment(ctx, &l.AssessmentSlot), i, sum, d, TableWorkItem{Ordinal: n, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}, opt, TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: revision, Candidate: tableWorkCandidateRef(opt), Target: target})
 		if err == nil || withoutVerdict(err) {
 			l.Checked++
+			if l.V2 != nil && l.AssessmentSlot > 0 {
+				l.V2.Renewals = max(l.V2.Renewals, l.AssessmentSlot-1)
+			}
 			l.AssessmentSlot, l.Failures = 0, 0
+			if l.V2 != nil && (err != nil || candidate.Verdict == "INSUFFICIENT_EVIDENCE" || candidate.Verdict == "FIT" && (!externalFit(candidate, n, o.ProviderID, start.CSV) || !candidate.ExpiresAt.After(w.now()))) {
+				l.V2.Incomplete = true
+				return
+			}
 			if err == nil && candidate.Verdict == "FIT" && candidate.ExpiresAt.After(w.now()) {
 				// Keep the issued card's ranked options intact. Only a scoped
 				// correction may replace them with a later alternative.
@@ -315,7 +349,15 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 		tool := "semantic.discovery.status"
 		switch l.Stage {
 		case BatchRequest:
-			m, _ := verifyMeaning(l.Meaning, metadata, n)
+			var m *verifiedMeaning
+			if v := l.V2; v != nil {
+				m, _, _, _ = readMeaningV2(l.Meaning, metadata, n)
+				if m != nil && (m.Evidence != v.Evidence || Digest(m.request(IdentityScope(i), start.CSV.Pin)) != v.SearchHash) {
+					m = nil
+				}
+			} else {
+				m, _ = verifyMeaning(l.Meaning, metadata, n)
+			}
 			if m == nil {
 				l.finish("MEANING_ORIGIN_DENIED")
 				return
@@ -338,6 +380,10 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 		if l.Stage == BatchRequest {
 			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Result: r, Err: passing(r, err)})
 			if err == nil && r.Replay && decision.State() == orchestration.Succeeded && r.ResultID != nil && liveID(r.ResultID.String()) {
+				if l.V2 != nil {
+					l.Failures = 0
+					l.V2.State = "SEARCHING"
+				}
 				l.RequestID, l.Stage, l.Meaning, l.Due = r.ResultID.String(), BatchStatus, nil, r.Observation.Due
 				return
 			}
@@ -372,6 +418,9 @@ func (p *CSVPipeline) queueLive(items []TableReviewItem, now time.Time) {
 	for n, item := range items {
 		if s := p.Columns[n]; s.eligibleLive(n, item) && s.Live == nil {
 			s.Live = &liveCatalogSearch{Started: now, Stage: liveWaiting}
+			if manifest.ExternalDiscoveryEnabled() {
+				s.Live.V2 = &liveDiscovery{State: liveWaiting, Incomplete: s.Truncated}
+			}
 		}
 	}
 }
@@ -381,6 +430,8 @@ func (s *csvColumnSearch) eligibleLive(n int, item TableReviewItem) bool {
 		return false
 	}
 	switch item.Disposition.Kind {
+	case "EXCLUDE":
+		return manifest.ExternalDiscoveryEnabled() && item.Disposition.Reason == provisionalReason
 	case "", "OPEN":
 		return true
 	case "CANDIDATE", "PUBLISHED":
@@ -393,7 +444,10 @@ func (p *CSVPipeline) nextLive(items []TableReviewItem, now time.Time, owner *CS
 	if p == nil || p.Pending() || p.Plan != nil || !manifest.LiveCatalogsEnabled() || p.LiveUntil.After(now) {
 		return -1
 	}
-	for n, item := range items {
+	// A slow owner or repeated WAIT_HUMAN must not starve higher ordinals.
+	for offset := range items {
+		n := (offset + max(0, p.LiveNext)%len(items)) % len(items)
+		item := items[n]
 		s := p.Columns[n]
 		if !s.eligibleLive(n, item) || s.Live == nil {
 			continue
@@ -409,6 +463,27 @@ func (p *CSVPipeline) nextLive(items []TableReviewItem, now time.Time, owner *CS
 			}
 		}
 		l := s.Live
+		if v := l.V2; v != nil {
+			if !manifest.ExternalDiscoveryEnabled() {
+				continue
+			}
+			if owner != nil && v.Card.ExpectedVersion > 0 && owner.OwnerVersion > v.Card.ExpectedVersion && (!v.pending() || v.Delivery.Phase != "RECONCILE_REQUIRED") && p.LiveIncidents["METADATA"].Due.After(now) {
+				continue
+			}
+			if p.LiveIncidents[l.dependency()].Due.After(now) {
+				continue
+			}
+			if v.pending() {
+				if !v.Delivery.Due.After(now) {
+					return n
+				}
+				continue
+			}
+			if l.Stage != "DONE" && !l.Due.After(now) {
+				return n
+			}
+			continue
+		}
 		switch l.Stage {
 		case "DONE":
 			// Repair old checkpoints without renewing the original budget.
@@ -443,6 +518,23 @@ func (l *liveCatalogSearch) provider(c TableCandidateRef) string {
 func (l *liveCatalogSearch) notice() string {
 	if l == nil {
 		return ""
+	}
+	if l.V2 != nil {
+		switch l.V2.State {
+		case "WAIT_HUMAN":
+			return "Scegli il significato da cercare nella scheda."
+		case "PARTIAL":
+			return "Ricerca incompleta. Le proposte locali restano disponibili."
+		case "CANDIDATE_AVAILABLE":
+			if l.V2.Delivery != nil && l.V2.Delivery.Phase == "RECORDED" {
+				return "Nuova proposta disponibile nella scheda."
+			}
+			return "Consegna della proposta in corso."
+		case "STALE":
+			return "La scheda è cambiata."
+		case "BLOCKED", "CANCELLED":
+			return "Ricerca esterna interrotta."
+		}
 	}
 	if l.Stage == "PAUSED" {
 		return "Ricerca esterna sospesa. I risultati locali restano disponibili."

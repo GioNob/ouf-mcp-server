@@ -700,3 +700,432 @@ func TestD2Terms(t *testing.T) {
 		t.Fatal("budget")
 	}
 }
+
+// The owner fixture is the serialized result of Semantic's external release
+// assessment. Keep its historical clock, including the actual binding hashes.
+func externalDocuments(t *testing.T) (csvObject, csvObject, BatchStart) {
+	t.Helper()
+	t.Setenv(manifest.LiveCatalogsSetting, "true")
+	t.Setenv(manifest.ExternalDiscoverySetting, "true")
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	f, g := previewObject(liveFixture(t, "external-v2")), previewObject(liveFixture(t, "delivery-v2"))
+	var pin CSVPin
+	if json.Unmarshal(wire255(f["metadata"]), &pin) != nil {
+		t.Fatal("pin")
+	}
+	read := g["read"].(csvObject)
+	pin.Verification = "PROFILE_VERIFIED"
+	pin.Catalog.PublicationSetID = f["inputs"].(csvObject)["catalog"].(csvObject)["publicationSetId"].(string)
+	pin.ProfileHash, _ = rowHash(f["inputs"].(csvObject)["profile"])
+	pin.Catalog.Hash, _ = rowHash(f["inputs"].(csvObject)["catalog"])
+	b := &CSVBinding{Pin: pin, ModelID: read["analysisId"].(string), ReaderRevision: new(int64(2)), Source: wire255(f["inputs"].(csvObject)["profile"])}
+	return f, g, BatchStart{ID: read["batchId"].(string), CSV: b}
+}
+
+func TestExternalV2Contract(t *testing.T) {
+	f, g, s := externalDocuments(t)
+	same := func(got, want any) {
+		t.Helper()
+		if Digest(previewObject(wire255(got))) != Digest(want) {
+			t.Fatalf("wire %s want %s", wire255(got), wire255(want))
+		}
+	}
+	query, ok := meaningReadVersion(s, 1, true)
+	if !ok {
+		t.Fatal("no read")
+	}
+	same(query, g["read"])
+	if h, err := rowHash(g["batchBasis"]); err != nil || h != "sha256:"+s.ID {
+		t.Fatal("batch")
+	}
+	r := CSVRevision{Revision: 2, Reading: &CSVReading{}, Delivery: CSVReceived, MeaningOffers: &CSVMeaningOffers{Columns: make([]meaningColumn, 2)}}
+	r.BasisHash, _ = rowHash(g["originBasis"])
+	if err := r.readTargets(wire255(g["targets"]), "CHANGES_REQUESTED", 8); err != nil {
+		t.Fatal(err)
+	}
+	raw := wire255(f["metadata"])
+	m, state, _, _ := readMeaningV2(raw, s, 1)
+	if m == nil || state != "ALLOWED" {
+		t.Fatal(state)
+	}
+	same(m.request(Scope{}, s.CSV.Pin), g["request"])
+	if v, _ := verifyMeaning(raw, s, 1); v != nil {
+		t.Fatal("downgrade")
+	}
+	for key, want := range map[string]string{"human": "WAIT_HUMAN", "classification": liveWaiting, "local": "LOCAL_ONLY", "metadata": "ALLOWED"} {
+		doc := g[key].(csvObject)
+		if _, got, _, _ := readMeaningV2(wire255(doc), s, 1); got != want {
+			t.Fatal(key, got)
+		}
+		for k := range doc {
+			bad := previewObject(wire255(doc))
+			delete(bad, k)
+			if _, got, _, _ := readMeaningV2(wire255(bad), s, 1); got != "BLOCKED" {
+				t.Fatal("missing", k)
+			}
+		}
+		for _, extra := range []string{`"state":"ALLOWED",`, `"text":"private",`, `"SAMPLE":null,`} {
+			if _, got, _, _ := readMeaningV2([]byte("{"+extra+string(wire255(doc)[1:])), s, 1); got != "BLOCKED" {
+				t.Fatal("open response")
+			}
+		}
+	}
+	var in TableAssessInput
+	if json.Unmarshal(wire255(f["assessment"]), &in) != nil {
+		t.Fatal("assessment")
+	}
+	opt := TableWorkOption{TermRef: in.Target.Path[0], CandidateID: in.Candidate.CandidateID, RequestID: in.Candidate.RequestID}
+	args, tc, err := s.CSV.assessment(in, opt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(args, f["assessment"])
+	same(tc, f["tableContext"])
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	c := TableCandidate{Origin: in.Candidate, TermRef: opt.TermRef, Path: in.Target.Path, SubjectRef: in.Target.SubjectRef, Transform: in.Target.Transform}
+	if !c.decodeAssessment(wire255(f["assessmentResponse"]), s.CSV, 1, "", nil, now) || !externalFit(c, 1, "catalog-a", s.CSV) || externalFit(c, 1, "catalog-b", s.CSV) {
+		t.Fatal("provider evidence")
+	}
+	card := liveCard{Revision: 2, ExpectedVersion: 7, ConfigurationHash: g["delivery"].(csvObject)["discoveryUpdate"].(csvObject)["configurationHash"].(string), ChallengeID: "00000000-0000-4000-8000-000000000006", PublicationSetID: s.CSV.Pin.Catalog.PublicationSetID}
+	if hash, _ := rowHash(g["config"]); hash != card.ConfigurationHash {
+		t.Fatal("configuration")
+	}
+	l := &liveCatalogSearch{Stage: BatchStatus, RequestID: in.Candidate.RequestID, V2: &liveDiscovery{Card: card, Evidence: m.Evidence, Sequence: 3}}
+	if !l.observe(wire255(f["waiting"]), now) || l.Due.Before(now.Add(time.Minute)) || l.V2.State != "RETRY_WAIT" {
+		t.Fatal("wait")
+	}
+	if !l.observe(wire255(f["page"]), now) || !l.candidates(wire255(f["page"])) {
+		t.Fatal("page")
+	}
+	l.Checked = 1
+	l.Proposal = &csvCatalogFit{Candidate: c}
+	l.finish("")
+	key := g["delivery"].(csvObject)["commandKey"].(string)
+	if !l.prepareDelivery(s, key) {
+		t.Fatal("delivery")
+	}
+	d := l.V2.Delivery
+	same(d.Arguments, g["delivery"])
+	same(d.query(s), g["reconcile"])
+	d.Phase = "RECONCILE_REQUIRED"
+	bad := previewObject(wire255(g["recorded"]))
+	bad["sequence"] = 5
+	if d.accept(wire255(bad), true) || d.accept(wire255(csvObject{"status": "UNKNOWN", "requestHash": d.RequestHash}), true) || d.Phase != "RECONCILE_REQUIRED" {
+		t.Fatal("unscoped reconciliation")
+	}
+	retry := *d
+	if !retry.accept(wire255(g["unknown"]), true) || retry.Phase != "PREPARED" || retry.CommandKey != key {
+		t.Fatal("owner absence")
+	}
+	if !d.accept(wire255(g["recorded"]), true) || d.Phase != "RECORDED" {
+		t.Fatal("lost response")
+	}
+	l.Proposal = nil
+	l.V2.State = "NO_MATCH"
+	if !l.prepareDelivery(s, uuid.NewString()) {
+		t.Fatal("no match")
+	}
+	same(l.V2.Delivery.Arguments["discoveryUpdate"], g["noMatch"])
+}
+
+func TestExternalV2PartialAndPressure(t *testing.T) {
+	f, _, _ := externalDocuments(t)
+	now := time.Now().UTC()
+	for _, k := range []string{"missingProviderIds", "nextCursor", "truncated", "candidateCount", "catalogWaits", "hasMore"} {
+		page := previewObject(wire255(f["page"]))
+		page[k] = map[string]any{"missingProviderIds": []string{"catalog-a"}, "nextCursor": "page2", "truncated": true, "candidateCount": 2, "catalogWaits": map[string]string{"catalog-a": "private"}, "hasMore": true}[k]
+		l := &liveCatalogSearch{RequestID: page["requestId"].(string), Stage: BatchCandidates, V2: &liveDiscovery{}}
+		if l.candidates(wire255(page)) && l.Stage == TableAssess {
+			l.finish("")
+			if l.V2.State == "NO_MATCH" {
+				t.Fatal("partial", k)
+			}
+		}
+	}
+	p := &CSVPipeline{Stage: 8, Columns: map[int]*csvColumnSearch{}}
+	items := make([]TableReviewItem, 512)
+	for n := range items {
+		items[n].Ordinal = n
+		p.Columns[n] = &csvColumnSearch{Stage: 8}
+	}
+	p.queueLive(items, now.Add(-48*time.Hour))
+	l := p.Columns[0].Live
+	l.Attempts = 256
+	l.refusal(orchestration.Result{Observation: orchestration.OwnerObservation{Status: 503, Due: now.Add(time.Hour)}}, ErrUnavailable, now)
+	p.trackLive(0, "METADATA", l, now)
+	p = restartPipeline(t, p)
+	p.queueLive(items, now)
+	if p.nextLive(items, now, nil) != -1 || len(p.LiveIncidents) != 1 || p.Columns[0].Live.Attempts != 256 || p.Columns[0].Live.Stage == "PAUSED" {
+		t.Fatal("restart multiplied retries")
+	}
+	if p.LiveIncidents["METADATA"].Affected != len(items) {
+		t.Fatal("impact")
+	}
+	if p.nextLive(items, now.Add(2*time.Hour), nil) < 0 {
+		t.Fatal("D-155 did not resume")
+	}
+}
+func TestExternalV2HumanAndTargets(t *testing.T) {
+	_, _, _ = externalDocuments(t)
+	now := time.Now()
+	items := []TableReviewItem{{Ordinal: 0}, {Ordinal: 1}}
+	p := &CSVPipeline{Stage: 8, Columns: map[int]*csvColumnSearch{0: {Stage: 8}, 1: {Stage: 8}}}
+	p.queueLive(items, now)
+	owner := &CSVRevision{MeaningOffers: &CSVMeaningOffers{Columns: []meaningColumn{{Use: "VALUE", State: "EMPTY"}, {Use: "VALUE"}}}, MeaningReview: &CSVMeaningProgress{Total: 2, Confirmed: 1}, Meaning: &csvMeaningHistory{Columns: []meaningSelection{{Ordinal: new(1), Action: "SELECT", Open: new(true)}}}}
+	if p.nextLive(items, now, owner) != 0 {
+		t.Fatal("empty blocked by other choices")
+	}
+	owner.Meaning.Columns = append(owner.Meaning.Columns, meaningSelection{Ordinal: new(0), Action: "EXCLUDE", Open: new(false)})
+	if p.nextLive(items, now, owner) == 0 {
+		t.Fatal("human excluded")
+	}
+	t.Setenv(manifest.ExternalDiscoverySetting, "false")
+	if p.nextLive(items, now, nil) != -1 {
+		t.Fatal("V2 fell back to V1")
+	}
+}
+
+func TestExternalV2DelegatedDelivery(t *testing.T) {
+	for _, mode := range []string{"recorded", "response lost", "stale", "empty", "partial save", "not received", "legacy receipt"} {
+		t.Run(mode, func(t *testing.T) {
+			f, g, _ := externalDocuments(t)
+			c, base, i, ctx, bridge := columnRun(t, 3)
+			st := &liveDraftStore{pipelineStore: base}
+			c.Store = st
+			d := &st.draft
+			b := d.Start.CSV
+			src := previewObject(b.Source)
+			b.Pin.SourceID = liveStart(t).CSV.Pin.SourceID
+			b.MeaningReview, b.Pin.AccessPolicyRef = true, csvAccessPolicy
+			src["sourceId"] = b.Pin.SourceID
+			b.Source, _ = json.Marshal(src)
+			b.Pin.ProfileHash, _ = rowHash(src)
+			i.Scopes = append(i.Scopes, csvRead, csvReview, "ouf.semantic.discovery.status", "ouf.semantic.discovery.candidates")
+			d.Start.Authority = BatchAuthorityBinding(i)
+			d.CSVState = "IN_REVIEW"
+			p := newPipeline(*d, time.Now())
+			p.Stage = 8
+			d.RowClass.Pipeline = p
+			for n := range st.items {
+				st.items[n].Disposition = TableDisposition{Kind: "OPEN", ReasonCode: NoFitCandidate}
+				p.Columns[n] = &csvColumnSearch{Stage: 8, Reached: 4}
+			}
+			st.items[2].Disposition = TableDisposition{Kind: "CANDIDATE", ReasonCode: CSVMeaningChosen}
+			p.queueLive(st.items, time.Now())
+			owner := &CSVRevision{State: "IN_REVIEW", Revision: 2, Serial: 4, OwnerVersion: 7, Receipt: "verified", ReviewEnd: time.Now().Add(time.Hour)}
+			owner.MeaningOffers = &CSVMeaningOffers{Contract: meaningContract, PublicationSetID: b.Pin.Catalog.PublicationSetID, RuleVersion: b.Pin.SearchVersion(), RowClassRef: p.Root, Columns: []meaningColumn{{Ordinal: 0, Use: "KEY"}, {Ordinal: 1, Use: "VALUE", State: "EMPTY"}, {Ordinal: 2, Use: "VALUE"}}}
+			owner.MeaningReview = &CSVMeaningProgress{Total: 3, Confirmed: 1}
+			owner.MeaningOffersHash, _ = meaningHash(owner.MeaningOffers)
+			owner.Basis = wire255(csvObject{"revision": 2})
+			owner.BasisHash, _ = rowHash(previewObject(owner.Basis))
+			st.rev = owner
+			before, revision, choices := Digest(owner), d.Revision, Digest(st.items)
+			doc := g["metadata"].(csvObject)
+			doc["tenant"], doc["sourceId"], doc["practiceRef"], doc["assetId"], doc["unitProfileRef"] = b.Pin.Tenant, b.Pin.SourceID, b.Pin.PracticeRef, b.Pin.AssetID, previewObject(wire255(b.Pin.Unit))
+			delete(doc, "evidenceHash")
+			doc["evidenceHash"], _ = rowHash(doc)
+			challenge := uuid.NewString()
+			var saved csvObject
+			var states []string
+			var hash string
+			posts, reads, searches, metadataReads := 0, 0, 0, 0
+			bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				args := previewObject(r.Arguments)
+				switch r.CapabilityID {
+				case csvRead:
+					if r.RowOperation == 0 {
+						return liveResponse(csvObject{"sourceId": b.Pin.SourceID, "onboardingVersionId": b.Pin.PracticeRef, "state": "IN_REVIEW", "version": owner.OwnerVersion, "lockVersion": owner.OwnerVersion, "profileHash": b.Pin.ProfileHash, "revision": 2, "basisHash": owner.BasisHash, "meaningReview": owner.MeaningReview, "receiptRef": owner.Receipt, "challengeStatus": "CREATED", "challengeId": challenge, "configurationHash": owner.BasisHash, "humanReviewPending": true, "expiresAt": owner.ReviewEnd, "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
+					}
+					if r.RowOperation == orchestration.RowReconcile {
+						reads++
+						if args["requestHash"] != hash || args["commandKey"] != saved["commandKey"] {
+							t.Fatal("unbound reconciliation")
+						}
+						if mode == "legacy receipt" {
+							return liveResponse(csvObject{"state": "UNKNOWN"}), nil
+						}
+						if mode == "not received" {
+							return liveResponse(csvObject{"contract": discoveryContract, "state": "UNKNOWN", "commandKey": args["commandKey"], "requestHash": hash}), nil
+						}
+						return liveResponse(saved), nil
+					}
+					metadataReads++
+					if args["view"] != "MEANING_METADATA_V2" || args["ordinal"] != json.Number("1") {
+						t.Fatal("selector", args)
+					}
+					return liveResponse(doc), nil
+				case "ouf.semantic.discovery":
+					searches++
+					if args["intent"] != "colore" || len(args) != 7 {
+						t.Fatal("projection")
+					}
+					return liveResponse(f["waiting"]), nil
+				case "ouf.semantic.discovery.status":
+					return liveResponse(csvObject{"requestId": args["requestId"], "state": "SUCCEEDED", "recoveryState": "ACTIVE", "candidateCount": map[bool]int{true: 0, false: 1}[mode == "empty"]}), nil
+				case "ouf.semantic.discovery.candidates":
+					page := f["page"].(csvObject)
+					if mode == "empty" {
+						page["candidateCount"] = 0
+						page["candidates"] = []any{}
+						page["adoptableCandidateIds"] = []any{}
+					}
+					return liveResponse(page), nil
+				case "ouf.semantic.discovery.assess":
+					fit := f["assessmentResponse"].(csvObject)
+					fit["expiresAt"] = time.Now().UTC().Add(time.Hour)
+					root := fit["terms"].([]any)[0].(csvObject)
+					root["semanticId"] = p.Root
+					root["published"].(csvObject)["semanticId"] = p.Root
+					root["published"].(csvObject)["publicationSetId"] = b.Pin.Catalog.PublicationSetID
+					if mode == "stale" {
+						challenge = uuid.NewString()
+					} else if mode == "partial save" {
+						owner.OwnerVersion++
+						owner.Serial++
+						owner.MeaningReview.Confirmed++
+						before = Digest(owner)
+					}
+					return liveResponse(fit), nil
+				case csvReview:
+					update := args["discoveryUpdate"].(csvObject)
+					states = append(states, update["state"].(string))
+					if update["challengeId"] != challenge || args["basis"] != nil || len(args) != 6 {
+						t.Fatal("card changed")
+					}
+					saved = previewObject(wire255(g["recorded"]))
+					saved["commandKey"], saved["sequence"], saved["practiceVersion"] = args["commandKey"], update["sequence"], args["expectedVersion"]
+					if update["state"] != "CANDIDATE_AVAILABLE" {
+						delete(saved, "offerId")
+					}
+					if update["state"] == "CANDIDATE_AVAILABLE" || update["state"] == "NO_MATCH" {
+						posts++
+						if mode == "partial save" && (metadataReads != 2 || args["expectedVersion"] != json.Number("8")) {
+							t.Fatal("unverified new version")
+						}
+						previous := hash
+						hash, _ = mutationHash("PROPOSE", args)
+						if posts > 1 && (reads != 1 || previous != hash) {
+							t.Fatal("retry without scoped absence or changed key")
+						}
+						if mode == "not received" && posts == 1 || mode == "response lost" || mode == "legacy receipt" {
+							return orchestration.GatewayResponse{Status: 504}, nil
+						}
+					}
+					return liveResponse(saved), nil
+				}
+				t.Fatal("unexpected", r.CapabilityID)
+				return orchestration.GatewayResponse{}, ErrProfile
+			}
+			sum, _ := c.Manifest.Checksum()
+			for range 14 {
+				d.RowClass.Pipeline = restartPipeline(t, d.RowClass.Pipeline)
+				l := d.RowClass.Pipeline.Columns[1].Live
+				l.Due = time.Time{}
+				if v := l.V2; v != nil && v.Delivery != nil {
+					v.Delivery.Due = time.Time{}
+					for k, incident := range d.RowClass.Pipeline.LiveIncidents {
+						incident.Due = time.Time{}
+						d.RowClass.Pipeline.LiveIncidents[k] = incident
+					}
+				}
+				if _, err := c.followTargets(ctx, i, sum, *d, st.items, *owner); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l := d.RowClass.Pipeline.Columns[1].Live
+			if len(states) < 3 || strings.Join(states[:3], ",") != "QUEUED,RETRY_WAIT,SEARCHING" {
+				t.Fatal("missing progress", states)
+			}
+			if before != Digest(owner) || d.Revision != revision || choices != Digest(st.items) || searches != 1 {
+				t.Fatal("changed the review", searches)
+			}
+			if mode == "stale" {
+				if posts != 0 || l.V2.State != "STALE" {
+					t.Fatal("transplant", posts, l.V2.State)
+				}
+				return
+			}
+			if mode == "legacy receipt" {
+				if posts != 1 || reads != 1 || l.V2.State != "BLOCKED" {
+					t.Fatal("unscoped receipt", posts, reads, l.V2.State)
+				}
+				return
+			}
+			if posts != map[bool]int{true: 2, false: 1}[mode == "not received"] || l.V2.Delivery == nil || l.V2.Delivery.Phase != "RECORDED" || mode == "response lost" && reads != 1 || mode == "empty" && l.V2.State != "NO_MATCH" {
+				t.Fatalf("posts=%d reads=%d search=%+v v2=%+v", posts, reads, l, l.V2)
+			}
+		})
+	}
+}
+
+func TestExternalV2WaitPollAndRevoke(t *testing.T) {
+	_, g, start := externalDocuments(t)
+	now := time.Now().UTC()
+	for _, key := range []string{"classification", "human", "local"} {
+		card := liveCard{Revision: 2, ExpectedVersion: 7, ChallengeID: g["config"].(csvObject)["challengeId"].(string), PublicationSetID: start.CSV.Pin.Catalog.PublicationSetID}
+		card.ConfigurationHash, _ = rowHash(g["config"])
+		l := liveCatalogSearch{Stage: liveWaiting, V2: &liveDiscovery{Card: card}, Started: now.Add(-72 * time.Hour), Attempts: 170}
+		l.classify(orchestration.Result{Body: wire255(g[key])}, start, 1, now, Scope{})
+		if l.prepareDelivery(start, "") || l.Meaning != nil || l.V2.Evidence.OperationID != "" {
+			t.Fatal("invented operation", key)
+		}
+		if key == "local" {
+			if l.Stage != "DONE" || l.V2.State != "LOCAL_ONLY" {
+				t.Fatal("denial")
+			}
+			continue
+		}
+		if l.Due.Before(now.Add(15*time.Second)) || l.exhausted(now) || l.Stage != liveWaiting {
+			t.Fatal("lost wait")
+		}
+		l.classify(orchestration.Result{Body: wire255(g["metadata"])}, start, 1, l.Due, Scope{})
+		if !l.prepareDelivery(start, "") || l.Stage != BatchRequest || l.V2.State != "QUEUED" {
+			t.Fatal("missing admission")
+		}
+		l.refusal(orchestration.Result{Observation: orchestration.OwnerObservation{Status: 403}}, nil, now)
+		if l.Stage != "DONE" || l.V2.pending() {
+			t.Fatal("revocation left a dispatch")
+		}
+	}
+}
+func TestExternalV2IncompleteEvidence(t *testing.T) {
+	f, _, _ := externalDocuments(t)
+	now := time.Now()
+	for _, field := range []string{"completedCandidateCount", "reasonCode", "excludedCandidates"} {
+		l := &liveCatalogSearch{Stage: BatchStatus, RequestID: f["page"].(csvObject)["requestId"].(string), V2: &liveDiscovery{}}
+		state := previewObject(wire255(f["page"]))
+		state[field] = map[string]any{"completedCandidateCount": 2, "reasonCode": "SEARCH_INCOMPLETE", "excludedCandidates": map[string]int{"CANDIDATE_RDF_BOUND": 1}}[field]
+		if !l.observe(wire255(state), now) || !l.candidates(wire255(f["page"])) {
+			t.Fatal("page", field)
+		}
+		l.Checked = len(l.Offers)
+		l.finish("")
+		if l.V2.State != "PARTIAL" {
+			t.Fatal("unproven completion", field)
+		}
+	}
+}
+
+func TestExternalV2SharedProviderWait(t *testing.T) {
+	f, _, _ := externalDocuments(t)
+	items := make([]TableReviewItem, 512)
+	p := &CSVPipeline{Stage: 8, Columns: map[int]*csvColumnSearch{}}
+	now := time.Now()
+	for n := range items {
+		items[n].Ordinal = n
+		p.Columns[n] = &csvColumnSearch{Stage: 8, Live: &liveCatalogSearch{Stage: BatchStatus, V2: &liveDiscovery{State: "RETRY_WAIT", Missing: []string{"catalog-a"}}}}
+	}
+	l := p.Columns[0].Live
+	if !l.observe(wire255(f["waiting"]), now) {
+		t.Fatal("status")
+	}
+	p.trackLive(0, "STATUS", l, now)
+	p = restartPipeline(t, p)
+	if p.nextLive(items, now, nil) != -1 || len(p.LiveIncidents) != 1 {
+		t.Fatal("synchronized provider polls")
+	}
+	p.Columns[4].Live.V2.Missing = []string{"catalog-b"}
+	if p.nextLive(items, now, nil) != 4 {
+		t.Fatal("unrelated provider delayed")
+	}
+}

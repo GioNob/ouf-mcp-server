@@ -122,6 +122,18 @@ func TestTargetWorkerDelivery(t *testing.T) {
 			if probes != map[string]int{"current": 0, "successor": 2, "selective": len(o.store.items)}[mode] || o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
 				t.Fatalf("delivery: %d %s %d %d probes=%d", o.proposals, got.State, got.Revision, len(o.paths), probes)
 			}
+			carried := *got
+			progress := CSVMeaningProgress{Total: len(got.MeaningOffers.Columns), Confirmed: 1}
+			if err := carried.matchReview(o.store.draft.Start.CSV.Pin, nil, nil, nil, wire255(progress), got.Revision, got.OwnerVersion, got.BasisHash); err != nil || carried.MeaningReview.Confirmed != 1 || carried.Meaning != nil {
+				t.Fatal("owner carry", err)
+			}
+			if !got.TargetOrigin.answersTargets(carried) {
+				t.Fatal("owner kept a compatible choice")
+			}
+			carried.MeaningReview.Confirmed = carried.MeaningReview.Total + 1
+			if got.TargetOrigin.answersTargets(carried) {
+				t.Fatal("invalid progress")
+			}
 			if mode == "selective" && w.Store.(*targetRenewStore).reused != 1 {
 				t.Fatal("prova attestata persa")
 			}
@@ -351,6 +363,18 @@ func TestTargetSearchCompleteness(t *testing.T) {
 	hint := func() string { return d.meaningHint(offers, []TableReviewItem{item}) }
 	if hint() != "CAPACITY" {
 		t.Fatal("complete search", hint())
+	}
+	s.Live = &liveCatalogSearch{V2: &liveDiscovery{State: "PARTIAL"}}
+	if hint() != "INCOMPLETE" {
+		t.Fatal("partial discovery suggested creation")
+	}
+	s.Live.V2.State = "NO_MATCH"
+	if hint() != "INCOMPLETE" {
+		t.Fatal("unreceived completion")
+	}
+	s.Live.V2.Delivery = &liveDelivery{State: "NO_MATCH", Phase: "RECORDED"}
+	if hint() != "CAPACITY" {
+		t.Fatal("recorded completion")
 	}
 	s.Truncated = true
 	if hint() != "INCOMPLETE" {

@@ -308,7 +308,7 @@ func (r CSVRevision) ValidTargetProposal(d TableDraft, next CSVRevision) bool {
 }
 
 func (r CSVRevision) answersTargets(next CSVRevision) bool {
-	if r.MeaningTargets == nil || next.RefreshedBy != r.MeaningTargets.RequestID || next.MeaningOffers == nil || next.MeaningOffers.PublicationSetID != r.MeaningTargets.PublicationSetID || next.MeaningReview == nil || next.MeaningReview.Confirmed != 0 || next.MeaningReview.Settled {
+	if r.MeaningTargets == nil || next.RefreshedBy != r.MeaningTargets.RequestID || next.MeaningOffers == nil || next.MeaningOffers.PublicationSetID != r.MeaningTargets.PublicationSetID || next.MeaningReview == nil || !next.MeaningReview.Valid() || next.MeaningReview.Total != len(next.MeaningOffers.Columns) || next.MeaningReview.Settled {
 		return false
 	}
 	for _, col := range r.MeaningTargets.Columns {

@@ -17,7 +17,7 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 }
 
 // SaveCSVLive fences the private cursor separately from the visible draft.
-// An owner observation authorizes adding a draft alternative only. It never
+// V2 stores result, outbox and receipt together in the private pipeline. It never
 // changes csv_row_revision, the issued challenge or its selections.
 func (s *Store) SaveCSVLive(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, owner *analysis.CSVRevision, ordinals []int) error {
 	if owner == nil || owner.State != "IN_REVIEW" {
@@ -53,7 +53,7 @@ func (s *Store) saveMeanings(ctx context.Context, scope analysis.Scope, sum stri
 		if e != nil {
 			return e
 		}
-		if current == nil || (current.State != "IN_REVIEW" || current.Serial != owner.Serial || current.Revision != owner.Revision || current.OwnerVersion != owner.OwnerVersion || current.Closed() || !time.Now().Before(owner.ReviewEnd)) {
+		if current == nil || (current.State != "IN_REVIEW" || current.Serial != owner.Serial || current.Revision != owner.Revision || current.OwnerVersion != owner.OwnerVersion || current.Receipt != owner.Receipt || current.BasisHash != owner.BasisHash || current.MeaningOffersHash != owner.MeaningOffersHash || current.Closed() || !time.Now().Before(owner.ReviewEnd)) {
 			return analysis.ErrConflict
 		}
 		if len(ordinals) == 0 {

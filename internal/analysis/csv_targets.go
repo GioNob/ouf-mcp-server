@@ -79,7 +79,7 @@ func (d TableDraft) meaningHint(offers *CSVMeaningOffers, items []TableReviewIte
 		if s == nil || len(col.Options) > 0 && !s.onlyGenericFits() {
 			continue
 		}
-		if !col.Complete || s.Truncated {
+		if s.Live != nil && s.Live.V2 != nil && !s.Live.V2.noMatchRecorded() || !col.Complete || s.Truncated {
 			return "INCOMPLETE"
 		}
 		if items[n].Search.RequestID == "" || !s.RowChecked || s.Batch == nil || s.Batch.Result == nil || !s.Batch.Result.Complete || s.Batch.Result.More {

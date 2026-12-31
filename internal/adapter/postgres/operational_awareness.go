@@ -95,7 +95,15 @@ with plans as (
  where since is not null and (attempts>=128 or since<=transaction_timestamp()-interval '24 hours')
  group by code
 )
-select 'mcp:'||code,'DEPENDENCY_WAIT',code,since from slow`
+select 'mcp:'||code,'DEPENDENCY_WAIT',code,since from slow
+ union all
+ select 'mcp:'||(incident->>'ID'),'DEPENDENCY_WAIT','CSV_DISCOVERY_WAIT',(incident->>'Since')::timestamptz
+ from plans p join ouf_mcp.analysis_table_draft d using(analysis_id)
+ cross join lateral (select checkpoint from ouf_mcp.csv_row_revision where analysis_id=d.analysis_id order by revision desc limit 1) r
+ cross join lateral jsonb_each(d.row_class#>'{pipeline,LiveIncidents}') live(dependency,incident)
+ where d.phase='DRAFT' and d.reason_code='' and r.checkpoint->>'State'='IN_REVIEW'
+ and coalesce(r.checkpoint#>>'{Continuation,terminal}','false')<>'true'
+ and incident ? 'ID' and incident ? 'Since'`
 
 func (s *Store) SystemStatus(ctx context.Context, identity orchestration.Identity) ([]byte, error) {
 	if identity.TenantID == "" {

@@ -44,6 +44,30 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 		}
 		s := p.Columns[n]
 		l := s.Live
+		var refresh *liveCard
+		if v := l.V2; v != nil {
+			card, valid := owner.liveCard(b.Pin)
+			if !valid {
+				return worked, nil
+			}
+			prior := v.Card
+			prior.ExpectedVersion = card.ExpectedVersion
+			switch {
+			case v.Card == (liveCard{}):
+				v.Card = card
+			case prior != card || card.ExpectedVersion < v.Card.ExpectedVersion:
+				l.stopDelivery("DISCOVERY_CARD_STALE")
+				return true, save(nil)
+			case card.ExpectedVersion > v.Card.ExpectedVersion:
+				// Partial HUMAN saves advance the practice without replacing the
+				// challenge. Resolve an uncertain dispatch at its original version.
+				if v.Evidence.OperationID == "" {
+					v.Card = card
+				} else if !v.pending() || v.Delivery.Phase != "RECONCILE_REQUIRED" {
+					refresh = &card
+				}
+			}
+		}
 		if l.Stage == "DONE" && l.LocalOnlyReason == classificationPending {
 			l.Stage, l.LocalOnlyReason = liveWaiting, ""
 		}
@@ -57,11 +81,28 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 			return true, save(nil)
 		}
 		l.ModelRevision = owner.Revision
-		cut := minTime(minTime(end, until.Add(csvAdvanceGrace)), l.Started.Add(batchBudget))
+		cut := minTime(end, until.Add(csvAdvanceGrace))
+		if l.V2 == nil {
+			cut = minTime(cut, l.Started.Add(batchBudget))
+		}
 		call, cancel := context.WithDeadline(orchestration.WithColumnSearchRetry(ctx), cut)
 
 		// Reserve the attempt before dispatch. A crash retains that charge and
 		// the exact request. Expiry allows another worker to take over by CAS.
+		dependency := l.dependency()
+		if refresh != nil {
+			dependency = "METADATA"
+		}
+		delivering := l.V2.pending() && refresh == nil
+		lookup := false
+		if delivering {
+			out := l.V2.Delivery
+			lookup = out.Phase == "RECONCILE_REQUIRED"
+			if !lookup {
+				out.Phase = "RECONCILE_REQUIRED"
+				out.Dispatches++
+			}
+		}
 		attempt := *l
 		l.Attempts++
 		p.LiveUntil = cut.UTC()
@@ -76,17 +117,49 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 		if err := c.csvAuthority(call, i, d.Start); err != nil {
 			attempt.Attempts++
 			attempt.refusal(orchestration.Result{}, err, w.now())
+			if delivering {
+				if attempt.V2.State != "RETRY_WAIT" {
+					attempt.stopDelivery(attempt.LocalOnlyReason)
+				} else {
+					out := attempt.V2.Delivery
+					if !lookup {
+						out.Phase = "PREPARED"
+					}
+					out.Failures++
+					out.Due = attempt.Due
+					attempt.V2.State = out.State
+				}
+			}
+		} else if refresh != nil {
+			attempt.Attempts++
+			attempt.revalidate(call, c, i, sum, d.Start, n, *refresh)
+		} else if delivering {
+			attempt.Attempts++
+			attempt.deliver(call, c, i, sum, d.Start, lookup)
 		} else {
 			attempt.step(call, w, i, sum, d, items[n], s, p.Journal.AssessmentRevision)
 		}
 		cancel()
-		if !time.Now().Before(cut) && attempt.Proposal != nil {
+		if !time.Now().Before(cut) && (attempt.Proposal != nil || attempt.V2 != nil) {
 			return worked, ErrConflict
 		}
 		s.Live = &attempt
 		p.LiveUntil = time.Time{}
 		worked = true
-		if attempt.Proposal != nil {
+		if attempt.V2 != nil {
+			p.LiveNext = (n + 1) % len(items)
+			if !delivering || attempt.V2.Delivery != nil {
+				p.trackLive(n, dependency, &attempt, w.now())
+			}
+			// Persist the result and dispatch together. Return to the delegated
+			// observer for a fresh challenge and HUMAN choices before each send.
+			if refresh != nil || !delivering && attempt.prepareDelivery(d.Start, "") {
+				if attempt.V2.pending() {
+					p.LiveNext = n
+				}
+				return true, save(nil)
+			}
+		} else if attempt.Proposal != nil {
 			offer := *s
 			offer.Fits = append(slices.Clone(s.Fits), *attempt.Proposal)
 			d.Items = []TableItem{{Ordinal: n, Disposition: offer.disposition(items[n])}}

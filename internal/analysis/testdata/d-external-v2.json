@@ -1,0 +1,341 @@
+{
+  "inputs": {
+    "schema": [
+      "TABLE",
+      ",",
+      [
+        "id",
+        "c"
+      ]
+    ],
+    "profile": {
+      "sourceId": "csv-00000000-0000-4000-8000-000000000001",
+      "mode": "CSV",
+      "schemaVersion": "1",
+      "unitProfileRef": {
+        "profileId": "00000000-0000-4000-8000-000000000005",
+        "profileVersion": 1,
+        "unitRef": "table:0",
+        "schemaHash": "sha256:6222c1175a5941de44982392edfe8304b490f07cfe6b5721aa90b21076bb8cb1"
+      },
+      "projection": {
+        "encoding": "UTF-8",
+        "delimiter": ",",
+        "quote": "\"",
+        "header": [
+          "id",
+          "c"
+        ],
+        "columns": {
+          "id": {
+            "type": "string"
+          },
+          "c": {
+            "type": "string"
+          }
+        }
+      },
+      "schemaHash": "sha256:e0f4736d6446caf1ce11598fd9bd2e1769b1f3950da376b78f203720a531991f"
+    },
+    "catalog": {
+      "version": "1",
+      "publicationSetId": "00000000-0000-4000-8000-000000000042",
+      "members": [
+        {
+          "semanticId": "https://v.invalid/ns/Oggetto",
+          "revisionId": "00000000-0000-4000-8000-000000000041"
+        }
+      ]
+    },
+    "keyBasis": [
+      {
+        "operationId": "00000000-0000-4000-8000-000000000010",
+        "classificationGeneration": 3
+      },
+      {
+        "meaningTerms": [
+          "colore"
+        ],
+        "classTerms": [
+          "oggetto"
+        ]
+      },
+      "PROPERTY"
+    ],
+    "analysisBasis": [
+      "00000000-0000-4000-8000-000000000004",
+      {
+        "profileId": "00000000-0000-4000-8000-000000000005",
+        "profileVersion": 1,
+        "unitRef": "table:0",
+        "schemaHash": "sha256:6222c1175a5941de44982392edfe8304b490f07cfe6b5721aa90b21076bb8cb1"
+      }
+    ]
+  },
+  "metadata": {
+    "contract": "MeaningMetadataV2",
+    "state": "ALLOWED",
+    "tenant": "t1",
+    "sourceId": "csv-00000000-0000-4000-8000-000000000001",
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "assetId": "00000000-0000-4000-8000-000000000004",
+    "unitProfileRef": {
+      "profileId": "00000000-0000-4000-8000-000000000005",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:6222c1175a5941de44982392edfe8304b490f07cfe6b5721aa90b21076bb8cb1"
+    },
+    "revision": 2,
+    "ordinal": 1,
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "classificationGeneration": 3,
+    "policyVersion": "CSV_DISCOVERY_POLICY_V2",
+    "lexiconVersion": "2026-12-01",
+    "field": "APPROVED_LEXICON_TERM",
+    "meaningTerms": [
+      "colore"
+    ],
+    "classTerms": [
+      "oggetto"
+    ],
+    "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202"
+  },
+  "request": {
+    "requestedArtifactType": "PROPERTY",
+    "intent": "colore",
+    "preferredLanguages": [
+      "it"
+    ],
+    "idempotencyKey": "batch:72ea0851f5368a189acfa2830298b7d080cc560abb3dbdef12951013e86c2f8d",
+    "meaningTerms": [
+      "colore"
+    ],
+    "classTerms": [
+      "oggetto"
+    ]
+  },
+  "receipt": {
+    "termsOrigin": "MCP_ONBOARDING_METADATA_V2",
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "classificationGeneration": 3,
+    "searchPolicy": "CSV_D235_RESIDUAL_V1",
+    "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202"
+  },
+  "projection": {
+    "meaningTerms": [
+      "colore"
+    ],
+    "classTerms": [
+      "oggetto"
+    ],
+    "preferredLanguages": [
+      "it"
+    ]
+  },
+  "statusRequest": {
+    "requestId": "00000000-0000-4000-8000-000000000032"
+  },
+  "pageRequest": {
+    "requestId": "00000000-0000-4000-8000-000000000032",
+    "includeState": true,
+    "projection": "COMPACT",
+    "limit": 16
+  },
+  "assessment": {
+    "analysisId": "d6e09ddd7ae2ea01bf4d6e80a8329b4eebe0674e7c9d748da4a872d04aa40959",
+    "expectedRevision": 4,
+    "candidate": {
+      "requestId": "00000000-0000-4000-8000-000000000032",
+      "candidateId": "00000000-0000-4000-8000-000000000036"
+    },
+    "target": {
+      "ordinal": 1,
+      "subjectRef": "https://v.invalid/ns/Oggetto",
+      "path": [
+        "https://v.invalid/ns/colore"
+      ],
+      "transform": {
+        "id": "IDENTITY",
+        "version": 1,
+        "args": {}
+      }
+    }
+  },
+  "tableContext": {
+    "profile": {
+      "profileId": "00000000-0000-4000-8000-000000000005",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "6222c1175a5941de44982392edfe8304b490f07cfe6b5721aa90b21076bb8cb1",
+      "profileDigest": "33bcf6c59659a670333996973d9d237bd29cc9031557077fc9e7a6899d4cf012"
+    },
+    "catalogHash": "4eaa50854ebfee50d4b4a6ffac8ddb3b9edd6497cebb0df38ef98ba3e59c79d1",
+    "rowClassRef": "https://v.invalid/ns/Oggetto",
+    "targetContextDigest": "64f2d565bc962cd2ba3ed42e70628fb66a6f8b12256fa95a5eff2814784f9eef",
+    "targetProfile": {
+      "ordinal": 1,
+      "subjectRef": "https://v.invalid/ns/Oggetto",
+      "dataType": "STRING"
+    }
+  },
+  "adoption": {
+    "assessRef": "00000000-0000-4000-8000-000000000040",
+    "analysisId": "d6e09ddd7ae2ea01bf4d6e80a8329b4eebe0674e7c9d748da4a872d04aa40959",
+    "commandKey": "00000000-0000-4000-8000-000000000054"
+  },
+  "adoptionContext": {
+    "profileDigest": "33bcf6c59659a670333996973d9d237bd29cc9031557077fc9e7a6899d4cf012",
+    "catalogHash": "4eaa50854ebfee50d4b4a6ffac8ddb3b9edd6497cebb0df38ef98ba3e59c79d1",
+    "rowClassRef": "https://v.invalid/ns/Oggetto"
+  },
+  "waiting": {
+    "requestId": "00000000-0000-4000-8000-000000000032",
+    "state": "PENDING",
+    "attemptCount": 2,
+    "recoveryState": "RETRY_WAIT",
+    "nextAttemptAt": "2026-12-30T10:01:00Z",
+    "budgetDeadline": "2026-12-31T10:00:00Z",
+    "createdAt": "2026-12-30T10:00:00Z",
+    "completedAt": null,
+    "candidateCount": 0,
+    "catalogWaits": {
+      "catalog-a": "Catalogo temporaneamente indisponibile."
+    },
+    "missingProviderIds": [
+      "catalog-a"
+    ],
+    "excludedCandidates": {
+      "CANDIDATE_RDF_INVALID": 0,
+      "CANDIDATE_RDF_BOUND": 0,
+      "CANDIDATE_FETCH_DENIED": 0,
+      "CANDIDATE_NAMESPACE_EXCLUDED": 0
+    },
+    "allowedActions": [
+      "POLL_DISCOVERY"
+    ],
+    "pollAfterSeconds": 60
+  },
+  "page": {
+    "requestId": "00000000-0000-4000-8000-000000000032",
+    "state": "SUCCEEDED",
+    "recoveryState": "ACTIVE",
+    "candidateCount": 1,
+    "sourceProviderIds": [
+      "catalog-a"
+    ],
+    "candidates": [
+      {
+        "candidateId": "00000000-0000-4000-8000-000000000036",
+        "providerId": "catalog-a",
+        "providerTrust": "HIGH",
+        "providerName": "Catalogo sintetico A",
+        "canonicalUri": "https://v.invalid/ns/colore",
+        "term": "colore",
+        "label": "Colore",
+        "score": 5.5,
+        "state": "AVAILABLE",
+        "provenance": [
+          {
+            "providerId": "catalog-a",
+            "providerTrust": "HIGH"
+          }
+        ]
+      }
+    ],
+    "adoptableCandidateIds": [
+      "00000000-0000-4000-8000-000000000036"
+    ],
+    "allowedActions": [
+      "ADOPT_CANDIDATE"
+    ]
+  },
+  "assessmentResponse": {
+    "verdict": "FIT",
+    "assessRef": "00000000-0000-4000-8000-000000000040",
+    "bindingHash": "4037853c3580db8178c8e47a93e603e9db1cc5b76f8592d55253643615045a83",
+    "expiresAt": "2026-12-30T10:20:00Z",
+    "evidence": [
+      {
+        "code": "IDENTITY_TRANSFORM",
+        "ordinal": 1,
+        "details": {
+          "version": 1
+        }
+      },
+      {
+        "code": "TYPED_TARGET_PROFILE",
+        "ordinal": 1,
+        "details": {
+          "dataType": "STRING",
+          "targetContextDigest": "64f2d565bc962cd2ba3ed42e70628fb66a6f8b12256fa95a5eff2814784f9eef"
+        }
+      },
+      {
+        "code": "ASSERTED_DOMAIN",
+        "details": {
+          "triple": {
+            "subject": "https://v.invalid/ns/colore",
+            "predicate": "http://www.w3.org/2000/01/rdf-schema#domain",
+            "object": "https://v.invalid/ns/Oggetto",
+            "release": "external:catalog-a:9d19b253f201168128ccadc91b60d0c77f0531b6b47997885a75cd185ffa610f"
+          }
+        }
+      },
+      {
+        "code": "ASSERTED_RANGE",
+        "details": {
+          "triple": {
+            "subject": "https://v.invalid/ns/colore",
+            "predicate": "http://www.w3.org/2000/01/rdf-schema#range",
+            "object": "http://www.w3.org/2001/XMLSchema#string",
+            "release": "external:catalog-a:9d19b253f201168128ccadc91b60d0c77f0531b6b47997885a75cd185ffa610f"
+          }
+        }
+      },
+      {
+        "code": "ASSERTED_PROPERTY_TYPE",
+        "details": {
+          "triple": {
+            "subject": "https://v.invalid/ns/colore",
+            "predicate": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
+            "object": "http://www.w3.org/2002/07/owl#DatatypeProperty",
+            "release": "external:catalog-a:9d19b253f201168128ccadc91b60d0c77f0531b6b47997885a75cd185ffa610f"
+          }
+        }
+      },
+      {
+        "code": "EXTERNAL_RELEASE_VERIFIED",
+        "ordinal": 1,
+        "details": {
+          "providerId": "catalog-a"
+        }
+      }
+    ],
+    "gaps": [],
+    "reasonCodes": [],
+    "terms": [
+      {
+        "semanticId": "https://v.invalid/ns/Oggetto",
+        "artifactType": "CLASS",
+        "role": "ROW_CLASS",
+        "published": {
+          "semanticId": "https://v.invalid/ns/Oggetto",
+          "semanticVersion": "1.0.0",
+          "revisionId": "00000000-0000-4000-8000-000000000041",
+          "publicationSetId": "00000000-0000-4000-8000-000000000042"
+        },
+        "assessRef": "00000000-0000-4000-8000-000000000043",
+        "bindingHash": "96dd5e0a350625bd92b0295326c0c3e43fae08b5b114fe84f13a9188f7c9742d"
+      },
+      {
+        "semanticId": "https://v.invalid/ns/colore",
+        "artifactType": "PROPERTY",
+        "role": "COLUMN",
+        "published": null,
+        "assessRef": "00000000-0000-4000-8000-000000000040",
+        "bindingHash": "4037853c3580db8178c8e47a93e603e9db1cc5b76f8592d55253643615045a83"
+      }
+    ],
+    "published": null
+  }
+}

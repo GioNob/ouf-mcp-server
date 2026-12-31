@@ -607,14 +607,14 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			admissionKey = "csv-review:" + strconv.Itoa(n) + ":" + a.CommandKey
 		}
 	}
-	if in.CSVProposalAttempt != 0 || in.RowOperation == RowPropose && HasTargetStop(in.Arguments) {
+	if in.CSVProposalAttempt != 0 || in.RowOperation == RowPropose && PrivateProposal(in.Arguments) {
 		// This local admission identifies a fenced transport attempt. The owner
 		// key and fingerprint on the wire remain identical across attempts.
 		var proposal struct {
 			CommandKey string
 			Basis      struct{ Contract string }
 		}
-		if in.CSVProposalAttempt < 1 || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || !validProposalVariant(in, proposal.Basis.Contract) || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
+		if in.CSVProposalAttempt < 1 || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || !validBoundProposal(ctx, in, proposal.Basis.Contract) || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
 			return Result{}, ErrUnauthorized
 		}
 		if in.CSVProposalAttempt > 1 {

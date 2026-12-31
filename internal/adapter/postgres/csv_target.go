@@ -28,6 +28,7 @@ func (s *Store) ClaimCSVTarget(ctx context.Context, now time.Time) (analysis.CSV
  cross join lateral (select checkpoint from ouf_mcp.csv_row_revision where analysis_id=d.analysis_id order by revision desc limit 1) r
  where d.phase='DRAFT' and d.csv_terms is null and d.reason_code='' and d.arguments_hash is null
  and m.state='ACTIVE' and (d.lease_until is null or d.lease_until<=$1)
+ and (r.checkpoint->>'State'<>'IN_REVIEW' or coalesce((d.row_class#>>'{pipeline,LiveUntil}')::timestamptz,'-infinity')<=$1)
  and r.checkpoint ? 'MeaningOffers' and coalesce(r.checkpoint#>>'{Continuation,terminal}','false')<>'true'
  and coalesce(r.checkpoint->>'TargetHeld','false')<>'true'
  and (r.checkpoint->>'State' in ('IN_REVIEW','PASS','VERIFYING')

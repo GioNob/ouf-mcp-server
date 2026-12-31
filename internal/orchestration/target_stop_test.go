@@ -30,3 +30,18 @@ func TestClosedTargetStop(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateDiscoveryAdmission(t *testing.T) {
+	t.Setenv("OUF_ANALYSIS_LIVE_CATALOGS_ENABLED", "true")
+	t.Setenv("OUF_CSV_EXTERNAL_DISCOVERY_V2_ENABLED", "true")
+	in := Invocation{Resource: ResourceContext{ResourceType: "source", ResourceID: "s", Attributes: map[string]string{"onboardingVersionId": "p"}}}
+	in.Arguments = []byte(`{"practiceRef":"p","analysisId":"a","batchId":"b","expectedVersion":2,"commandKey":"c","discoveryUpdate":{"contract":"ouf.csv.discovery-update.v1"}}`)
+	if !PrivateProposal(in.Arguments) || validBoundProposal(t.Context(), in, "") {
+		t.Fatal("unbound update")
+	}
+	ctx := WithDiscoveryUpdate(t.Context(), in.Arguments)
+	in.Arguments = append(in.Arguments[:len(in.Arguments)-1], []byte(`,"basis":{"contract":"ouf.row-model.v2"}}`)...)
+	if validBoundProposal(ctx, in, "ouf.row-model.v2") || validBoundProposal(WithDiscoveryUpdate(t.Context(), in.Arguments), in, "ouf.row-model.v2") {
+		t.Fatal("mixed update")
+	}
+}
