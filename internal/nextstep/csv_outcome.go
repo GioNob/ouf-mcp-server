@@ -234,6 +234,20 @@ func (e Engine) csvPrepareCard(id string) Object {
 	return step
 }
 
+// CSVProposal leads back to the analysis that can compile the proposal.
+func (e Engine) CSVProposal(id string) Object {
+	step := e.BatchPageNext(Object{"analysisId": id, "view": "ROW_MODEL"}, false)
+	if step["action"] == "CALL_TOOL" {
+		step["userMessage"] = "Rileggo la proposta e le osservazioni per continuare la pratica."
+	}
+	return step
+}
+
+// CSVPracticeRetry repeats the read while our own store does not answer.
+func (e Engine) CSVPracticeRetry(source, practice string) Object {
+	return e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", Object{"sourceId": source, "onboardingVersionId": practice}, Object{}, []string{"IN_REVIEW", "CHANGES_REQUESTED"})
+}
+
 // CSVPracticeNext replaces the step of the generic policy when the owner
 // declares how the CSV practice ended, or that its card is waiting. The policy
 // would look for an acquisition that a CSV does not have, or close a wait.

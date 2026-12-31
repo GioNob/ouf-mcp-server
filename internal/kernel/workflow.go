@@ -736,7 +736,8 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			return nextstep.CSVFileChanged(), nextstep.Object{"code": "CSV_FILE_CHANGED"}, true
 		}
 		if !result.IsError && (obs["terminal"] != nil || obs["resume"] != nil || obs["anomalyReviewPending"] != nil) {
-			return declaredCSV(engine, args, obs)
+			next, public, private := declaredCSV(engine, args, obs)
+			return s.csvProposalNext(ctx, engine, public, next), public, private
 		}
 	}
 	var practiceState analysis.CSVPracticeState

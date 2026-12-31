@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"time"
@@ -41,6 +42,26 @@ func csvControls() map[string]*jsonschema.Schema {
 		"anomalyReviewPending": {Type: "boolean", Description: "La persona deve ancora decidere sulle anomalie dei dati pubblicati."},
 		"outcomeReceiptRef":    {Type: "string", Format: "uuid", Description: "Ricevuta del lotto pubblicato."},
 	}
+}
+
+// The owner asks the agent for a proposal, but only the analysis can compile
+// one. Its row model holds the notes of the person and the next choice.
+func (s *workflowServer) csvProposalNext(ctx context.Context, engine nextstep.Engine, obs, next nextstep.Object) nextstep.Object {
+	if next["reasonCode"] != "CSV_PROPOSAL_REQUIRED" || s.analysisService == nil {
+		return next
+	}
+	i, _ := ctx.Value(identityKey{}).(requestIdentity)
+	store, _ := s.analysisService.Admission.(analysis.Store)
+	practice, _ := obs["onboardingVersionId"].(string)
+	source, _ := obs["sourceId"].(string)
+	id, err := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}.CSVPracticeAnalysis(ctx, i.Identity, practice, source)
+	if err != nil {
+		if passing, _ := orchestration.StoreFault(err); passing {
+			return engine.CSVPracticeRetry(source, practice)
+		}
+		return next
+	}
+	return engine.CSVProposal(id)
 }
 
 func declaredCSV(engine nextstep.Engine, args, obs nextstep.Object) (nextstep.Object, nextstep.Object, bool) {

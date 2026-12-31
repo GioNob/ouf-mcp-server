@@ -720,6 +720,17 @@ func (c Coordinator) csvRowRead(ctx context.Context, i orchestration.Identity, s
 	return c.csvCall(ctx, i, sum, epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
 }
 
+// CSVPracticeAnalysis finds the analysis that this person used for a practice.
+func (c Coordinator) CSVPracticeAnalysis(ctx context.Context, i orchestration.Identity, practice, source string) (string, error) {
+	store, ok := c.Store.(interface {
+		CSVAnalysis(context.Context, Scope, string, string) (string, error)
+	})
+	if !ok {
+		return "", ErrScope
+	}
+	return store.CSVAnalysis(ctx, IdentityScope(i), practice, source)
+}
+
 // csvSaved finds the practice that this person sent.
 func (c Coordinator) csvSaved(ctx context.Context, i orchestration.Identity, practice, source string) (s BatchStart, r CSVRevision, err error) {
 	store, ok := c.Store.(interface {
