@@ -469,12 +469,12 @@ func (c readerColumn) provenRange(a TableCandidate, marker readerPin) string {
 		if c.Reader != "" {
 			for k := range d {
 				switch k {
-				case "contract", "reader", "readerVersion", "physicalType", "dataType", "proofHash", "rangeIri", "requiresConfirmation":
+				case "contract", "reader", "readerVersion", "physicalType", "dataType", "proofHash", "rangeIri", "partial", "requiresConfirmation", "requiresBigInteger":
 				default:
 					return ""
 				}
 			}
-			if c.RequiresConfirmation && d["requiresConfirmation"] != true || !c.RequiresConfirmation && d["requiresConfirmation"] != nil {
+			if !c.sameFlags(d) {
 				return ""
 			}
 		}
@@ -490,6 +490,20 @@ func (c readerColumn) provenRange(a TableCandidate, marker readerPin) string {
 		}
 	}
 	return iri
+}
+
+// sameFlags compares the receipt with the frozen column. Semantic always copies
+// the partial flag of a typed column. The other two only exist when true.
+func (c readerColumn) sameFlags(d csvObject) bool {
+	if partial, ok := d["partial"]; partial != c.Partial && (ok || c.Partial) {
+		return false
+	}
+	for flag, on := range map[string]bool{"requiresConfirmation": c.RequiresConfirmation, "requiresBigInteger": c.RequiresBigInteger} {
+		if value, ok := d[flag]; ok != on || on && value != true {
+			return false
+		}
+	}
+	return true
 }
 
 func (p readerProofs) evidence(n int, leaf csvObject, assessment *TableCandidate, marker readerPin) (csvObject, error) {

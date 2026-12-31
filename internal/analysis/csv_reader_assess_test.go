@@ -129,6 +129,11 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 		if proof["ambiguousCount"] != nil && proof["ambiguousCount"] != 0 {
 			details["requiresConfirmation"] = true
 		}
+		// Semantic always copies this flag, also when it is false.
+		details["partial"] = col["partial"] == true
+		if tr.ID == "INTEGER_V1" && proof["outsideIntCount"] != 0 {
+			details["requiresBigInteger"] = true
+		}
 		evidence = csvObject{"code": "CSV_READER_PROVEN", "ordinal": n, "details": details}
 	} else if rangeName != "string" {
 		return reject("INCOMPATIBLE", "RANGE_TYPE_INCOMPATIBLE")
