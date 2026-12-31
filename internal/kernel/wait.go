@@ -798,14 +798,18 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				if !valid || current == nil || current.Version < ref.CSVVersion {
 					return stop("WAIT_RESOURCE_CHANGED")
 				}
+				same := nextstep.CSVWaitBinding(current, publication, ref.Reason) == ref.Version
+				renamed := ref.Reason == orchestration.CSVRename && current.Version > ref.CSVVersion && nextstep.RenameBinding(current, current.Revision) == ref.Successor
 				// The choices of the person open a new revision of the same practice,
 				// with its own card. The wait goes on from there.
-				moved := ref.Reason != nextstep.CSVAnomalies && current.Version > ref.CSVVersion
-				if !moved && nextstep.CSVWaitBinding(current, publication, ref.Reason) != ref.Version {
+				moved := ref.Reason != nextstep.CSVAnomalies && ref.Reason != orchestration.CSVRename && current.Version > ref.CSVVersion
+				if !same && !renamed && !moved {
 					return stop("WAIT_RESOURCE_CHANGED")
 				}
+				// Before confirmation a plain read still offers preparation of the same card.
+				preparing := same && ref.Reason == orchestration.CSVRename && current.State == "VERIFIED" && current.Next.Action == "CALL_TOOL" && current.Next.Tool == "source.onboarding.review.prepare" && current.Next.Reason == "PREPARE_SOURCE_REVIEW"
 				step, public, _ := s.resultNext(ctx, s.observedEngine(ctx, result), t.capability, args, body, result, false)
-				if step["action"] == "WAIT_FOR_HUMAN" && step["reasonCode"] == ref.Reason && public["reviewUrl"] == ref.URL {
+				if preparing || step["action"] == "WAIT_FOR_HUMAN" && step["reasonCode"] == ref.Reason && public["reviewUrl"] == ref.URL {
 					delete(public, "reviewUrl")
 					last = public
 					at, ok := orchestration.OwnerDue(obs, time.Now(), time.Time{}, "")

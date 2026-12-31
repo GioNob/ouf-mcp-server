@@ -524,7 +524,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	case "HELD":
 		r.observeHold(reply.Next, reply.Message)
 	}
-	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
+	if c := r.Continuation; c != nil && c.ReviewURL != "" {
+		r.ReviewURL, r.ReviewEnd = c.ReviewURL, reply.ExpiresAt
+	} else if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
 		if !p.public() {
 			r.ReviewRows = csvReviewRows(result.Body)
 		}
@@ -2226,7 +2228,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		return nil
 	}
 	r.ReviewURL, r.ReviewEnd = "", time.Time{}
-	if reply.State == "IN_REVIEW" && r.Receipt != "" && reply.HumanReviewPending && reply.ChallengeStatus == "CREATED" && !reply.ChallengeExpired && time.Now().Before(reply.ExpiresAt) {
+	if c := r.Continuation; c != nil && c.ReviewURL != "" {
+		r.ReviewURL, r.ReviewEnd = c.ReviewURL, reply.ExpiresAt
+	} else if reply.State == "IN_REVIEW" && r.Receipt != "" && reply.HumanReviewPending && reply.ChallengeStatus == "CREATED" && !reply.ChallengeExpired && time.Now().Before(reply.ExpiresAt) {
 		if !p.public() {
 			r.ReviewRows = csvReviewRows(body)
 		}

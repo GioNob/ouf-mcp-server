@@ -13,7 +13,7 @@ const CSVAnomalies = "CSV_VISIBLE_ANOMALIES"
 const CSVPartial = "CSV_PARTIAL_REVIEW"
 
 func CSVHuman(reason string) bool {
-	return reason == CSVAnomalies || reason == CSVPartial || reason == analysis.CSVAllRowsQuarantined
+	return reason == orchestration.CSVTermRecheck || reason == orchestration.CSVRename || reason == CSVAnomalies || reason == CSVPartial || reason == analysis.CSVAllRowsQuarantined
 }
 
 const csvPartialMessage = "Controlla nella scheda THS la proposta e le eventuali righe in quarantena. Dopo la decisione riprendo questa pratica."
@@ -40,6 +40,11 @@ func CSVWaitBinding(c *orchestration.CSVContinuation, publication string, reason
 	return analysis.Digest(fields)
 }
 
+// A confirmed rename creates a new proposal and invalidates the old receipt.
+func RenameBinding(c *orchestration.CSVContinuation, revision int64) string {
+	return analysis.Digest([]any{c.PracticeRef, c.SourceID, c.ProfileHash, revision})
+}
+
 func (e Engine) csvHuman(c *orchestration.CSVContinuation, obs Object, tool string, args Object, end time.Time) Object {
 	reason, decision := c.Next.Reason, "RECHECK"
 	link, _ := obs["reviewUrl"].(string)
@@ -47,8 +52,16 @@ func (e Engine) csvHuman(c *orchestration.CSVContinuation, obs Object, tool stri
 	pub, _ := obs["publicationRef"].(string)
 	switch {
 	case c.Next.Action == "WAIT_FOR_HUMAN":
-		reason, decision = CSVPartial, "APPROVE_OR_REJECT"
+		if reason != orchestration.CSVTermRecheck {
+			reason, decision = CSVPartial, "APPROVE_OR_REJECT"
+		} else if obs["expiresAt"] == nil {
+			link = ""
+		}
 		if c.ChallengeStatus != "CREATED" || !orchestration.CSVChallengeLink(link, challenge) {
+			link = ""
+		}
+	case reason == orchestration.CSVRename:
+		if n := c.Next; n.Action != "BLOCKED" || c.State != "VERIFIED" || !c.RenameLink(link) {
 			link = ""
 		}
 	case reason == CSVAnomalies:
@@ -88,6 +101,9 @@ func (e Engine) csvHuman(c *orchestration.CSVContinuation, obs Object, tool stri
 		}
 	}
 	card := Object{"reviewUrl": link, "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": CSVWaitBinding(c, pub, reason), "csvVersion": c.Version}
+	if reason == orchestration.CSVRename {
+		card["successor"] = RenameBinding(c, c.Revision+1)
+	}
 	for _, k := range []string{"notBefore", "transportNotBefore", "retryAfterSeconds", "pollAfterSeconds"} {
 		if v := obs[k]; v != nil {
 			card[k] = v
@@ -120,6 +136,9 @@ func (e Engine) CSVDeclared(input, obs Object, c *orchestration.CSVContinuation)
 				return apiDone(n.Reason, csvLoadMessage(orchestration.PublicLoad(raw, analysis.CSVMaxColumns)), n.Outcome)
 			}
 			return apiDone(n.Reason, "La pratica è conclusa.", n.Outcome)
+		}
+		if n.Reason == "CSV_WITHDRAWN" && c.WorkflowState == "WITHDRAWN" {
+			return ManualBlock(n.Reason, csvStopMessage(n.Reason), "AGENT")
 		}
 		return ManualBlock(n.Reason, "La pratica si è chiusa senza proseguire.", "AGENT")
 	}

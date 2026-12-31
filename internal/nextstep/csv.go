@@ -304,7 +304,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 				}
 				return "DONE", apiDone(c.Next.Reason, msg, c.Next.Outcome)
 			}
-			return "BLOCKED", ManualBlock(c.Next.Reason, "La pratica si è chiusa senza proseguire.", "AGENT")
+			return "BLOCKED", e.CSVDeclared(nil, nil, c)
 		}
 		if r.Due.After(e.clock()) {
 			obs := Object{"notBefore": r.Due.UTC().Format(time.RFC3339Nano), "deadline": end.UTC().Format(time.RFC3339Nano)}

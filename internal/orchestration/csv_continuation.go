@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/strictjson"
 )
@@ -13,6 +15,8 @@ import (
 // independent of the local proposal number (a refused first proposal is
 // still revision zero at Onboarding). Never checkpoint owner prose or URLs.
 type CSVContinuation struct {
+	// Validated link for the current observation only.
+	ReviewURL            string        `json:"-"`
 	PracticeRef          string        `json:"practiceRef"`
 	OnboardingVersionID  string        `json:"onboardingVersionId"`
 	SourceID             string        `json:"sourceId"`
@@ -48,6 +52,15 @@ type CSVDirective struct {
 type CSVSelector struct {
 	SourceID            string `json:"sourceId"`
 	OnboardingVersionID string `json:"onboardingVersionId"`
+}
+
+const CSVTermRecheck = "CSV_REVIEW_TERMS_WAITING"
+const CSVRename = "CSV_RENAME"
+
+func (c CSVContinuation) RenameLink(link string) bool {
+	u, err := url.Parse(link)
+	return err == nil && validPractice(c.PracticeRef) && c.Revision > 0 && c.Revision <= 2147483647 && AtReviewOrigin(TableReviewOrigin(), link) && !strings.Contains(link, "#") &&
+		u.RequestURI() == "/trusted-human/onboarding/?view=rename&practice="+c.PracticeRef+"&revision="+strconv.FormatInt(c.Revision, 10)
 }
 
 var csvFingerprint = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
@@ -118,7 +131,12 @@ func ReadCSVContinuation(raw []byte) (*CSVContinuation, bool) {
 	}
 	n := &c.Next
 	n.UserMessage = ""
-	if n.Actor != "" && n.Actor != "HUMAN_THS" && n.Actor != "AGENT" && n.Actor != "OPERATOR" {
+	if n.Reason == CSVRename {
+		if n.Actor != "HUMAN" || c.Terminal || c.State != "VERIFIED" || n.Action != "BLOCKED" || json.Unmarshal(fields["reviewUrl"], &c.ReviewURL) != nil || !c.RenameLink(c.ReviewURL) {
+			return nil, false
+		}
+		n.Actor = "HUMAN_THS"
+	} else if n.Actor != "" && n.Actor != "HUMAN_THS" && n.Actor != "AGENT" && n.Actor != "OPERATOR" {
 		return nil, false
 	}
 	switch n.Action {
@@ -142,8 +160,18 @@ func ReadCSVContinuation(raw []byte) (*CSVContinuation, bool) {
 			}
 		}
 		if n.Tool != "ouf.wait" || json.Unmarshal(raw, &card) != nil || card.Next.Arguments.PracticeRef != c.PracticeRef || card.Next.Arguments.View != "OPEN" ||
-			card.Next.Human.DecisionKind != "APPROVE_OR_REJECT" || !CSVChallengeLink(card.ReviewURL, card.ChallengeID) ||
-			card.Next.Human.ReviewURL != card.ReviewURL || card.ExpiresAt == "" || card.Next.Deadline != card.ExpiresAt || card.Next.Human.ExpiresAt != card.ExpiresAt {
+			!CSVChallengeLink(card.Next.Human.ReviewURL, card.ChallengeID) || card.Next.Deadline != card.ExpiresAt || card.Next.Human.ExpiresAt != card.ExpiresAt {
+			return nil, false
+		}
+		if _, err := time.Parse(time.RFC3339Nano, card.ExpiresAt); err != nil {
+			return nil, false
+		}
+		if n.Reason == CSVTermRecheck {
+			if c.State != "IN_REVIEW" || c.ChallengeStatus != "CREATED" || card.Next.Human.DecisionKind != "RECHECK" || fields["reviewUrl"] != nil && card.ReviewURL != card.Next.Human.ReviewURL {
+				return nil, false
+			}
+			c.ReviewURL = card.Next.Human.ReviewURL
+		} else if card.Next.Human.DecisionKind != "APPROVE_OR_REJECT" || card.Next.Human.ReviewURL != card.ReviewURL {
 			return nil, false
 		}
 		n.Arguments = nil
