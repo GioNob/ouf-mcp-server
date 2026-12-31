@@ -143,6 +143,10 @@ func (e Engine) CSVDeclared(input, obs Object, c *orchestration.CSVContinuation)
 		return e.ownerPoll(n.Reason, tool, args, obs, n.TerminalStates)
 	}
 	if n.Action == "CALL_TOOL" && n.Tool == "source.onboarding.review.prepare" {
+		raw, _ := json.Marshal(obs)
+		if state := analysis.ReadCSVPracticeState(raw); state.Comparison == "READY" {
+			return e.csvPrepareCard(state.AnalysisID)
+		}
 		return e.PublicPractice(input, obs, invalid())
 	}
 	if n.Action != "BLOCKED" || n.Actor == "" {

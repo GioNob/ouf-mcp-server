@@ -226,6 +226,14 @@ func csvCellsPiece(o analysis.CSVOutcome) piece {
 	return says(rankCells, append(forms, strings.Join(long, " "), strings.Join(short, " "))...)
 }
 
+// csvPrepareCard follows a verified practice whose comparison is ready.
+// Only the analysis can recover the current preparation key.
+func (e Engine) csvPrepareCard(id string) Object {
+	step := e.BatchPageNext(Object{"analysisId": id, "view": "ROW_MODEL"}, false)
+	step["userMessage"] = "La verifica è riuscita. Riprendo la pratica per preparare la scheda."
+	return step
+}
+
 // CSVPracticeNext replaces the step of the generic policy when the owner
 // declares how the CSV practice ended, or that its card is waiting. The policy
 // would look for an acquisition that a CSV does not have, or close a wait.
@@ -243,10 +251,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		case analysis.CSVComparisonEnded:
 			return CSVVersionBlock(analysis.CSVComparisonEnded)
 		case "READY":
-			// Only the analysis can recover the current preparation key.
-			step := e.BatchPageNext(Object{"analysisId": state.AnalysisID, "view": "ROW_MODEL"}, false)
-			step["userMessage"] = "La verifica è riuscita. Riprendo la pratica per preparare la scheda."
-			return step
+			return e.csvPrepareCard(state.AnalysisID)
 		default:
 			wait := Object{"notBefore": state.ComparisonDue.UTC().Format(time.RFC3339Nano), "deadline": state.ComparisonEnd.UTC().Format(time.RFC3339Nano)}
 			step := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, wait, []string{"IN_REVIEW", "BLOCKED", "STALE"})
