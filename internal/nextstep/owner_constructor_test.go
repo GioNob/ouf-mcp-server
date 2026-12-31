@@ -121,6 +121,9 @@ func init() {
 	registerOwnerProducer(Engine.CSVPracticeNext, ownerProducerCase{target: "source.onboarding.read", poll: true, run: func(e Engine) Object {
 		return e.CSVPracticeNext(Object{}, Object{"sourceId": "source", "onboardingVersionId": "practice", "expiresAt": "2020-01-01T00:00:00Z"}, analysis.CSVPracticeState{Recheck: true}, nil)
 	}})
+	registerOwnerProducer(Engine.CSVPracticeRetry, ownerProducerCase{target: "source.onboarding.read", poll: true, reason: "TRANSIENT_OWNER_WAIT", run: func(e Engine) Object {
+		return e.CSVPracticeRetry("source", "practice")
+	}})
 	registerOwnerProducer(Engine.practicePoll, ownerProducerCase{target: "source.onboarding.read", poll: true, reason: "TRANSIENT_OWNER_WAIT", run: func(e Engine) Object {
 		return e.CSVPlanWait(Object{"sourceId": "source", "onboardingVersionId": "practice"}, Object{}, analysis.CSVPracticeState{Published: true})
 	}})
