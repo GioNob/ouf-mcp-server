@@ -438,11 +438,13 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 	if !ValidEvidenceJSON(actual.Body) || json.Unmarshal(actual.Body, &draft) != nil || draft.ProfileHash != pin.ProfileHash || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
 		return nil, ErrConflict
 	}
-	if !csvDraftContinuation(actual.Body, pin) {
-		return nil, ErrConflict
-	}
+	// The owner closes a practice whose content is already published. Tell the
+	// person before refusing a closed practice, which no analysis can continue.
 	if csvDuplicate(draft.Next) {
 		return nil, &CSVDuplicateError{Link: duplicatePage(actual.Body)}
+	}
+	if !csvDraftContinuation(actual.Body, pin) {
+		return nil, ErrConflict
 	}
 	if draft.Version < 1 || draft.LockVersion != draft.Version || draft.Revision == nil || *draft.Revision != 0 || draft.WorkflowState != "DRAFT" || !csvDraftState(draft.State, 0) {
 		return nil, ErrConflict

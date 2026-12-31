@@ -467,7 +467,8 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						t.Fatal("recovery")
 					}
 					if scenario == "duplicate" {
-						return batchDecisionOwnerReply(map[string]any{"visibilityUrl": "https://review.invalid/trusted-human/published-data/?practice=" + practice, "sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "CSV_DUPLICATE", "userMessage": "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."}})
+						return batchDecisionOwnerReply(map[string]any{"visibilityUrl": "https://review.invalid/trusted-human/published-data/?practice=" + practice, "sourceId": pin.SourceID, "onboardingVersionId": practice, "practiceRef": practice, "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "profileHash": pin.ProfileHash,
+							"challengeStatus": "NONE", "terminal": true, "workflowState": "HELD", "reasonCode": "NONE", "allowedActions": []any{"NONE"}, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "CSV_DUPLICATE", "userMessage": "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."}})
 					}
 					state := "DRAFT"
 					if pinned {
