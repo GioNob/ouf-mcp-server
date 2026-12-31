@@ -770,7 +770,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
 	"analysis.CSVRevision.isolateSummary": "CSVRevision",
-	"analysis.Coordinator.CSVStep":        `Action*7 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*11 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SaveCSV*10 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*2 ownerDecision`,
+	"analysis.Coordinator.CSVStep":        `Action*7 BatchStart BuildCSV CSVKeyPropertyError*10 CSVObserve CSVRevision*11 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SaveCSV*10 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*2 ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,
