@@ -795,7 +795,13 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				raw, _ := json.Marshal(body)
 				current, valid := orchestration.ReadCSVContinuation(raw)
 				publication, _ := body["publicationRef"].(string)
-				if !valid || current == nil || current.Version < ref.CSVVersion || nextstep.CSVWaitBinding(current, publication, ref.Reason) != ref.Version {
+				if !valid || current == nil || current.Version < ref.CSVVersion {
+					return stop("WAIT_RESOURCE_CHANGED")
+				}
+				// The choices of the person open a new revision of the same practice,
+				// with its own card. The wait goes on from there.
+				moved := ref.Reason != nextstep.CSVAnomalies && current.Version > ref.CSVVersion
+				if !moved && nextstep.CSVWaitBinding(current, publication, ref.Reason) != ref.Version {
 					return stop("WAIT_RESOURCE_CHANGED")
 				}
 				step, public, _ := s.resultNext(ctx, s.observedEngine(ctx, result), t.capability, args, body, result, false)

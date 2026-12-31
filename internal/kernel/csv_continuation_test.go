@@ -16,7 +16,7 @@ import (
 func TestCSVContinuationRestart(t *testing.T) {
 	enableCodelist255(t)
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
-	for _, scenario := range []string{"total", "partial", "csv-open", "csv-propose", "csv-reconcile", "anomalies", "replaced", "wrong receipt", "wrong selector", "wrong link"} {
+	for _, scenario := range []string{"total", "partial", "csv-open", "csv-propose", "csv-reconcile", "anomalies", "replaced", "new revision", "other basis", "wrong receipt", "wrong selector", "wrong link"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				pending := chatbotJSON(t, "csv-visible-anomalies")
@@ -27,12 +27,12 @@ func TestCSVContinuationRestart(t *testing.T) {
 					after = chatbotJSON(t, "csv-read")
 					// The draft example belongs to a different file.
 					after["profileHash"] = pending["profileHash"]
-				case "partial", "csv-open", "csv-propose", "csv-reconcile":
+				case "partial", "csv-open", "csv-propose", "csv-reconcile", "new revision", "other basis":
 					pending = chatbotJSON(t, "csv-quarantine-partial")
 					// Onboarding ChatbotContractTest:698,753-757. Follow the
 					// returned read selector through a real MCP session, with
 					// the review and publication rebound to the typed file.
-					if scenario != "partial" {
+					if strings.HasPrefix(scenario, "csv-") {
 						receipt := chatbotJSON(t, scenario)
 						raw, _ := json.Marshal(receipt)
 						c, ok := orchestration.ReadCSVContinuation(raw)
@@ -50,6 +50,14 @@ func TestCSVContinuationRestart(t *testing.T) {
 					pending["expiresAt"], n["deadline"], n["human"].(nextstep.Object)["expiresAt"] = deadline, deadline, deadline
 					// The sample publication is for another proposal. Keep this revision.
 					after["profileHash"], after["basisHash"] = pending["profileHash"], pending["basisHash"]
+					if scenario == "new revision" || scenario == "other basis" {
+						after["basisHash"] = "sha256:" + strings.Repeat("e", 64)
+						version, _ := pending["version"].(json.Number).Int64()
+						if scenario == "new revision" {
+							version += 3
+						}
+						after["version"], after["lockVersion"] = version, version
+					}
 				case "wrong receipt":
 					after["outcomeReceiptRef"] = after["receiptRef"]
 				case "wrong selector":
@@ -137,7 +145,7 @@ func TestCSVContinuationRestart(t *testing.T) {
 				next := result["next"].(nextstep.Object)
 				obs, _ := result["observation"].(nextstep.Object)
 				switch scenario {
-				case "wrong receipt":
+				case "wrong receipt", "other basis":
 					if next["reasonCode"] != "WAIT_RESOURCE_CHANGED" {
 						t.Fatal(next["reasonCode"])
 					}
