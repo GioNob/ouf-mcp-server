@@ -243,7 +243,8 @@ func TestChatbotRead(t *testing.T) {
 					t.Error(n)
 				}
 			case "csv-visible-reviewed":
-				if n["action"] != "DONE" || got["resume"] != nil {
+				args, _ := n["arguments"].(nextstep.Object)
+				if n["action"] != "CALL_TOOL" || n["tool"] != "urban.object.search" || args["publicationRef"] != response["publicationRef"] || args["practiceRef"] != response["practiceRef"] || got["resume"] != nil {
 					t.Error(n)
 				}
 			case "csv-read":

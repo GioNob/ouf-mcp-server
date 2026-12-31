@@ -54,7 +54,8 @@ func ReferenceReview(next Object, practice string) {
 		}
 		return
 	}
-	if next["action"] != "DONE" {
+	// The count that follows a publication is part of its ending.
+	if next["action"] != "DONE" && (next["action"] != "CALL_TOOL" || next["reasonCode"] != "CSV_VISIBLE") {
 		return
 	}
 	link := origin + referenceReviewPath + practice

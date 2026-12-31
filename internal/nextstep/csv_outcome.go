@@ -243,6 +243,22 @@ func (e Engine) CSVProposal(id string) Object {
 	return step
 }
 
+// CSVPublished counts the published rows. That read also carries the link to
+// the data, which the practice alone does not give.
+func (e Engine) CSVPublished(obs, done Object) Object {
+	const tool = "urban.object.search"
+	if done["action"] != "DONE" || done["reasonCode"] != "CSV_VISIBLE" || obs["state"] != "VISIBLE" || obs["workflowState"] != "ACTIVE" {
+		return done
+	}
+	args := Object{"sourceId": obs["sourceId"], "canonicalType": obs["canonicalType"], "publicationRef": obs["publicationRef"], "practiceRef": obs["onboardingVersionId"], "limit": 1}
+	if e.Valid == nil || !e.Valid(tool, args) {
+		return done
+	}
+	next := e.ownerCall("CSV_VISIBLE", tool, args, Object{})
+	next["userMessage"] = done["userMessage"]
+	return next
+}
+
 // CSVPracticeRetry repeats the read while our own store does not answer.
 func (e Engine) CSVPracticeRetry(source, practice string) Object {
 	return e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", Object{"sourceId": source, "onboardingVersionId": practice}, Object{}, []string{"IN_REVIEW", "CHANGES_REQUESTED"})

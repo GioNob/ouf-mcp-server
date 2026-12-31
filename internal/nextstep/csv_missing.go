@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // A search of published rows that found none, or a generation that changed.
@@ -83,6 +84,11 @@ func csvReserved(practice string, s analysis.CSVSummary) Object {
 	end := []piece{says(rankPublic, "Chi amministra i permessi può autorizzarti nella THS.")}
 	if publishedDataLink(practice, s.VisibilityURL) {
 		end = []piece{csvClosurePiece(s.ClosedByOther), csvVisibilityPage(s.CSVVisibility)}
+	}
+	if origin := orchestration.TableReviewOrigin(); s.ReferenceReview && origin != "" && analysis.ReferenceUUID(practice) {
+		// The doubts on the links wait for a person even when no column is public.
+		link := origin + referenceReviewPath + practice
+		end = append(end, says(rankPage, "Verifica i collegamenti fra elenchi nella pagina riservata "+link, "Verifica i collegamenti qui "+link))
 	}
 	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
 	next["userMessage"], _ = compose(messageMax, slices.Concat(

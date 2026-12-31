@@ -121,6 +121,9 @@ func init() {
 	registerOwnerProducer(Engine.CSVPracticeNext, ownerProducerCase{target: "source.onboarding.read", poll: true, run: func(e Engine) Object {
 		return e.CSVPracticeNext(Object{}, Object{"sourceId": "source", "onboardingVersionId": "practice", "expiresAt": "2020-01-01T00:00:00Z"}, analysis.CSVPracticeState{Recheck: true}, nil)
 	}})
+	registerOwnerProducer(Engine.CSVPublished, ownerProducerCase{target: "urban.object.search", run: func(e Engine) Object {
+		return e.CSVPublished(Object{"state": "VISIBLE", "workflowState": "ACTIVE", "sourceId": "source", "canonicalType": "type", "publicationRef": "publication", "onboardingVersionId": "practice"}, apiDone("CSV_VISIBLE", "Pubblicata.", "SUCCEEDED"))
+	}})
 	registerOwnerProducer(Engine.CSVPracticeRetry, ownerProducerCase{target: "source.onboarding.read", poll: true, reason: "TRANSIENT_OWNER_WAIT", run: func(e Engine) Object {
 		return e.CSVPracticeRetry("source", "practice")
 	}})

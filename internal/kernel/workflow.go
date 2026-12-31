@@ -737,7 +737,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		}
 		if !result.IsError && (obs["terminal"] != nil || obs["resume"] != nil || obs["anomalyReviewPending"] != nil) {
 			next, public, private := declaredCSV(engine, args, obs)
-			return s.csvProposalNext(ctx, engine, public, next), public, private
+			return engine.CSVPublished(public, s.csvProposalNext(ctx, engine, public, next)), public, private
 		}
 	}
 	var practiceState analysis.CSVPracticeState

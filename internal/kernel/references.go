@@ -24,7 +24,7 @@ func referencePractice(next, args, obs nextstep.Object) {
 	}
 	switch obs["state"] {
 	case "VISIBLE":
-		if obs["workflowState"] != "ACTIVE" || next["action"] != "DONE" || next["reasonCode"] != "CSV_VISIBLE" {
+		if obs["workflowState"] != "ACTIVE" || next["reasonCode"] != "CSV_VISIBLE" || next["action"] != "DONE" && next["action"] != "CALL_TOOL" {
 			return
 		}
 	case "IN_REVIEW":

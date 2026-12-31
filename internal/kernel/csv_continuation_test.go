@@ -13,6 +13,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// A published practice ends with the read that counts its rows.
+func ending(o nextstep.Object) any {
+	next := o["next"].(nextstep.Object)
+	if next["action"] == "DONE" && o["state"] == "VISIBLE" {
+		return "CALL_TOOL"
+	}
+	return next["action"]
+}
+
 func TestCSVContinuationRestart(t *testing.T) {
 	enableCodelist255(t)
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
@@ -194,7 +203,7 @@ func TestCSVContinuationRestart(t *testing.T) {
 						t.Fatal(next["reasonCode"])
 					}
 				default:
-					if result["changed"] != true || obs["practiceRef"] != pending["practiceRef"] || obs["terminal"] != after["terminal"] || next["action"] != after["next"].(nextstep.Object)["action"] {
+					if result["changed"] != true || obs["practiceRef"] != pending["practiceRef"] || obs["terminal"] != after["terminal"] || next["action"] != ending(after) {
 						t.Fatal("resume", result["changed"], obs["terminal"], next["action"], next["reasonCode"])
 					}
 				}

@@ -302,7 +302,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 				if c.State == "VISIBLE" {
 					msg = csvLoadMessage(r.LoadOutcome)
 				}
-				return "DONE", apiDone(c.Next.Reason, msg, c.Next.Outcome)
+				return "DONE", e.CSVPublished(Object{"state": c.State, "workflowState": c.WorkflowState, "sourceId": p.SourceID, "canonicalType": r.CanonicalType, "publicationRef": r.PublicationRef, "onboardingVersionId": p.PracticeRef}, apiDone(c.Next.Reason, msg, c.Next.Outcome))
 			}
 			return "BLOCKED", e.CSVDeclared(nil, nil, c)
 		}

@@ -56,11 +56,11 @@ func TestReferenceCSVContinuation(t *testing.T) {
 		t.Error("use the current challenge once")
 	}
 	current = after
-	if strings.Contains(read("DONE"), "/references/") {
+	if strings.Contains(read("CALL_TOOL"), "/references/") {
 		t.Error("no review required")
 	}
 	after["referenceReviewPending"] = true
-	if msg := read("DONE"); !strings.Contains(msg, "https://ouf.example/trusted-human/onboarding/references/?practice="+after["practiceRef"].(string)) || strings.Contains(msg, "hai finito") {
+	if msg := read("CALL_TOOL"); !strings.Contains(msg, "https://ouf.example/trusted-human/onboarding/references/?practice="+after["practiceRef"].(string)) || strings.Contains(msg, "hai finito") {
 		t.Error("missing post-publication review")
 	}
 }

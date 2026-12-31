@@ -166,6 +166,15 @@ func TestCSVMissingMessages(t *testing.T) {
 			t.Error(next)
 		}
 	}
+	// Pending doubts on the links stay visible when no column is public.
+	t.Run("references", func(t *testing.T) {
+		v := analysis.CSVVisibility{PublicColumns: &zero, VisibilityURL: link, RestrictedNames: []string{strings.Repeat("n", 40), strings.Repeat("m", 40)}}
+		next := csvReserved(id, analysis.CSVSummary{CSVVisibility: v, Outcome: largest, ReferenceReview: true})
+		msg := next["userMessage"].(string)
+		if !strings.Contains(msg, origin+referenceReviewPath+id) || !strings.Contains(msg, link) || runes(msg) > messageMax {
+			t.Error(msg)
+		}
+	})
 	v := analysis.CSVVisibility{PublicColumns: &two, VisibilityURL: link}
 	for attempt, action := range map[int]string{0: "POLL", 4: "POLL", 40: "POLL"} {
 		poll := call("POLL", CSVGenerationNotVisible, "urban.object.search", input)
