@@ -45,6 +45,7 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 		s := p.Columns[n]
 		l := s.Live
 		var refresh *liveCard
+		current := d
 		if v := l.V2; v != nil {
 			card, valid := owner.liveCard(b.Pin)
 			if !valid {
@@ -55,6 +56,14 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 			switch {
 			case v.Card == (liveCard{}):
 				v.Card = card
+			case v.replacing(owner):
+				if !v.reconciling() {
+					l.reclassify(card, "DISCOVERY_CARD_STALE", s.Truncated)
+					p.LiveNext = (n + 1) % len(items)
+					return true, save(nil)
+				}
+				// Resolve the old command by key only. Neither a RECORDED nor an
+				// UNKNOWN permits a POST against the replaced challenge.
 			case prior != card || card.ExpectedVersion < v.Card.ExpectedVersion:
 				l.stopDelivery("DISCOVERY_CARD_STALE")
 				return true, save(nil)
@@ -63,9 +72,15 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 				// challenge. Resolve an uncertain dispatch at its original version.
 				if v.Evidence.OperationID == "" {
 					v.Card = card
-				} else if !v.pending() || v.Delivery.Phase != "RECONCILE_REQUIRED" {
+				} else if !v.reconciling() {
 					refresh = &card
 				}
+			}
+			if release := v.Release; release != nil {
+				binding := *b
+				binding.Pin.Catalog, binding.Pin.Version, binding.Pin.Generation = release.Catalog, release.Version, release.Generation
+				current.Start.CSV = &binding
+				current.CatalogHash = binding.catalog()
 			}
 		}
 		if l.Stage == "DONE" && l.LocalOnlyReason == classificationPending {
@@ -75,7 +90,7 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 			l.Stage = "PAUSED"
 			return true, save(nil)
 		}
-		if l.ModelRevision != 0 && l.ModelRevision != owner.Revision && l.Stage != "" && l.Stage != liveWaiting {
+		if !l.V2.reconciling() && l.ModelRevision != 0 && l.ModelRevision != owner.Revision && l.Stage != "" && l.Stage != liveWaiting {
 			// Never transplant a command, cursor or assessment to another model.
 			l.finish("MEANING_METADATA_STALE")
 			return true, save(nil)
@@ -130,14 +145,28 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 					attempt.V2.State = out.State
 				}
 			}
+		} else if v := attempt.V2; v != nil && v.RefreshRelease {
+			attempt.Attempts++
+			pin, err := c.columnPin(call, i, sum, current.Start)
+			switch {
+			case err != nil:
+				attempt.refusal(orchestration.Result{}, err, w.now())
+			case !sameCSVPin(pin, current.Start.CSV.Pin) && !current.Start.CSVSuccessor(pin):
+				attempt.stopDelivery("MEANING_ORIGIN_DENIED")
+			default:
+				v.Release = &liveRelease{Catalog: pin.Catalog, Version: pin.Version, Generation: pin.Generation}
+				v.RefreshRelease = false
+				v.State = liveWaiting
+				attempt.Failures = 0
+			}
 		} else if refresh != nil {
 			attempt.Attempts++
-			attempt.revalidate(call, c, i, sum, d.Start, n, *refresh)
+			attempt.revalidate(call, c, i, sum, current.Start, n, *refresh)
 		} else if delivering {
 			attempt.Attempts++
-			attempt.deliver(call, c, i, sum, d.Start, lookup)
+			attempt.deliver(call, c, i, sum, current.Start, lookup, s.Truncated)
 		} else {
-			attempt.step(call, w, i, sum, d, items[n], s, p.Journal.AssessmentRevision)
+			attempt.step(call, w, i, sum, current, items[n], s, p.Journal.AssessmentRevision)
 		}
 		cancel()
 		if !time.Now().Before(cut) && (attempt.Proposal != nil || attempt.V2 != nil) {
@@ -153,7 +182,7 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 			}
 			// Persist the result and dispatch together. Return to the delegated
 			// observer for a fresh challenge and HUMAN choices before each send.
-			if refresh != nil || !delivering && attempt.prepareDelivery(d.Start, "") {
+			if refresh != nil || !delivering && attempt.prepareDelivery(current.Start, "") {
 				if attempt.V2.pending() {
 					p.LiveNext = n
 				}

@@ -199,6 +199,16 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 	return o
 }
 
+// OwnerDelay adds whole seconds without overflowing time.Duration. A checkpoint
+// must round-trip as an RFC3339 timestamp even for a very distant deadline.
+func OwnerDelay(origin time.Time, seconds int64) (time.Time, bool) {
+	last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
+	if seconds < 0 || seconds > last-origin.Unix() {
+		return time.Time{}, false
+	}
+	return time.Unix(origin.Unix()+seconds, int64(origin.Nanosecond())).UTC(), true
+}
+
 // OwnerDue returns the latest lower bound for the next observation. A stored
 // result keeps the clock of its receipt even when read again after a restart.
 // floor is a local backoff or a previously persisted lower bound.
@@ -212,8 +222,8 @@ func OwnerDue(body map[string]any, now, floor time.Time, retryAfter string) (tim
 	relative := func(value any, origin time.Time, header bool) bool {
 		raw := fmt.Sprint(value)
 		seconds, err := strconv.ParseInt(raw, 10, 64)
-		if err == nil && seconds >= 0 && seconds <= int64(time.Duration(1<<63-1)/time.Second) {
-			later(origin.Add(time.Duration(seconds) * time.Second))
+		if at, ok := OwnerDelay(origin, seconds); err == nil && ok {
+			later(at)
 			return true
 		}
 		if header {

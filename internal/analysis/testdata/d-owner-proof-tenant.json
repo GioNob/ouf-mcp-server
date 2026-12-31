@@ -1,0 +1,129 @@
+{
+  "query": {
+    "contract": "CsvDiscoveryProofV1",
+    "tenantId": "t1",
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "classificationGeneration": 3,
+    "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202",
+    "publicationSetId": "00000000-0000-4000-8000-000000000042",
+    "state": "CANDIDATE_AVAILABLE",
+    "requestId": "00000000-0000-4000-8000-000000000032",
+    "candidateId": "00000000-0000-4000-8000-000000000036",
+    "assessRef": "00000000-0000-4000-8000-000000000040",
+    "bindingHash": "cb094fd5962a6315196e5ceb5c9ec0b54060e14fc1e2e406fb6d33edd6217105"
+  },
+  "verified": {
+    "requestHash": "sha256:4a279e78b5cf28d9bdbe92d579fb5dc3020ce1f723aeb61e0bb145d709b64ba1",
+    "assessment": {
+      "verdict": "FIT",
+      "assessRef": "00000000-0000-4000-8000-000000000040",
+      "bindingHash": "cb094fd5962a6315196e5ceb5c9ec0b54060e14fc1e2e406fb6d33edd6217105",
+      "expiresAt": "2026-12-30T10:20:00Z",
+      "evidence": [
+        {
+          "code": "IDENTITY_TRANSFORM",
+          "ordinal": 1,
+          "details": {
+            "version": 1
+          }
+        },
+        {
+          "code": "TYPED_TARGET_PROFILE",
+          "ordinal": 1,
+          "details": {
+            "dataType": "STRING",
+            "targetContextDigest": "64f2d565bc962cd2ba3ed42e70628fb66a6f8b12256fa95a5eff2814784f9eef"
+          }
+        },
+        {
+          "code": "ASSERTED_DOMAIN",
+          "details": {
+            "triple": {
+              "subject": "https://v.invalid/ns/colore",
+              "predicate": "http://www.w3.org/2000/01/rdf-schema#domain",
+              "object": "https://v.invalid/ns/Oggetto",
+              "release": "external:catalog-a:9d19b253f201168128ccadc91b60d0c77f0531b6b47997885a75cd185ffa610f"
+            }
+          }
+        },
+        {
+          "code": "ASSERTED_RANGE",
+          "details": {
+            "triple": {
+              "subject": "https://v.invalid/ns/colore",
+              "predicate": "http://www.w3.org/2000/01/rdf-schema#range",
+              "object": "http://www.w3.org/2001/XMLSchema#string",
+              "release": "external:catalog-a:9d19b253f201168128ccadc91b60d0c77f0531b6b47997885a75cd185ffa610f"
+            }
+          }
+        },
+        {
+          "code": "ASSERTED_PROPERTY_TYPE",
+          "details": {
+            "triple": {
+              "subject": "https://v.invalid/ns/colore",
+              "predicate": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
+              "object": "http://www.w3.org/2002/07/owl#DatatypeProperty",
+              "release": "external:catalog-a:9d19b253f201168128ccadc91b60d0c77f0531b6b47997885a75cd185ffa610f"
+            }
+          }
+        },
+        {
+          "code": "EXTERNAL_RELEASE_VERIFIED",
+          "ordinal": 1,
+          "details": {
+            "providerId": "catalog-a"
+          }
+        }
+      ],
+      "gaps": [],
+      "reasonCodes": [],
+      "terms": [
+        {
+          "semanticId": "https://v.invalid/ns/Oggetto",
+          "artifactType": "CLASS",
+          "role": "ROW_CLASS",
+          "published": {
+            "semanticId": "https://v.invalid/ns/Oggetto",
+            "semanticVersion": "1.0.0",
+            "revisionId": "00000000-0000-4000-8000-000000000041",
+            "publicationSetId": "00000000-0000-4000-8000-000000000042"
+          },
+          "assessRef": "00000000-0000-4000-8000-000000000043",
+          "bindingHash": "d96238917b5ee35650331ef2426c851338ec0be5b92c2db9746fa0bc688b95cc"
+        },
+        {
+          "semanticId": "https://v.invalid/ns/colore",
+          "artifactType": "PROPERTY",
+          "role": "COLUMN",
+          "published": null,
+          "assessRef": "00000000-0000-4000-8000-000000000040",
+          "bindingHash": "cb094fd5962a6315196e5ceb5c9ec0b54060e14fc1e2e406fb6d33edd6217105"
+        }
+      ],
+      "published": null
+    },
+    "label": "Colore",
+    "definition": "Colore dell'oggetto.",
+    "providerName": "Catalogo sintetico A",
+    "context": {
+      "profileDigest": "33bcf6c59659a670333996973d9d237bd29cc9031557077fc9e7a6899d4cf012",
+      "catalogHash": "4eaa50854ebfee50d4b4a6ffac8ddb3b9edd6497cebb0df38ef98ba3e59c79d1",
+      "rowClassRef": "https://v.invalid/ns/Oggetto"
+    },
+    "analysisId": "d6e09ddd7ae2ea01bf4d6e80a8329b4eebe0674e7c9d748da4a872d04aa40959"
+  },
+  "completeQuery": {
+    "contract": "CsvDiscoveryProofV1",
+    "tenantId": "t1",
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "classificationGeneration": 3,
+    "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202",
+    "publicationSetId": "00000000-0000-4000-8000-000000000042",
+    "state": "NO_MATCH"
+  },
+  "complete": {
+    "requestHash": "sha256:51f14032a125fb58ca31ad2b19bfff4fb913971e819e2bbb1b522020754bf484",
+    "complete": true
+  }
+}

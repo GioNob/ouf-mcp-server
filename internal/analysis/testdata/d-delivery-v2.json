@@ -111,7 +111,7 @@
         "providerId": "catalog-a",
         "semanticId": "https://v.invalid/ns/colore",
         "assessRef": "00000000-0000-4000-8000-000000000040",
-        "bindingHash": "4037853c3580db8178c8e47a93e603e9db1cc5b76f8592d55253643615045a83",
+        "bindingHash": "cb094fd5962a6315196e5ceb5c9ec0b54060e14fc1e2e406fb6d33edd6217105",
         "expiresAt": "2026-12-30T10:20:00Z",
         "published": null
       }
@@ -147,7 +147,7 @@
     "analysisId": "00000000-0000-4000-8000-000000000003",
     "operation": "PROPOSE",
     "commandKey": "00000000-0000-4000-8000-000000000050",
-    "requestHash": "sha256:d8160b2b7fd8c87eda3ebebd9e6981bd1f6697f079912c88ece045eed3439880",
+    "requestHash": "sha256:25a6875b5c9a5086ead4cb5876d4501b7bc9c09f3faf9f7ecceb9e3e3bac7d2f",
     "practiceRef": "00000000-0000-4000-8000-000000000002"
   },
   "batchBasis": [
@@ -187,7 +187,7 @@
     "contract": "ouf.csv.discovery-update.v1",
     "state": "UNKNOWN",
     "commandKey": "00000000-0000-4000-8000-000000000050",
-    "requestHash": "sha256:d8160b2b7fd8c87eda3ebebd9e6981bd1f6697f079912c88ece045eed3439880"
+    "requestHash": "sha256:25a6875b5c9a5086ead4cb5876d4501b7bc9c09f3faf9f7ecceb9e3e3bac7d2f"
   },
   "waiting": {
     "status": "WAITING",

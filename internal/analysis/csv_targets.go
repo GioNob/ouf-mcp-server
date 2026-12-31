@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 // Private owner request, always bound to the attested revision, never a chat command.
@@ -79,7 +81,7 @@ func (d TableDraft) meaningHint(offers *CSVMeaningOffers, items []TableReviewIte
 		if s == nil || len(col.Options) > 0 && !s.onlyGenericFits() {
 			continue
 		}
-		if s.Live != nil && s.Live.V2 != nil && !s.Live.V2.noMatchRecorded() || !col.Complete || s.Truncated {
+		if !col.Complete || s.Truncated || manifest.ExternalDiscoveryEnabled() && s.Live != nil && s.Live.V2 != nil && !s.Live.V2.noMatchRecorded() {
 			return "INCOMPLETE"
 		}
 		if items[n].Search.RequestID == "" || !s.RowChecked || s.Batch == nil || s.Batch.Result == nil || !s.Batch.Result.Complete || s.Batch.Result.More {

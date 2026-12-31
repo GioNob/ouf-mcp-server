@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
@@ -127,7 +128,15 @@ func TestTargetWorkerDelivery(t *testing.T) {
 			if err := carried.matchReview(o.store.draft.Start.CSV.Pin, nil, nil, nil, wire255(progress), got.Revision, got.OwnerVersion, got.BasisHash); err != nil || carried.MeaningReview.Confirmed != 1 || carried.Meaning != nil {
 				t.Fatal("owner carry", err)
 			}
-			if !got.TargetOrigin.answersTargets(carried) {
+			t.Setenv(manifest.LiveCatalogsSetting, "true")
+			t.Setenv(manifest.ExternalDiscoverySetting, "false")
+			ordinary := *got
+			ordinary.MeaningReview = &CSVMeaningProgress{Total: len(got.MeaningOffers.Columns) + 1}
+			if got.TargetOrigin.answersTargets(carried) || !got.TargetOrigin.answersTargets(*got) || !got.TargetOrigin.answersTargets(ordinary) {
+				t.Fatal("ordinary review must start without confirmations")
+			}
+			t.Setenv(manifest.ExternalDiscoverySetting, "true")
+			if !got.TargetOrigin.answersTargets(carried) || got.TargetOrigin.answersTargets(ordinary) {
 				t.Fatal("owner kept a compatible choice")
 			}
 			carried.MeaningReview.Confirmed = carried.MeaningReview.Total + 1
@@ -365,6 +374,12 @@ func TestTargetSearchCompleteness(t *testing.T) {
 		t.Fatal("complete search", hint())
 	}
 	s.Live = &liveCatalogSearch{V2: &liveDiscovery{State: "PARTIAL"}}
+	t.Setenv(manifest.LiveCatalogsSetting, "true")
+	t.Setenv(manifest.ExternalDiscoverySetting, "false")
+	if hint() != "CAPACITY" {
+		t.Fatal("disabled discovery changed ordinary hint", hint())
+	}
+	t.Setenv(manifest.ExternalDiscoverySetting, "true")
 	if hint() != "INCOMPLETE" {
 		t.Fatal("partial discovery suggested creation")
 	}
