@@ -190,7 +190,9 @@ func (in TableAssessInput) InvalidField() string {
 		len(in.Target.Transform.Args) == 0 || in.Target.Transform.Args[0] != '{' || !ValidEvidenceJSON(in.Target.Transform.Args) {
 		return "target.transform"
 	}
-	if slices.ContainsFunc(in.Target.Path, func(p string) bool { return !ValidTableReference(p) }) {
+	if slices.ContainsFunc(in.Target.Path, func(p string) bool {
+		return !ValidTableReference(p) && !(in.Candidate.RequestID != "" && validPropertyIRI(p))
+	}) {
 		return "target.path"
 	}
 	c := in.Candidate

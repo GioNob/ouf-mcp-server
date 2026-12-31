@@ -7,7 +7,9 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -31,6 +33,7 @@ type liveCatalogSearch struct {
 	LocalOnlyReason          string                        `json:"localOnlyReason,omitempty"`
 	CatalogWaits             map[string]string             `json:"catalogWaits,omitempty"`
 	Offers                   []liveOffer                   `json:",omitempty"`
+	OversizedIRIs            int                           `json:",omitempty"`
 	Checked                  int
 }
 
@@ -62,7 +65,7 @@ func (l *liveCatalogSearch) observe(raw []byte, now time.Time) bool {
 	}
 	r := orchestration.Result{Body: raw, Observation: orchestration.OwnerObservation{At: now, Status: 200}}
 	parsed := batchDiscoveryResult(BatchWorkColumn{RequestID: l.RequestID}, l.Stage, r)
-	if parsed.State != "PENDING" || json.Unmarshal(raw, &state) != nil || len(state.CatalogWaits) > maxLiveCatalogs || len(state.LocalMatches) > 100 {
+	if parsed.State != "PENDING" || json.Unmarshal(raw, &state) != nil || len(state.LocalMatches) > 100 {
 		return false
 	}
 	for _, m := range state.LocalMatches {
@@ -83,9 +86,13 @@ func (l *liveCatalogSearch) observe(raw []byte, now time.Time) bool {
 	}
 	// Never retain remote explanations. Only the provider and a fixed message
 	// are needed to distinguish a partial answer from an empty search.
+	_, local := state.CatalogWaits[localMirrorID]
+	if !validSourceCount(len(state.CatalogWaits), local) {
+		return false
+	}
 	l.CatalogWaits = nil
 	for id := range state.CatalogWaits {
-		if !catalogID.MatchString(id) {
+		if id != localMirrorID && !catalogID.MatchString(id) {
 			return false
 		}
 		if l.CatalogWaits == nil {
@@ -147,10 +154,14 @@ func (l *liveCatalogSearch) candidates(raw []byte) bool {
 		Candidates                   []json.RawMessage
 		AdoptableCandidateIDs        []string
 	}
-	if len(raw) > 4096 || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &page) != nil || page.RequestID != l.RequestID || page.State != "SUCCEEDED" || page.Candidates == nil || len(page.Candidates) > 16 || len(page.NextCursor) > 256 || page.NextCursor != "" && (page.NextCursor == l.Cursor || len(page.Candidates) == 0) {
+	if len(raw) > 16384 || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &page) != nil || len(raw) > 4096 && len(page.Candidates) != 1 {
+		return false
+	}
+	if page.RequestID != l.RequestID || page.State != "SUCCEEDED" || page.Candidates == nil || len(page.Candidates) > 16 || len(page.NextCursor) > 256 || page.NextCursor != "" && (page.NextCursor == l.Cursor || len(page.Candidates) == 0) {
 		return false
 	}
 	before := len(l.Offers)
+	external := len(page.Candidates)
 	for _, raw := range page.Candidates {
 		var c struct {
 			CandidateID, CanonicalURI, ProviderID, ProviderTrust, ProviderName, Term, Label, State string
@@ -158,7 +169,18 @@ func (l *liveCatalogSearch) candidates(raw []byte) bool {
 			Provenance                                                                             []struct{ ProviderID, ProviderTrust string }
 			TruncatedFields                                                                        []string
 		}
-		if !compactFields(raw) || json.Unmarshal(raw, &c) != nil || !liveID(c.CandidateID) || !slices.Contains(page.AdoptableCandidateIDs, c.CandidateID) || c.State != "AVAILABLE" || !ValidCSVClassIRI(c.CanonicalURI) || c.Score == nil || c.Term == "" || c.Label == "" || c.ProviderName == "" || !catalogID.MatchString(c.ProviderID) || slices.Contains(c.TruncatedFields, "label") {
+		if json.Unmarshal(raw, &c) != nil {
+			continue
+		}
+		if c.ProviderID == localMirrorID {
+			external--
+			continue
+		}
+		if len(c.CanonicalURI) > 2048 {
+			l.OversizedIRIs++
+			continue
+		}
+		if !compactFields(raw) || !liveID(c.CandidateID) || !slices.Contains(page.AdoptableCandidateIDs, c.CandidateID) || c.State != "AVAILABLE" || !validPropertyIRI(c.CanonicalURI) || c.Score == nil || c.Term == "" || strings.TrimSpace(c.Label) == "" || utf8.RuneCountInString(c.Label) > 90 || c.ProviderName == "" || !catalogID.MatchString(c.ProviderID) || slices.Contains(c.TruncatedFields, "label") {
 			continue
 		}
 		switch c.ProviderTrust {
@@ -177,9 +199,9 @@ func (l *liveCatalogSearch) candidates(raw []byte) bool {
 		if len(l.Offers) >= maxLiveCandidates {
 			return false
 		}
-		l.Offers = append(l.Offers, liveOffer{l.RequestID, c.CandidateID, c.CanonicalURI, c.ProviderID, c.ProviderTrust, meaningText(c.Label, "").Label})
+		l.Offers = append(l.Offers, liveOffer{l.RequestID, c.CandidateID, c.CanonicalURI, c.ProviderID, c.ProviderTrust, c.Label})
 	}
-	if l.V2 != nil && len(l.Offers)-before != len(page.Candidates) {
+	if l.V2 != nil && len(l.Offers)-before != external {
 		l.V2.Incomplete = true
 	}
 	l.Cursor = page.NextCursor
@@ -323,6 +345,9 @@ func (l *liveCatalogSearch) step(ctx context.Context, w BatchWorker, i orchestra
 		target := tableTarget(n, d.RowClass.ClassRef, o.CanonicalURI)
 		target.Transform = start.CSV.csvTransform(n, opt, false)
 		var candidate TableCandidate
+		if v := l.V2; v != nil && v.Renewals > 0 && l.AssessmentSlot == 0 {
+			l.AssessmentSlot = v.Renewals + 1
+		}
 		candidate, err = w.AssessTableTarget(orchestration.WithColumnAssessment(ctx, &l.AssessmentSlot), i, sum, d, TableWorkItem{Ordinal: n, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}, opt, TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: revision, Candidate: tableWorkCandidateRef(opt), Target: target})
 		if err == nil || withoutVerdict(err) {
 			l.Checked++

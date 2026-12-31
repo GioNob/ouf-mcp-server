@@ -8,6 +8,8 @@ e `OUF_CSV_EXTERNAL_DISCOVERY_V2_ENABLED=true`. Attivarla solo dopo la qualifica
 congiunta di Gateway, Onboarding e Semantic. I checkpoint V1 restano V1.
 Spegnere la V2 sospende i suoi checkpoint e non autorizza il passaggio a V1.
 
+Per D-155, anche con V2 spenta la ricerca live ammette 256 candidati esterni distinti e rispetta ogni `pollAfterSeconds` rappresentabile, anche oltre 24 ore.
+
 ## Percorso per colonna
 
 1. Dopo la ricerca locale in OntoPiA e nei termini comuni ouf, una colonna
@@ -49,13 +51,25 @@ l'impronta canonica di `["PROPOSE", arguments]`. Solo un `UNKNOWN` del
 contratto `ouf.csv.discovery-update.v1` con chiave e impronta corrispondenti
 riabilita l'invio incerto. Una ricevuta estranea blocca quella consegna.
 Una challenge sostituita a versione crescente rende obsoleto il risultato.
+In questo caso anche l’`UNKNOWN` ordinario, dopo la verifica congiunta dei due
+giornali in Onboarding, consente di ritirare il comando e riclassificare
+la nuova scheda. L’impronta lega chiave, pratica, analisi e lotto.
+La scheda scaduta non riceve altri invii.
 Il worker riconcilia prima ogni invio incerto. Con la scheda valida rimette
 la colonna eleggibile in classificazione, anche da un checkpoint `STALE`.
 Non prolunga la challenge. Un salvataggio parziale sulla stessa scheda
 richiede la rilettura dell'autorità prima di aggiornare la versione di una
 consegna ancora da inviare.
 
-### Compatibilità e ripresa (task 1309)
+### Compatibilità e ripresa
+
+- Una pagina compatta può occupare 4.096 byte, fino a 16.384 con un solo
+  candidato. La denominazione conserva fino a 90 caratteri Unicode.
+  Le IRI oltre 2.048 byte UTF-8 vengono scartate e conteggiate separatamente.
+- Se la prova di `NO_MATCH` riceve 409 `ASSESS_RECEIPT_EXPIRED`, MCP
+  rivaluta tutti i candidati negativi della ricerca prima di ripetere la
+  prova. Il conflitto non distingue le singole ricevute. Un 503 resta
+  un’attesa con riconciliazione se l’esito dell’invio è incerto.
 
 - L'inventario delle fonti consultate ammette `ONTOPIA_MIRROR` oltre
   ai 16 cataloghi esterni. Il mirror non è un provider adottabile.

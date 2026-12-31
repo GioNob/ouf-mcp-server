@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,6 +166,17 @@ func TestExternalV2ReplacementDuringWait(t *testing.T) {
 	if l.Stage != BatchRequest || p.nextLive(items, now.Add(29*time.Hour), owner) != -1 || p.nextLive(items, now.Add(30*time.Hour), owner) != 1 {
 		t.Fatal("lost owner deadline")
 	}
+	card.ChallengeID, card.ExpectedVersion = uuid.NewString(), 9
+	l.reclassify(card, "DISCOVERY_CARD_STALE", false)
+	p = restartPipeline(t, p)
+	l = p.Columns[1].Live
+	doc["classificationGeneration"], doc["operationId"] = json.Number("5"), uuid.NewString()
+	delete(doc, "evidenceHash")
+	doc["evidenceHash"], _ = rowHash(doc)
+	l.classify(orchestration.Result{Body: wire255(doc)}, start, 1, now.Add(16*time.Hour), Scope{})
+	if l.Stage != BatchRequest || !l.Due.Equal(now.Add(30*time.Hour)) {
+		t.Fatal("second renewal")
+	}
 	page := f["page"].(csvObject)
 	if !l.observe(wire255(page), now.Add(30*time.Hour)) {
 		t.Fatal("provider did not recover")
@@ -174,13 +186,86 @@ func TestExternalV2ReplacementDuringWait(t *testing.T) {
 		t.Fatal("recovered provider still open")
 	}
 	l.stopDelivery("DISCOVERY_CARD_STALE")
-	owner.LiveChallenge, owner.OwnerVersion = uuid.NewString(), 9
+	owner.LiveChallenge, owner.OwnerVersion = uuid.NewString(), 10
 	if p.nextLive(items, now.Add(31*time.Hour), owner) != 1 {
 		t.Fatal("stale checkpoint stranded")
 	}
 	l.stopDelivery("MEANING_ORIGIN_DENIED")
 	if p.nextLive(items, now.Add(31*time.Hour), owner) != -1 {
 		t.Fatal("denial revived")
+	}
+}
+
+func TestExternalV2Bounds(t *testing.T) {
+	for _, mode := range []string{"mirror", "page", "iri", "label"} {
+		t.Run(mode, func(t *testing.T) {
+			f, _, _ := externalDocuments(t)
+			page := f["page"].(csvObject)
+			c := page["candidates"].([]any)[0].(csvObject)
+			read := func(size int) *liveCatalogSearch {
+				raw := wire255(page)
+				if size > 0 {
+					raw = append(raw, strings.Repeat(" ", size-len(raw))...)
+				}
+				l := &liveCatalogSearch{Stage: BatchCandidates, RequestID: page["requestId"].(string), V2: &liveDiscovery{}}
+				if !l.candidates(raw) {
+					return nil
+				}
+				return l
+			}
+			switch mode {
+			case "mirror":
+				page["sourceProviderIds"] = []string{"ONTOPIA_MIRROR", "catalog-a"}
+				page["candidateCount"] = 0
+				c["providerId"] = "ONTOPIA_MIRROR"
+				c["provenance"].([]any)[0].(csvObject)["providerId"] = "ONTOPIA_MIRROR"
+				l := read(0)
+				if l == nil || len(l.Offers) != 0 || len(l.V2.Providers) != 2 {
+					t.Fatal("local source")
+				}
+				l.finish("")
+				if l.V2.State != "NO_MATCH" {
+					t.Fatal(l.V2.State)
+				}
+				page["missingProviderIds"] = []string{"ONTOPIA_MIRROR"}
+				if l = read(0); l == nil || l.V2.State != "PARTIAL" || l.Stage != BatchStatus {
+					t.Fatal("missing local evidence")
+				}
+			case "page":
+				if read(16384) == nil || read(16385) != nil {
+					t.Fatal("single candidate limit")
+				}
+				page["candidates"] = []any{c, c}
+				if read(4096) == nil || read(4097) != nil {
+					t.Fatal("multiple candidate limit")
+				}
+			case "iri", "label":
+				field, value := "canonicalUri", "urn:"+strings.Repeat("x", 2044)
+				if mode == "label" {
+					field, value = "label", strings.Repeat("\U00010400", 90)
+				}
+				c[field] = value
+				l := read(0)
+				if l == nil || len(l.Offers) != 1 || mode == "label" && l.Offers[0].Label != value {
+					t.Fatal("valid boundary lost")
+				}
+				c[field] = value + "x"
+				l = read(0)
+				if l == nil || len(l.Offers) != 0 || !l.V2.Incomplete {
+					t.Fatal("over limit accepted")
+				}
+				if mode == "iri" {
+					good := previewObject(wire255(c))
+					good["canonicalUri"], good["candidateId"] = "urn:valid", uuid.NewString()
+					page["candidates"] = []any{c, good}
+					page["adoptableCandidateIds"] = []string{c["candidateId"].(string), good["candidateId"].(string)}
+					l = read(0)
+					if l == nil || l.OversizedIRIs != 1 || len(l.Offers) != 1 || l.Offers[0].CanonicalURI != "urn:valid" {
+						t.Fatal("sibling candidate lost")
+					}
+				}
+			}
+		})
 	}
 }
 

@@ -905,7 +905,7 @@ func TestExternalV2HumanAndTargets(t *testing.T) {
 }
 
 func TestExternalV2DelegatedDelivery(t *testing.T) {
-	for _, mode := range []string{"recorded", "response lost", "stale", "empty", "partial save", "not received", "legacy receipt", "replacement", "release", "release empty", "release successor", "release retry", "expired", "lost then replaced"} {
+	for _, mode := range []string{"recorded", "response lost", "stale", "empty", "partial save", "not received", "legacy receipt", "replacement", "release", "release empty", "release successor", "release retry", "expired", "lost then replaced", "absent replaced", "release stale pin", "negative expired", "unicode offer"} {
 		t.Run(mode, func(t *testing.T) {
 			f, g, _ := externalDocuments(t)
 			c, base, i, ctx, bridge := columnRun(t, 3)
@@ -950,7 +950,20 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 			posts, reads, searches, metadataReads := 0, 0, 0, 0
 			empty := mode == "empty" || mode == "release empty"
 			release := strings.HasPrefix(mode, "release")
-			replaced := mode == "replacement" || mode == "lost then replaced"
+			negative := mode == "negative expired"
+			count := 1
+			if empty {
+				count = 0
+			} else if negative {
+				count = 2
+			}
+			var longIRI string
+			if mode == "unicode offer" {
+				longIRI = "urn:" + strings.Repeat("\u00e8", 1022)
+				candidate := f["page"].(csvObject)["candidates"].([]any)[0].(csvObject)
+				candidate["canonicalUri"], candidate["label"] = longIRI, strings.Repeat("\U00010400", 90)
+			}
+			replaced := mode == "absent replaced" || mode == "replacement" || mode == "lost then replaced"
 			var firstKey string
 			assessments, pins := 0, 0
 			currentPin := b.Pin
@@ -972,6 +985,9 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 				switch r.CapabilityID {
 				case pinRead:
 					pins++
+					if mode == "release stale pin" && pins == 1 {
+						return orchestration.GatewayResponse{Status: 409, RetryAfter: "108000", Problem: &orchestration.Problem{Status: 409, Code: "ROW_STALE_VERSION"}, Body: wire255(csvObject{"code": "ROW_STALE_VERSION"})}, nil
+					}
 					if mode == "release retry" && pins == 1 {
 						return orchestration.GatewayResponse{Status: 599, RetryAfter: "108000"}, nil
 					}
@@ -984,6 +1000,11 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 						reads++
 						if args["requestHash"] != hash || args["commandKey"] != saved["commandKey"] {
 							t.Fatal("unbound reconciliation")
+						}
+						if mode == "absent replaced" {
+							return liveResponse(csvObject{"status": "UNKNOWN", "state": "UNKNOWN", "requestHash": hash, "practiceRef": b.Pin.PracticeRef, "onboardingVersionId": b.Pin.PracticeRef, "sourceId": b.Pin.SourceID, "profileHash": b.Pin.ProfileHash, "version": owner.OwnerVersion, "revision": 2, "challengeStatus": "CREATED", "terminal": false,
+								"next":   csvObject{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "AGENT", "reasonCode": "CSV_COMMAND_UNKNOWN"},
+								"resume": csvObject{"contract": "ouf.next-step.v1", "action": "CALL_TOOL", "reasonCode": "CSV_READ_PRACTICE", "tool": "source.onboarding.read", "arguments": csvObject{"sourceId": b.Pin.SourceID, "onboardingVersionId": b.Pin.PracticeRef}}}), nil
 						}
 						if mode == "legacy receipt" {
 							return liveResponse(csvObject{"state": "UNKNOWN"}), nil
@@ -1023,9 +1044,16 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 					}
 					return liveResponse(f["waiting"]), nil
 				case "ouf.semantic.discovery.status":
-					return liveResponse(csvObject{"requestId": args["requestId"], "state": "SUCCEEDED", "recoveryState": "ACTIVE", "candidateCount": map[bool]int{true: 0, false: 1}[empty]}), nil
+					return liveResponse(csvObject{"requestId": args["requestId"], "state": "SUCCEEDED", "recoveryState": "ACTIVE", "candidateCount": count}), nil
 				case "ouf.semantic.discovery.candidates":
 					page := f["page"].(csvObject)
+					if negative {
+						second := previewObject(wire255(page["candidates"].([]any)[0]))
+						second["candidateId"], second["canonicalUri"] = uuid.NewString(), "urn:second"
+						page["candidateCount"] = 2
+						page["candidates"] = append(page["candidates"].([]any), second)
+						page["adoptableCandidateIds"] = append(page["adoptableCandidateIds"].([]any), second["candidateId"])
+					}
 					if empty {
 						page["candidateCount"] = 0
 						page["candidates"] = []any{}
@@ -1034,12 +1062,18 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 					return liveResponse(page), nil
 				case "ouf.semantic.discovery.assess":
 					assessments++
+					if negative {
+						return liveResponse(csvObject{"verdict": "INCOMPATIBLE", "reasonCodes": []string{"RANGE_MISMATCH"}}), nil
+					}
 					fit := previewObject(liveFixture(t, "owner-proof-tenant"))["verified"].(csvObject)["assessment"].(csvObject)
 					fit["expiresAt"] = time.Now().UTC().Add(time.Hour)
 					root := fit["terms"].([]any)[0].(csvObject)
 					root["semanticId"] = p.Root
 					root["published"].(csvObject)["semanticId"] = p.Root
 					root["published"].(csvObject)["publicationSetId"] = b.Pin.Catalog.PublicationSetID
+					if longIRI != "" {
+						fit["terms"].([]any)[1].(csvObject)["semanticId"] = longIRI
+					}
 					if assessments == 2 && release {
 						root["published"].(csvObject)["publicationSetId"] = currentPin.Catalog.PublicationSetID
 						if previewObject(r.TableContext)["catalogHash"] != strings.TrimPrefix(currentPin.Catalog.Hash, "sha256:") {
@@ -1074,14 +1108,17 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 					}
 					if update["state"] == "CANDIDATE_AVAILABLE" || update["state"] == "NO_MATCH" {
 						posts++
-						if posts == 1 && (release || mode == "expired") {
+						if longIRI != "" && update["offer"].(csvObject)["semanticId"] != longIRI {
+							t.Fatal("IRI changed")
+						}
+						if posts == 1 && (negative || release || mode == "expired") {
 							code := "DISCOVERY_RELEASE_CHANGED"
 							if !release {
 								code = "ASSESS_RECEIPT_EXPIRED"
 							}
 							return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: code}, Body: wire255(csvObject{"code": code})}, nil
 						}
-						if posts == 1 && mode == "lost then replaced" {
+						if posts == 1 && (mode == "lost then replaced" || mode == "absent replaced") {
 							hash, _ = mutationHash("PROPOSE", args)
 							replace()
 							return orchestration.GatewayResponse{Status: 504}, nil
@@ -1091,7 +1128,7 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 						}
 						previous := hash
 						hash, _ = mutationHash("PROPOSE", args)
-						if posts > 1 && !release && !replaced && mode != "expired" && (reads != 1 || previous != hash) {
+						if posts > 1 && !negative && !release && !replaced && mode != "expired" && (reads != 1 || previous != hash) {
 							t.Fatal("retry without scoped absence or changed key")
 						}
 						if mode == "not received" && posts == 1 || mode == "response lost" || mode == "legacy receipt" {
@@ -1107,7 +1144,7 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 			for range 24 {
 				d.RowClass.Pipeline = restartPipeline(t, d.RowClass.Pipeline)
 				l := d.RowClass.Pipeline.Columns[1].Live
-				if mode == "release retry" && pins == 1 && l.V2.RefreshRelease && l.Failures > 0 {
+				if (mode == "release retry" || mode == "release stale pin") && pins == 1 && l.V2.RefreshRelease && l.Failures > 0 {
 					if l.Due.Before(time.Now().Add(29*time.Hour)) || l.V2.State != "RETRY_WAIT" {
 						t.Fatal("lost temporary pin delay", l.Due, l.V2.State)
 					}
@@ -1133,6 +1170,15 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 			}
 			if before != Digest(owner) || d.Revision != revision || choices != Digest(st.items) {
 				t.Fatal("changed the review", searches)
+			}
+			if negative {
+				if searches != 1 || assessments != 4 || posts != 2 || !l.V2.noMatchRecorded() {
+					t.Fatalf("negative search=%d assessments=%d posts=%d state=%s", searches, assessments, posts, l.V2.State)
+				}
+				return
+			}
+			if mode == "absent replaced" && (reads != 1 || len(l.V2.History) != 1 || l.V2.History[0].Phase != "RETIRED") {
+				t.Fatal("old delivery not retired")
 			}
 			if release || replaced || mode == "expired" {
 				wantSearches, wantPosts := 2, 2

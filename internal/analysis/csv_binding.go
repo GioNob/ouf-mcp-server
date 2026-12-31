@@ -244,6 +244,12 @@ func csvRowClass(ref string) bool {
 	return len(ref) <= 512 && ValidTableReference(ref) && strings.Contains(ref, ":")
 }
 
+var propertyIRI = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9:._~/#%@+\\p{L}\\p{N}-]*$")
+
+func validPropertyIRI(ref string) bool {
+	return len(ref) <= 2048 && strings.Contains(ref, ":") && propertyIRI.MatchString(ref)
+}
+
 func ValidCSVClassIRI(ref string) bool {
 	return csvRowClass(ref)
 }
@@ -273,7 +279,7 @@ func (b CSVBinding) UsableClass(c TableClassCandidate) bool {
 	return c.Publication != nil && c.ClassRef == c.Publication.SemanticID && csvRowClass(c.ClassRef) && b.accepts(*c.Publication)
 }
 func (b CSVBinding) accepts(p PublishedMatch) bool {
-	return p.PublicationSetID == b.Pin.Catalog.PublicationSetID && CanonicalUUID(p.RevisionID) && p.SemanticVersion != "" && ValidTableReference(p.SemanticID)
+	return p.PublicationSetID == b.Pin.Catalog.PublicationSetID && CanonicalUUID(p.RevisionID) && p.SemanticVersion != "" && (ValidTableReference(p.SemanticID) || validPropertyIRI(p.SemanticID))
 }
 func (b CSVBinding) published(raw []byte, p PublishedMatch, typ string) bool {
 	if _, ok := closedFields(raw, "semanticId", "semanticVersion", "revisionId", "publicationSetId", "artifactType", "status"); !ok || !b.accepts(p) || !ValidEvidenceJSON(raw) {

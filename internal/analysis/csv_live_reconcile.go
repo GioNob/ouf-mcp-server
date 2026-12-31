@@ -14,8 +14,7 @@ func (d *liveDelivery) query(s BatchStart) csvObject {
 	return CSVRevision{CommandKey: d.CommandKey, RequestHash: d.RequestHash}.reconcileQuery(s)
 }
 
-// A legacy UNKNOWN concerns csv_revision only. It proves nothing about
-// the independent offer journal. Only an explicit scoped absence can rearm.
+// Only a scoped discovery UNKNOWN may rearm the original delivery.
 func (d *liveDelivery) accept(raw []byte, lookup bool) bool {
 	if !ValidEvidenceJSON(raw) {
 		return false
@@ -68,7 +67,7 @@ func (l *liveCatalogSearch) stopDelivery(reason string) {
 
 // PREPARED -> RECONCILE_REQUIRED is persisted before I/O, including the
 // very first send. The next worker can only read the owner after a crash.
-func (l *liveCatalogSearch) deliver(ctx context.Context, c Coordinator, i orchestration.Identity, sum string, s BatchStart, lookup, truncated bool) {
+func (l *liveCatalogSearch) deliver(ctx context.Context, c Coordinator, i orchestration.Identity, sum string, s BatchStart, lookup, truncated bool, replacement *liveCard) {
 	v := l.V2
 	d := v.Delivery
 	args := l.deliveryArgs(s, d.CommandKey, v.Sequence)
@@ -85,6 +84,27 @@ func (l *liveCatalogSearch) deliver(ctx context.Context, c Coordinator, i orches
 		r, err = c.csvRequest(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, d.Dispatches, false, false, s.CSV.Pin)
 	}
 	if err == nil && r.Problem == nil && !r.Replay && r.Observation.Status == 200 {
+		if lookup && replacement != nil {
+			// The canonical hash above binds command key, batch, analysis and practice.
+			// Ordinary UNKNOWN covers both journals. Retire without rearming.
+			reply, receiptErr := ownerReceipt(r.Body, d.RequestHash)
+			cont := reply.continuation
+			pin := s.CSV.Pin
+			if errors.Is(receiptErr, ErrUnavailable) && reply.Status == "UNKNOWN" &&
+				cont.For(pin.SourceID, pin.PracticeRef, pin.ProfileHash) && !cont.Terminal &&
+				cont.State == "UNKNOWN" && cont.Next.Reason == "CSV_COMMAND_UNKNOWN" && cont.Next.Action == "BLOCKED" {
+				fields := previewObject(r.Body)
+				for key, want := range d.query(s) {
+					if got, present := fields[key]; present && got != want {
+						l.stopDelivery(InvalidOwner)
+						return
+					}
+				}
+				d.Phase = "RETIRED"
+				l.reclassify(*replacement, "DISCOVERY_CARD_STALE", truncated)
+				return
+			}
+		}
 		if d.accept(r.Body, lookup) {
 			return
 		}
@@ -109,9 +129,15 @@ func (l *liveCatalogSearch) deliver(ctx context.Context, c Coordinator, i orches
 			l.stopDelivery("DISCOVERY_CARD_STALE")
 			return
 		case "ASSESS_RECEIPT_EXPIRED":
-			if !lookup && l.Proposal != nil && l.Checked > 0 {
+			if !lookup && l.Checked > 0 && (l.Proposal != nil || d.State == "NO_MATCH") {
+				// The conflict identifies the search, not individual negative receipts.
+				// Recheck the complete negative set with fresh admission slots.
+				if d.State == "NO_MATCH" {
+					l.Checked = 0
+				} else {
+					l.Checked--
+				}
 				v.Renewals++
-				l.Checked--
 				l.Stage, l.Proposal, l.AssessmentSlot = TableAssess, nil, v.Renewals+1
 				v.Delivery, v.State = nil, "SEARCHING"
 				return

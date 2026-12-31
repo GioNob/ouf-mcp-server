@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const localMirrorID = "ONTOPIA_MIRROR"
+
 const discoveryContract = "ouf.csv.discovery-update.v1"
 
 // Only a fresh IN_REVIEW observation can supply the card. The persisted
@@ -85,6 +87,8 @@ func (l *liveCatalogSearch) reclassify(card liveCard, reason string, truncated b
 		}
 		if len(v.Missing) == 1 {
 			old.WaitingProvider = v.Missing[0]
+		} else if len(v.Missing) == 0 && len(history) > 0 {
+			old.WaitingProvider = history[len(history)-1].WaitingProvider
 		}
 		if d := v.Delivery; d != nil {
 			old.CommandKey, old.RequestHash, old.Phase, old.Receipt = d.CommandKey, d.RequestHash, d.Phase, d.Receipt
@@ -233,28 +237,34 @@ type liveProgress struct {
 	CatalogWaits                                            map[string]string
 }
 
+func validSourceCount(n int, local bool) bool {
+	return n <= maxLiveCatalogs || local && n == maxLiveCatalogs+1
+}
+
 func (l *liveCatalogSearch) progress(raw []byte, page bool, now time.Time) bool {
 	var r liveProgress
 	v := l.V2
-	if json.Unmarshal(raw, &r) != nil || len(r.MissingProviderIDs) > maxLiveCatalogs || len(r.SourceProviderIDs) > maxLiveCatalogs+1 || r.CandidateCount != nil && (*r.CandidateCount < 0 || *r.CandidateCount > maxLiveCandidates) {
+	if json.Unmarshal(raw, &r) != nil ||
+		!validSourceCount(len(r.MissingProviderIDs), slices.Contains(r.MissingProviderIDs, localMirrorID)) ||
+		!validSourceCount(len(r.SourceProviderIDs), slices.Contains(r.SourceProviderIDs, localMirrorID)) ||
+		r.CandidateCount != nil && (*r.CandidateCount < 0 || *r.CandidateCount > maxLiveCandidates) {
 		return false
 	}
 	for _, id := range r.MissingProviderIDs {
-		if !catalogID.MatchString(id) {
+		if id != localMirrorID && !catalogID.MatchString(id) {
 			return false
 		}
 	}
 	// The local mirror is a consulted source, never an adoptable catalog.
-	const mirror = "ONTOPIA_MIRROR"
 	for _, id := range r.SourceProviderIDs {
-		if id != mirror && !catalogID.MatchString(id) {
+		if id != localMirrorID && !catalogID.MatchString(id) {
 			return false
 		}
 		if !slices.Contains(v.Providers, id) {
 			v.Providers = append(v.Providers, id)
 		}
 	}
-	if len(v.Providers) > maxLiveCatalogs+1 || len(v.Providers) > maxLiveCatalogs && !slices.Contains(v.Providers, mirror) {
+	if !validSourceCount(len(v.Providers), slices.Contains(v.Providers, localMirrorID)) {
 		return false
 	}
 	v.Missing = r.MissingProviderIDs

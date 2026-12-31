@@ -66,7 +66,7 @@ func (b CSVBinding) validTerms(c TableCandidate, source *PublishedMatch) bool {
 	var path []string
 	for n, t := range c.Terms {
 		p, ok := b.livePublication(t.Published, t.SemanticID)
-		if !ok || !ValidTableReference(t.SemanticID) || !strings.Contains(t.SemanticID, ":") || seen[t.SemanticID] || !CanonicalUUID(t.AssessRef) || refs[t.AssessRef] || !ValidBatchHash(t.BindingHash) {
+		if !ok || !validPropertyIRI(t.SemanticID) || seen[t.SemanticID] || !CanonicalUUID(t.AssessRef) || refs[t.AssessRef] || !ValidBatchHash(t.BindingHash) {
 			return false
 		}
 		seen[t.SemanticID], refs[t.AssessRef] = true, true

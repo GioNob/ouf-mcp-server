@@ -44,7 +44,7 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 		}
 		s := p.Columns[n]
 		l := s.Live
-		var refresh *liveCard
+		var refresh, replacement *liveCard
 		current := d
 		if v := l.V2; v != nil {
 			card, valid := owner.liveCard(b.Pin)
@@ -62,6 +62,7 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 					p.LiveNext = (n + 1) % len(items)
 					return true, save(nil)
 				}
+				replacement = &card
 				// Resolve the old command by key only. Neither a RECORDED nor an
 				// UNKNOWN permits a POST against the replaced challenge.
 			case prior != card || card.ExpectedVersion < v.Card.ExpectedVersion:
@@ -150,7 +151,7 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 			pin, err := c.columnPin(call, i, sum, current.Start)
 			switch {
 			case err != nil:
-				attempt.refusal(orchestration.Result{}, err, w.now())
+				attempt.refusal(orchestration.Result{}, propagationDelay(err), w.now())
 			case !sameCSVPin(pin, current.Start.CSV.Pin) && !current.Start.CSVSuccessor(pin):
 				attempt.stopDelivery("MEANING_ORIGIN_DENIED")
 			default:
@@ -164,7 +165,7 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 			attempt.revalidate(call, c, i, sum, current.Start, n, *refresh)
 		} else if delivering {
 			attempt.Attempts++
-			attempt.deliver(call, c, i, sum, current.Start, lookup, s.Truncated)
+			attempt.deliver(call, c, i, sum, current.Start, lookup, s.Truncated, replacement)
 		} else {
 			attempt.step(call, w, i, sum, current, items[n], s, p.Journal.AssessmentRevision)
 		}
