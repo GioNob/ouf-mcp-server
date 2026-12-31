@@ -64,7 +64,7 @@ func (r CSVRevision) anomaliesResolved(next CSVRevision) bool {
 // A withdrawn publication no longer exposes the lot. Only a read or a
 // final stop can replace the visible checkpoint, never another command.
 func withdrawalAfterVisible(old, c *orchestration.CSVContinuation) bool {
-	if old.State != "VISIBLE" || old.OutcomeReceiptRef == "" || c.OutcomeReceiptRef != "" || c.State != "HELD" ||
+	if old == nil || c == nil || old.State != "VISIBLE" || old.OutcomeReceiptRef == "" || c.OutcomeReceiptRef != "" || c.State != "HELD" ||
 		c.ReceiptRef != old.ReceiptRef || c.BasisHash != old.BasisHash || !c.For(old.SourceID, old.PracticeRef, old.ProfileHash) {
 		return false
 	}

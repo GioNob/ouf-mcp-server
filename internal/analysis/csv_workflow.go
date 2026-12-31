@@ -994,6 +994,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if cmd != nil {
 			return zero, ErrConflict
 		}
+		// Of everything closed, only a publication can still change: a person can withdraw it.
+		// The checkpoint stays. A failed read says nothing new.
+		if prev.State == "VISIBLE" {
+			if now, err := c.CSVObserve(ctx, i, s, *prev); err == nil && withdrawalAfterVisible(prev.Continuation, now.Continuation) {
+				return now, nil
+			}
+		}
 		return *prev, nil
 	}
 	if prev != nil && prev.waitingRows() {

@@ -269,8 +269,28 @@ func TestCSVContinuationBatchRestart(t *testing.T) {
 		step, _ = done["next"].(nextstep.Object)
 		obs, _ := done["observation"].(nextstep.Object)
 		data, _ = obs["data"].(nextstep.Object)
-		if done["changed"] != true || step["action"] != "DONE" || data["terminal"] != true || data["practiceRef"] != p.PracticeRef || data["resume"] != nil || !table.store.head.Closed() {
+		if done["changed"] != true || step["action"] != "CALL_TOOL" || step["tool"] != "urban.object.search" || data["terminal"] != true || data["practiceRef"] != p.PracticeRef || data["resume"] != nil || !table.store.head.Closed() {
 			t.Fatal("not concluded", step["action"], step["reasonCode"], data["terminal"])
+		}
+		// The person withdraws it later. The chat must not keep saying that it is visible.
+		read := nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}
+		visible := current
+		current = sample("csv-visible-reviewed")
+		for _, k := range []string{"outcomeReceiptRef", "publicationRef", "canonicalType", "anomalyReviewPending", "loadOutcome"} {
+			delete(current, k)
+		}
+		current["state"], current["workflowState"], current["reasonCode"], current["allowedActions"] = "HELD", "WITHDRAWN", "PUBLICATION_WITHDRAWN", []any{"NONE"}
+		current["next"] = nextstep.Object{"action": "BLOCKED", "actor": "HUMAN_THS", "contract": "ouf.next-step.v1", "reasonCode": "CSV_WITHDRAWN", "alternatives": []any{}, "userMessage": "Ritirata."}
+		gone := call("source.analysis.read", read)
+		step, _ = gone["next"].(nextstep.Object)
+		if msg, _ := step["userMessage"].(string); step["action"] != "BLOCKED" || step["reasonCode"] != "CSV_WITHDRAWN" || !strings.Contains(msg, "ritirata") {
+			t.Fatal("withdrawal not told", step["action"], step["reasonCode"], msg)
+		}
+		// Anything else leaves the closed result as it was.
+		current = visible
+		step, _ = call("source.analysis.read", read)["next"].(nextstep.Object)
+		if step["reasonCode"] != "CSV_VISIBLE" {
+			t.Fatal("closed result lost", step["action"], step["reasonCode"])
 		}
 	})
 }
