@@ -326,6 +326,10 @@ func Guide(next Object) {
 	turn := "aspetta, ti scrivo io qui"
 	switch next["action"] {
 	case "DONE":
+		if (reason == "CSV_VISIBLE" || reason == "READ_VERIFIED") && strings.Contains(msg, referenceReviewPath) {
+			// Loading is done, but the separate review remains actionable.
+			return
+		}
 		turn = doneTurn
 		switch reason {
 		case "DOUBTS_ASSIGNED":

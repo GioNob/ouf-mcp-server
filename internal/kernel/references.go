@@ -10,7 +10,32 @@ import (
 	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 )
+
+// A review is independent of the import. Keep the validated action for
+// both legacy practice reads and terminal/resume observations.
+func referencePractice(next, args, obs nextstep.Object) {
+	practice, _ := args["onboardingVersionId"].(string)
+	source, _ := args["sourceId"].(string)
+	if practice == "" || source == "" || obs["onboardingVersionId"] != practice || obs["sourceId"] != source ||
+		obs["practiceRef"] != nil && obs["practiceRef"] != practice {
+		return
+	}
+	switch obs["state"] {
+	case "VISIBLE":
+		if obs["workflowState"] != "ACTIVE" || next["action"] != "DONE" || next["reasonCode"] != "CSV_VISIBLE" {
+			return
+		}
+	case "IN_REVIEW":
+		if obs["workflowState"] != "IN_REVIEW" || next["action"] != "WAIT_FOR_HUMAN" || obs["humanReviewPending"] != true {
+			return
+		}
+	default:
+		return
+	}
+	nextstep.ReferenceReview(next, practice)
+}
 
 var referenceCursor = regexp.MustCompile("^[A-Za-z0-9_-]{1,256}$")
 
@@ -48,7 +73,7 @@ func validReferenceQuery(raw []byte, q relatedSearchInput) bool {
 		}
 	}
 	u, err := url.Parse(q.RelationIRI)
-	if !analysis.ValidEvidenceJSON(raw) || !referenceFields(raw, keys...) || !analysis.CanonicalUUID(q.AnchorObjectID) || !referenceType(q.AnchorTypeCode) || err != nil || !u.IsAbs() || utf8.RuneCountInString(q.RelationIRI) > 256 || strings.IndexFunc(q.RelationIRI, unicode.IsSpace) >= 0 || q.Direction != "INBOUND" && q.Direction != "OUTBOUND" || q.Limit < 1 || q.Limit > 200 || len(q.TargetTypeCodes) < 1 || len(q.TargetTypeCodes) > 10 {
+	if !analysis.ValidEvidenceJSON(raw) || !referenceFields(raw, keys...) || !analysis.ReferenceUUID(q.AnchorObjectID) || !referenceType(q.AnchorTypeCode) || err != nil || !u.IsAbs() || utf8.RuneCountInString(q.RelationIRI) > 256 || strings.IndexFunc(q.RelationIRI, unicode.IsSpace) >= 0 || q.Direction != "INBOUND" && q.Direction != "OUTBOUND" || q.Limit < 1 || q.Limit > 200 || len(q.TargetTypeCodes) < 1 || len(q.TargetTypeCodes) > 10 {
 		return false
 	}
 	for n, t := range q.TargetTypeCodes {
@@ -65,14 +90,19 @@ func stripReferenceReview(value any) bool {
 	removed := false
 	switch obj := value.(type) {
 	case map[string]any:
-		if obj["contract"] == "ReferenceDoubtsV1" || obj["contract"] == "ReferenceBindingV1" ||
-			obj["ruleId"] != nil && (obj["question"] != nil || obj["groupId"] != nil) {
+		// Drop the envelope too. Even the number of empty options, a
+		// continuation or a digest can disclose an inaccessible list.
+		contract, _ := obj["contract"].(string)
+		if strings.HasPrefix(contract, "Reference") && contract != "ReferenceDefinitionV1" || obj["optionId"] != nil ||
+			obj["ruleId"] != nil && (obj["question"] != nil || obj["groupId"] != nil || obj["options"] != nil) {
 			clear(obj)
 			return true
 		}
 		for key, child := range obj {
 			switch strings.ToLower(key) {
-			case "examples", "previewhash", "snapshothash", "samplevalues", "filename", "referencepreview", "referencedoubts":
+			case "examples", "previewhash", "snapshothash", "samplevalues", "samples", "filename",
+				"referencepreview", "referencedoubts", "referencequestions", "referenceoptions",
+				"referencereviewpending", "referencereviewurl", "referencecandidates", "referencekeys":
 				delete(obj, key)
 				removed = true
 			default:
@@ -127,7 +157,7 @@ func validReferencePage(args, raw []byte) bool {
 	seen := map[string]bool{}
 	for _, row := range page.Hits {
 		var h struct{ RelationshipID, UrbanObjectID, CanonicalType string }
-		if !referenceFields(row, "relationshipId", "urbanObjectId", "canonicalType") || json.Unmarshal(row, &h) != nil || !analysis.CanonicalUUID(h.RelationshipID) || !analysis.CanonicalUUID(h.UrbanObjectID) || seen[h.RelationshipID] || !slices.Contains(q.TargetTypeCodes, h.CanonicalType) {
+		if !referenceFields(row, "relationshipId", "urbanObjectId", "canonicalType") || json.Unmarshal(row, &h) != nil || !analysis.ReferenceUUID(h.RelationshipID) || !analysis.ReferenceUUID(h.UrbanObjectID) || seen[h.RelationshipID] || !slices.Contains(q.TargetTypeCodes, h.CanonicalType) {
 			return false
 		}
 		seen[h.RelationshipID] = true

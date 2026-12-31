@@ -604,6 +604,9 @@ func (s BatchStart) CSVSuccessor(pin CSVPin) bool {
 	return sameCSVPin(pin, old)
 }
 
+// ReferenceUUID also excludes the nil UUID from reference selectors and results.
+func ReferenceUUID(id string) bool { return liveID(id) }
+
 // A summary belongs to this read only. Never checkpoint the URL or the notice.
 type CSVSummary struct {
 	ReferenceReview bool `json:",omitempty"`
@@ -703,7 +706,9 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 	if reply.Version != r.OwnerVersion && manifest.CSVPublicLinksEnabled() && v.VisibilityURL == "" {
 		return lost("LINK_OF_ANOTHER_VERSION")
 	}
-	out.ReferenceReview = manifest.ReferencesEnabled() && reply.Version == r.OwnerVersion
+	// A visible publication, a link count and an open citation say nothing
+	// about a HUMAN decision. Only the current owner read can request one.
+	out.ReferenceReview = manifest.ReferencesEnabled() && reply.Version == r.OwnerVersion && fields["referenceReviewPending"] == true
 	out.CSVVisibility, out.Linked = v, reply.Version == r.OwnerVersion && manifest.CSVPublicLinksEnabled() && r.HasLinked()
 	if counts := versionCounts(result.Body, s.CSV.Pin); counts.For(s.CSV.Destination) && reply.PublicationRef == r.PublicationRef {
 		out.VersionCounts = counts
@@ -1856,7 +1861,7 @@ func (r *CSVRevision) verifyReply(s BatchStart, attested RowCatalog, body []byte
 	_, ignored, _ := csvOpenData(fields, s.CSV.Pin.PracticeRef)
 	openDataIgnored(ignored)
 	// Counts for the person, never evidence of the attested model.
-	for _, key := range []string{"openData", "heldRows", "rowCount", "rowOutcome"} {
+	for _, key := range []string{"openData", "heldRows", "rowCount", "rowOutcome", "referenceReviewPending"} {
 		delete(fields, key)
 	}
 	if s.CSV.Pin.public() {

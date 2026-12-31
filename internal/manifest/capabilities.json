@@ -496,7 +496,8 @@
       "capabilityId": "urban.object.related_search",
       "purpose": "Find objects connected to a known anchor through governed relationship rules",
       "useWhen": [
-        "the anchor and bounded relationship pattern are known"
+        "the anchor and bounded relationship pattern are known",
+        "For a published ReferenceDefinitionV1 use definition.iri as relationIri in both directions. OUTBOUND starts at the source, INBOUND at the destination. The governing semantic_id may differ from definition.iri. Follow next for each authorized page. Only invite review when next supplies a THS link. Never request samples or confirm links in chat."
       ],
       "doNotUseWhen": [
         "recursive traversal or arbitrary query execution is required"

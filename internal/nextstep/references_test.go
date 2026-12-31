@@ -47,16 +47,72 @@ func TestE6InverseSelection(t *testing.T) {
 func TestE6THS(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	id := "00000000-0000-4000-8000-000000000002"
-	next := Object{}
+	next := Object{"action": "DONE"}
 	ReferenceReview(next, id)
-	if !strings.Contains(next["userMessage"].(string), "https://review.invalid/trusted-human/onboarding/?practice="+id) {
+	if !strings.Contains(next["userMessage"].(string), "https://review.invalid/trusted-human/onboarding/references/?practice="+id) {
 		t.Fatal("review")
 	}
+	for _, invalid := range []string{"", "00000000-0000-0000-0000-000000000000", id + "&other=x"} {
+		next = Object{"action": "DONE"}
+		ReferenceReview(next, invalid)
+		if next["userMessage"] != nil {
+			t.Fatal("unbound invitation")
+		}
+	}
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid/PRIVATE")
-	next = Object{}
+	next = Object{"action": "DONE"}
 	ReferenceReview(next, id)
 	if next["userMessage"] != nil {
 		t.Fatal("invalid origin")
+	}
+}
+
+func TestReferenceLongSummary(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	id := "00000000-0000-4000-8000-000000000002"
+	data := "https://review.invalid/trusted-human/published-data/?practice=" + id
+	n := Object{"action": "DONE", "reasonCode": "READ_VERIFIED", "userMessage": strings.Repeat("x", 280) + " " + data}
+	ReferenceReview(n, id)
+	Guide(n)
+	msg, _ := n["userMessage"].(string)
+	if runes(msg) > messageMax || !strings.Contains(msg, data) || !strings.Contains(msg, "/trusted-human/onboarding/references/?practice="+id) || strings.Contains(msg, doneTurn) {
+		t.Fatal("lost published or review page")
+	}
+}
+
+func TestReferenceGovernedArtifact(t *testing.T) {
+	t.Setenv(manifest.ReferencesSetting, "true")
+	read := func(name string) Object {
+		raw, err := os.ReadFile("../analysis/testdata/reference-discovery/" + name + ".json")
+		var doc Object
+		if err != nil || json.Unmarshal(raw, &doc) != nil {
+			t.Fatal("fixture")
+		}
+		return doc
+	}
+	create, def := read("create"), read("definition")
+	in := Object{"semanticId": create["semanticId"], "revisionId": def["revisionId"], "publicationSetId": "00000000-0000-4000-8000-000000000035"}
+	out := Object{"artifact_type": create["artifactType"], "status": "ACTIVE", "semantic_id": in["semanticId"], "revision_id": def["revisionId"], "publication_set_id": in["publicationSetId"], "definition": def}
+	opts, _ := referenceDirections(in, out)["alternatives"].([]Object)
+	if len(opts) != 2 || def["iri"] == in["semanticId"] {
+		t.Fatal("missing governed relation")
+	}
+	for i, dir := range []string{"OUTBOUND", "INBOUND"} {
+		args := opts[i]["arguments"].(Object)
+		if len(args) != 2 || args["relationIri"] != def["iri"] || args["direction"] != dir {
+			t.Fatal("incorrect selector")
+		}
+	}
+	for _, bad := range []any{nil, "", "bad id", []any{"x"}} {
+		in["semanticId"], out["semantic_id"] = bad, bad
+		if referenceDirections(in, out) != nil {
+			t.Fatal("invalid identifier")
+		}
+	}
+	in["semanticId"] = create["semanticId"]
+	out["semantic_id"] = def["iri"]
+	if referenceDirections(in, out) != nil {
+		t.Fatal("different artifact")
 	}
 }
 func TestD2Next(t *testing.T) {

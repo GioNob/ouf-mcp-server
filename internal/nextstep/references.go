@@ -2,6 +2,7 @@ package nextstep
 
 import (
 	"maps"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -15,10 +16,16 @@ func referenceDirections(input, owner Object) Object {
 	main, _ := d["iri"].(string)
 	inverse, _ := d["inverseIri"].(string)
 	revision, _ := d["revisionId"].(string)
+	definition, _ := d["definitionId"].(string)
 	pub, _ := input["publicationSetId"].(string)
+	semanticID, _ := input["semanticId"].(string)
+	// The pinned local artifact governs the relation. Its identifier is
+	// neither the traversal selector nor evidence of the inverse.
 	if owner["artifact_type"] != "RELATIONSHIP" || owner["status"] != "ACTIVE" || d["contract"] != "ReferenceDefinitionV1" ||
-		!analysis.CanonicalUUID(revision) || !analysis.CanonicalUUID(pub) || owner["publication_set_id"] != pub || input["revisionId"] != revision || owner["revision_id"] != revision ||
-		owner["semantic_id"] != input["semanticId"] || input["semanticId"] != main || !analysis.ValidCSVClassIRI(main) || !analysis.ValidCSVClassIRI(inverse) || main == inverse || utf8.RuneCountInString(main) > 256 || utf8.RuneCountInString(inverse) > 256 {
+		!analysis.ReferenceUUID(definition) || !analysis.ReferenceUUID(revision) || !analysis.ReferenceUUID(pub) ||
+		owner["publication_set_id"] != pub || input["revisionId"] != revision || owner["revision_id"] != revision ||
+		!analysis.ValidTableReference(semanticID) || owner["semantic_id"] != semanticID ||
+		!analysis.ValidCSVClassIRI(main) || !analysis.ValidCSVClassIRI(inverse) || main == inverse || utf8.RuneCountInString(main) > 256 || utf8.RuneCountInString(inverse) > 256 {
 		return nil
 	}
 	const reason = "SEMANTIC_REFERENCE_READ"
@@ -29,21 +36,35 @@ func referenceDirections(input, owner Object) Object {
 	})
 }
 
+const referenceReviewPath = "/trusted-human/onboarding/references/?practice="
+
 func ReferenceReview(next Object, practice string) {
 	origin := orchestration.TableReviewOrigin()
-	if origin == "" {
+	if origin == "" || !analysis.ReferenceUUID(practice) {
 		return
 	}
 	msg, _ := next["userMessage"].(string)
-	if practice != "" {
-		if !analysis.CanonicalUUID(practice) {
-			return
+	if next["action"] == "WAIT_FOR_HUMAN" {
+		// In review the challenge already contains the questions. Keep
+		// the signed wait, its expiry and the single authenticated link.
+		human, _ := next["human"].(Object)
+		if link, _ := human["reviewUrl"].(string); link != "" && human["decisionKind"] == "APPROVE_OR_REJECT" {
+			msg = strings.TrimSpace(strings.TrimSuffix(msg, "\nLink: "+link))
+			setWaitMessage(next, need(msg), need("Nella stessa scheda verifica anche i collegamenti fra elenchi."))
 		}
-		msg += " Per verificare e confermare le regole dei collegamenti apri la scheda riservata " + origin + "/trusted-human/onboarding/?practice=" + practice
-	} else {
-		msg += " Per esaminare i dubbi apri la pagina riservata " + origin + "/trusted-human/reference-doubts/"
+		return
 	}
-	next["userMessage"] = msg
+	if next["action"] != "DONE" {
+		return
+	}
+	link := origin + referenceReviewPath + practice
+	notice := says(rankPage, "Verifica i collegamenti fra elenchi nella pagina riservata "+link, "Verifica i collegamenti qui "+link)
+	// When the full summary does not fit, preserve its management address.
+	brief := publishedBrief
+	if i := strings.LastIndexByte(msg, ' '); i >= 0 && analysis.PublishedDataLink(practice, msg[i+1:]) {
+		brief += msg[i:]
+	}
+	next["userMessage"], _ = compose(messageMax, says(rankIntro, msg, brief), notice)
 }
 
 func (e Engine) relatedPage(tool string, input, owner Object) Object {
@@ -58,7 +79,5 @@ func (e Engine) relatedPage(tool string, input, owner Object) Object {
 		n["userMessage"] = "La consultazione è incompleta. Continuo dalla pagina successiva."
 		return n
 	}
-	n := apiDone("RELATED_OBJECTS_READ", "Consultazione completata per i collegamenti confermati che puoi vedere.", "SUCCEEDED")
-	ReferenceReview(n, "")
-	return n
+	return apiDone("RELATED_OBJECTS_READ", "Consultazione completata per i collegamenti confermati che puoi vedere.", "SUCCEEDED")
 }

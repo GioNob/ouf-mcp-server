@@ -2,8 +2,29 @@ package manifest
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestReferenceSearchManifest(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range m.Capabilities {
+		if c.ToolName != "urban.object.related_search" {
+			continue
+		}
+		text := strings.Join(c.UseWhen, " ")
+		for _, term := range []string{"OUTBOUND", "INBOUND", "definition.iri", "semantic_id", "THS"} {
+			if !strings.Contains(text, term) {
+				t.Error("missing guidance", term)
+			}
+		}
+		return
+	}
+	t.Fatal("missing related search")
+}
 
 const servicePredecessorActive = "a5daebe093a64669ccd8213a5222f0e7488c2278b6b0614ac29e2db449b3a1e6"
 
@@ -50,7 +71,7 @@ func TestCSVLocalManifest(t *testing.T) {
 			if sum == historical || !slices.Contains(AnalysisManifests(sum), historical) || AnalysisCSVWriteManifest(sum) != AnalysisCSVWriteManifest(historical) {
 				t.Fatal(sum)
 			}
-		} else if beforeDetails[beforeBoundary[beforeExchange[sum]]] != "1302b96a0c9ccf968024097128e7c89be016395a8bcaf6699f7ecf2bf8803ff8" || !slices.Contains(AnalysisManifests(sum), "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92") || !slices.Contains(AnalysisManifests(sum), historical) {
+		} else if beforeDetails[beforeBoundary[beforeExchange[beforeReferences[sum]]]] != "1302b96a0c9ccf968024097128e7c89be016395a8bcaf6699f7ecf2bf8803ff8" || !slices.Contains(AnalysisManifests(sum), "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92") || !slices.Contains(AnalysisManifests(sum), historical) {
 			t.Fatal("disabled", sum)
 		}
 	}

@@ -41,8 +41,9 @@ func historical(predecessor, version string) *manifest.Snapshot {
 
 // Pair each feature and publication variant with the identical snapshot
 // immediately before CSV header waits. Historical snapshots stay untouched.
-var headerPairs, detailPairs, boundaryPairs, exchangePairs [][2]string
+var headerPairs, detailPairs, boundaryPairs, exchangePairs, referencePairs [][2]string
 
+var priorReferences = historical("1bda4ec8c33994ba8146198fa778f4f5e9cae371", "1.23.0-source-api-schema-change-v1")
 var priorExchange = historical("39920cb2677995a0136fbac43607fa657eca737c", "1.23.0-source-api-schema-change-v1")
 var priorBoundary = historical("4a45a2f2f54ee3da4742c0b36a6761bda7b4f47d", "1.23.0-source-api-schema-change-v1")
 
@@ -59,6 +60,14 @@ func withoutDetails(m *manifest.Snapshot) {
 func headerChecksums(m *manifest.Snapshot) [3]string {
 	// Pair only matching feature and publication variants. Restore the
 	// previous wire contract before generating the older lineage.
+	references := *m
+	references.Capabilities = slices.Clone(m.Capabilities)
+	guidance := batchChecksums(&references)
+	for i, c := range m.Capabilities {
+		if c.CapabilityID == "urban.object.related_search" {
+			m.Capabilities[i].UseWhen = priorReferences.Capabilities[i].UseWhen
+		}
+	}
 	currentBoundary := *m
 	currentBoundary.Capabilities = slices.Clone(m.Capabilities)
 	exchange := batchChecksums(&currentBoundary)
@@ -105,6 +114,7 @@ func headerChecksums(m *manifest.Snapshot) [3]string {
 	}
 	old, current := batchChecksums(&before), batchChecksums(m)
 	for i, sum := range current {
+		referencePairs = append(referencePairs, [2]string{guidance[i], exchange[i]})
 		headerPairs = append(headerPairs, [2]string{sum, old[i]})
 		exchangePairs = append(exchangePairs, [2]string{exchange[i], boundary[i]})
 		boundaryPairs = append(boundaryPairs, [2]string{boundary[i], details[i]})
@@ -206,6 +216,15 @@ func AnalysisPredecessor(current string) string {
 
 // AnalysisManifests lists only approved ancestors for the same batch publication state.
 func AnalysisManifests(current string) []string {
+	if prior:=beforeReferences[current];prior!="" {
+		old:=AnalysisManifests(prior)
+		out:=[]string{current,old[1],prior}
+		for _,ancestor:=range old[2:]{
+			if upgraded:=withReferences[ancestor];upgraded!=""{out=append(out,upgraded)}
+			out=append(out,ancestor)
+		}
+		return out
+	}
 	if prior:=beforeExchange[current];prior!="" {
 		old:=AnalysisManifests(prior)
 		out:=[]string{current,old[1],prior}
@@ -444,6 +463,17 @@ func AnalysisCSVWriteManifest(current string) string {
 		source += fmt.Sprintf("\tcase %q:\n\t\treturn %q\n", sum, service[i])
 	}
 	source += "\t}\n\treturn AnalysisPredecessor(current)\n}\n"
+	source += "\nvar beforeReferences = map[string]string{\n"
+	for _, pair := range referencePairs {
+		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])
+	}
+	source += `}
+var withReferences = func() map[string]string {
+ upgrades:=make(map[string]string,len(beforeReferences))
+ for current,previous:=range beforeReferences { upgrades[previous]=current }
+ return upgrades
+}()
+`
 	source += "\nvar beforeExchange = map[string]string{\n"
 	for _, pair := range exchangePairs {
 		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])

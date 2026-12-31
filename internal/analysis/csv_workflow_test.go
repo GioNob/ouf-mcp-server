@@ -2,11 +2,86 @@ package analysis
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
+
+func TestReferenceDiscoveryFixtures(t *testing.T) {
+	const dir = "testdata/reference-discovery/"
+	read := func(name string) csvObject {
+		raw, err := os.ReadFile(dir + name + ".json")
+		if err != nil || !ValidEvidenceJSON(raw) {
+			t.Fatal("invalid fixture", name)
+		}
+		return previewObject(raw)
+	}
+	hashes := read("hashes")
+	for name, want := range hashes {
+		got, err := rowHash(read(name))
+		if err != nil || got != want {
+			t.Error("canonical digest", name)
+		}
+	}
+	candidate := read("ReferenceCandidatesPageV1")["items"].([]any)[0].(csvObject)
+	if candidate["definitionHash"] != hashes["definition"] ||
+		read("ReferenceKeysPageV1")["snapshotHash"] != read("probe")["snapshotHash"] ||
+		read("ReferenceLocalPreviewResultV1")["previewHash"] != hashes["probe"] ||
+		read("ReferenceQuestionsV1")["configurationHash"] != "sha256:"+Digest(csvObject{}) {
+		t.Fatal("reference proof")
+	}
+}
+
+func TestCSVReferenceReviewFreshRead(t *testing.T) {
+	t.Setenv(manifest.ReferencesSetting, "true")
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	d, _, _ := csvFixture(t)
+	s := d.Start
+	pin := s.CSV.Pin
+	m, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := orchestration.Identity{PrincipalID: "holder", ServicePrincipalID: "client", ActorType: "HUMAN", TenantID: pin.Tenant, Delegation: "proof", Scopes: []string{csvRead, "ouf.managed-source.preview"}}
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "allowed"}}
+	c := Coordinator{Manifest: m, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, RequireDelegation: true, FingerprintKey: make([]byte, 32)}}
+	r := CSVRevision{State: "VISIBLE", OwnerVersion: 8, Revision: 1}
+	reply := csvObject{"analysisId": s.ID, "practiceRef": pin.PracticeRef, "state": "PASS", "version": 8, "next": csvObject{"action": "DONE", "contract": "ouf.next-step.v1"}}
+	bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if req.RowOperation != orchestration.RowRead || req.CapabilityID != csvRead {
+			t.Fatal("unexpected work")
+		}
+		body, _ := json.Marshal(reply)
+		return orchestration.GatewayResponse{Status: 200, Body: body}, nil
+	}
+	check := func(want bool) {
+		t.Helper()
+		if c.csvSummary(t.Context(), actor, s, r).ReferenceReview != want {
+			t.Errorf("review invitation, want %v", want)
+		}
+	}
+	check(false)
+	reply["referenceReviewPending"] = "true"
+	check(false)
+	reply["referenceReviewPending"] = true
+	check(true)
+	t.Setenv(manifest.ReferencesSetting, "false")
+	check(false)
+	t.Setenv(manifest.ReferencesSetting, "true")
+	reply["version"] = 7
+	check(false)
+	reply["version"] = 8
+	reply["practiceRef"] = uuid.NewString()
+	check(false)
+	reply["practiceRef"] = pin.PracticeRef
+	reply["referenceReviewPending"] = false
+	check(false)
+}
 
 func TestCSVNewProposalAfterVerification(t *testing.T) {
 	d, items, reading := csvFixture(t)

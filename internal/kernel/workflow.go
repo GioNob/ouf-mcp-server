@@ -979,10 +979,18 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		}
 	}
 	_, hasOpenData := obs["openData"]
-	hideReview := manifest.ReferencesEnabled() && strings.HasPrefix(c.ToolName, "source.onboarding.") && stripReferenceReview(obs)
+	definition, _ := obs["definition"].(nextstep.Object)
+	references := manifest.ReferencesEnabled() && (strings.HasPrefix(c.ToolName, "source.onboarding.") ||
+		c.ToolName == "semantic.get" && definition["contract"] == "ReferenceDefinitionV1")
+	_, replay := result.Meta[replayMeta]
+	pending := references && !replay && !result.IsError && c.ToolName == "source.onboarding.read" && obs["referenceReviewPending"] == true
+	hideReview := references && stripReferenceReview(obs)
 
 	engine := s.observedEngine(ctx, result)
 	next, structured, csvRead := s.resultNext(ctx, engine, c, args, obs, result, batch)
+	if pending && csvRead {
+		referencePractice(next, args, obs)
+	}
 	freshDetail := freshTableDetail(result)
 	delete(result.Meta, tableProjectionMeta)
 	delete(result.Meta, "ouf/analysisSuccessor")

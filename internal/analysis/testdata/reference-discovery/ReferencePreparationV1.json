@@ -1,0 +1,9 @@
+{
+  "contract": "ReferencePreparationV1",
+  "ruleId": "00000000-0000-4000-8000-000000000009",
+  "optionId": "00000000-0000-4000-8000-000000000041",
+  "state": "READY",
+  "reviewBatchId": "00000000-0000-4000-8000-000000000044",
+  "reviewHash": "57713a888130f54117bc437f652bd86b29902dd2ce4477e53c87a3a543eefa06",
+  "expiresAt": "2026-12-30T15:15:00Z"
+}

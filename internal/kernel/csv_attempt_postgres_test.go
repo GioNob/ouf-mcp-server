@@ -82,6 +82,7 @@ func checkComparisonPostgres(t *testing.T, ctx context.Context, i orchestration.
 }
 
 func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, store *csvStore) {
+	t.Setenv(manifest.ReferencesSetting, "true")
 	pg, sum := csvFenceStore(t, ctx, snapshot)
 	i, id, _ := seedCSVPractice(t, ctx, i, pg, sum, store.draft, store.preview)
 	head := *store.head
@@ -102,12 +103,14 @@ func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestrati
 		body := map[string]any{"analysisId": id, "practiceRef": p.PracticeRef, "state": "PASS", "version": head.OwnerVersion, "next": map[string]string{"action": "DONE", "contract": "ouf.next-step.v1"}}
 		if reads == 1 {
 			body["publishedDataUrl"] = link
+			body["referenceReviewPending"] = true
 		}
 		return batchDecisionOwnerReply(body)
 	})
 	for _, want := range []string{link, ""} {
 		c := analysis.Coordinator{Service: &service, Store: pg, Manifest: snapshot}
-		if c.CSVPublishedSummary(ctx, i, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType).Link != want {
+		summary := c.CSVPublishedSummary(ctx, i, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType)
+		if summary.Link != want || summary.ReferenceReview != (want != "") {
 			t.Fatal("stale or missing projection")
 		}
 	}

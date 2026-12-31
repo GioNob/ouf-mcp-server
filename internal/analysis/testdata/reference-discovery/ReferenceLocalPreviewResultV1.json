@@ -1,0 +1,38 @@
+{
+  "contract": "ReferenceLocalPreviewResultV1",
+  "ruleId": "00000000-0000-4000-8000-000000000009",
+  "optionId": "00000000-0000-4000-8000-000000000041",
+  "expectedVersion": 8,
+  "revision": 1,
+  "examples": [
+    {
+      "row": 0,
+      "values": [
+        "T17; T23; ??"
+      ],
+      "citations": [
+        {
+          "parts": [
+            "T17"
+          ],
+          "effect": "LOOKUP"
+        },
+        {
+          "parts": [
+            "T23"
+          ],
+          "effect": "LOOKUP"
+        },
+        {
+          "parts": [
+            "??"
+          ],
+          "effect": "IGNORED"
+        }
+      ]
+    }
+  ],
+  "publication": null,
+  "previewHash": "sha256:7d5e07f177b38f5f181b1c35bc9dcb27434d0478eccfbc6fe245d4896632de2b",
+  "expiresAt": "2026-12-30T15:15:00Z"
+}
