@@ -32,6 +32,7 @@ const (
 type CSVMissing struct {
 	Step       CSVMissingStep
 	AnalysisID string
+	Pin        CSVPin
 	Revision   CSVRevision // Of a stopped practice, only to say why.
 	Summary    CSVSummary
 }
@@ -61,7 +62,7 @@ func (c Coordinator) CSVMissing(ctx context.Context, i orchestration.Identity, p
 			out.Step = CSVMissingReserved
 		}
 	case r.Stopped():
-		out.Step, out.Revision = CSVMissingStopped, r
+		out.Step, out.Revision, out.Pin = CSVMissingStopped, r, s.CSV.Pin
 	case r.State == "HELD":
 		out.Step = CSVMissingHeld
 	case r.State == "VISIBLE" || !r.Publishing():

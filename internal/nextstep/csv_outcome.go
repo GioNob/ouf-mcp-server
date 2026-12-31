@@ -226,11 +226,17 @@ func csvCellsPiece(o analysis.CSVOutcome) piece {
 	return says(rankCells, append(forms, strings.Join(long, " "), strings.Join(short, " "))...)
 }
 
-// csvPrepareCard follows a verified practice whose comparison is ready.
+// The owner decides that a card has expired. A small difference between the
+// clocks of two machines must not turn its valid answer into a refusal.
+const ownerClockSlack = time.Minute
+
+// csvPrepareCard follows a verified practice, with or without a comparison.
 // Only the analysis can recover the current preparation key.
 func (e Engine) csvPrepareCard(id string) Object {
 	step := e.BatchPageNext(Object{"analysisId": id, "view": "ROW_MODEL"}, false)
-	step["userMessage"] = "La verifica è riuscita. Riprendo la pratica per preparare la scheda."
+	if step["action"] == "CALL_TOOL" {
+		step["userMessage"] = "La verifica è riuscita. Riprendo la pratica per preparare la scheda."
+	}
 	return step
 }
 
@@ -824,7 +830,9 @@ func (e Engine) PublicPractice(input, obs, next Object) Object {
 			return apiDone("ROW_MODEL_RECORDED", "Pratica aperta. Riprendi l’analisi del file per preparare la proposta.", "SUCCEEDED")
 		}
 	}
-	if obs["challengeStatus"] == "EXPIRED" && obs["state"] == "IN_REVIEW" {
+	if (obs["challengeStatus"] == "EXPIRED" || obs["challengeStatus"] == "CREATED" && obs["challengeExpired"] == true) && obs["state"] == "IN_REVIEW" {
+		expires, _ := obs["expiresAt"].(string)
+		expiry, err := time.Parse(time.RFC3339Nano, expires)
 		const tool = "source.onboarding.review.prepare"
 		args, _ := step["arguments"].(Object)
 		id, _ := args["analysisId"].(string)
@@ -833,7 +841,8 @@ func (e Engine) PublicPractice(input, obs, next Object) Object {
 		ref, _ := args["unitProfileRef"].(Object)
 		raw, _ := json.Marshal(ref)
 		var unit analysis.UnitProfileRef
-		if step["contract"] == Contract && step["action"] == "CALL_TOOL" && step["tool"] == tool && step["reasonCode"] == "PREPARE_SOURCE_REVIEW" && obs["challengeExpired"] == true && obs["challengeRenewable"] == true && len(actions) == 1 && actions[0] == "RENEW_REVIEW" &&
+		if err == nil && !e.clock().Add(ownerClockSlack).Before(expiry) && obs["humanReviewPending"] != true && (obs["analysisId"] == nil || obs["analysisId"] == id) &&
+			step["contract"] == Contract && step["action"] == "CALL_TOOL" && step["tool"] == tool && step["reasonCode"] == "PREPARE_SOURCE_REVIEW" && obs["challengeExpired"] == true && obs["challengeRenewable"] == true && len(actions) == 1 && actions[0] == "RENEW_REVIEW" &&
 			len(args) == 6 && len(ref) == 4 && json.Unmarshal(raw, &unit) == nil && unit.Valid() && unit.UnitRef == "table:0" && analysis.ValidateID(id) == nil && (input["analysisId"] == nil || input["analysisId"] == id) && analysis.CanonicalUUID(key) &&
 			args["sourceId"] == obs["sourceId"] && args["onboardingVersionId"] == obs["onboardingVersionId"] && args["expectedVersion"] == obs["lockVersion"] && e.Valid != nil && e.Valid(tool, args) {
 			// ExpiresAt belongs to the old card, not to the renewal command.
@@ -841,7 +850,7 @@ func (e Engine) PublicPractice(input, obs, next Object) Object {
 			delete(bounds, "expiresAt")
 			n := e.ownerCall("PREPARE_SOURCE_REVIEW", tool, args, bounds)
 			if n["action"] == "CALL_TOOL" {
-				n["userMessage"] = "La scheda è scaduta. Richiedi il rinnovo indicato da Onboarding."
+				n["userMessage"] = "La scheda è scaduta. Richiedo una nuova scheda per la stessa proposta."
 			}
 			return n
 		}

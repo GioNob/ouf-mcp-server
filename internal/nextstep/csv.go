@@ -210,6 +210,9 @@ func csvRefusal(r analysis.CSVRevision) string {
 		}
 		return ""
 	}
+	if r.Continuation != nil {
+		return "La verifica ha fermato la proposta perché " + csvRefusalTopic(r.Reasons[0]) + ". Rileggo la bozza. Le tue scelte sono conservate."
+	}
 	if message, known := OnboardingReason(r.Reasons[0]); known {
 		// The draft can be read automatically. The refusal alone does not
 		// prove which numeric or size limit was reached.
@@ -243,7 +246,11 @@ func (e Engine) csvDuplicate(tool string, args Object) Object {
 	if e.Valid == nil || !e.Valid(tool, args) {
 		return ManualBlock(code, msg, "HUMAN_THS")
 	}
-	return Block(code, "", msg, manualOption{tool: tool, args: args, reason: code, message: "Solo se la pubblicazione precedente è stata ritirata, ricontrolla e prosegui con questo file."})
+	label := "Solo se la pubblicazione precedente è stata ritirata, ricontrolla e prosegui con questo file."
+	if tool == "source.onboarding.read" {
+		label = "Dopo il ritiro, ricontrolla lo stato della pubblicazione."
+	}
+	return Block(code, "", msg, manualOption{tool: tool, args: args, reason: code, message: label})
 }
 
 // CSVOpeningDuplicate offers the original command, which has saved nothing.
@@ -298,17 +305,32 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		}
 		if c.Terminal {
 			if c.Next.Action == "DONE" {
+				if c.Next.Reason == "CSV_REJECTED" {
+					return "DONE", e.CSVDeclared(nil, nil, c)
+				}
 				msg := "La pratica è conclusa."
 				if c.State == "VISIBLE" {
 					msg = csvLoadMessage(r.LoadOutcome)
 				}
 				return "DONE", e.CSVPublished(Object{"state": c.State, "workflowState": c.WorkflowState, "sourceId": p.SourceID, "canonicalType": r.CanonicalType, "publicationRef": r.PublicationRef, "onboardingVersionId": p.PracticeRef}, apiDone(c.Next.Reason, msg, c.Next.Outcome))
 			}
-			return "BLOCKED", e.CSVDeclared(nil, nil, c)
+			return "BLOCKED", e.CSVDeclared(nil, Object{"visibilityUrl": r.DuplicateLink}, c)
 		}
-		if r.Due.After(e.clock()) {
-			obs := Object{"notBefore": r.Due.UTC().Format(time.RFC3339Nano), "deadline": end.UTC().Format(time.RFC3339Nano)}
-			return "VERIFY", e.ownerPoll(CSVProgress, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, obs, []string{"DONE", "BLOCKED", "THS"})
+	}
+	// A paused local operation cannot act on a previous owner observation.
+	localStop := r.State == "HELD" && (len(r.Reasons) > 0 || r.Terms != nil && r.Terms.RecoveryKey() != "")
+	if c := r.Continuation; c != nil && !localStop {
+		read := Object{"analysisId": id, "view": "ROW_MODEL"}
+		bounds := Object{"deadline": end.UTC().Format(time.RFC3339Nano)}
+		delayed := r.Due.After(e.clock())
+		if delayed {
+			bounds["notBefore"] = r.Due.UTC().Format(time.RFC3339Nano)
+		}
+		if c.WaitingForTerms() {
+			return "VERIFY", e.csvHuman(c, bounds, "source.analysis.read", read, end)
+		}
+		if delayed && !analysis.CSVWithdrawal(c) {
+			return "VERIFY", e.ownerPoll(CSVProgress, "source.analysis.read", read, bounds, []string{"DONE", "BLOCKED", "THS"})
 		}
 		if c.Next.Actor == "HUMAN_THS" || c.Next.Action == "WAIT_FOR_HUMAN" {
 			link := r.ReviewURL
@@ -319,7 +341,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			if !r.ReviewEnd.IsZero() {
 				obs["expiresAt"] = r.ReviewEnd.UTC().Format(time.RFC3339Nano)
 			}
-			return "THS", e.csvHuman(c, obs, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, end)
+			return "THS", e.csvHuman(c, obs, "source.analysis.read", read, end)
 		}
 		if c.Next.Reason == "CSV_FILE_CHANGED" {
 			return "BLOCKED", CSVFileChanged()
@@ -327,11 +349,15 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		// Keep the batch selector: ROW_MODEL rereads the pinned owner practice
 		// and saves the observation under the same draft fence.
 		if c.IsPracticeRead(c.Next) {
-			return "VERIFY", e.ownerCall(c.Next.Reason, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, Object{"deadline": end.UTC().Format(time.RFC3339Nano)})
+			return "VERIFY", e.ownerCall(c.Next.Reason, "source.analysis.read", read, bounds)
 		}
 		if c.Next.Action == "POLL" {
 			e.PollIntervalSeconds = max(e.PollIntervalSeconds, c.Next.PollAfterSeconds)
-			return "VERIFY", e.ownerPoll(CSVProgress, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, Object{"deadline": end.UTC().Format(time.RFC3339Nano)}, c.Next.TerminalStates)
+			wait := e.ownerPoll(CSVProgress, "source.analysis.read", read, bounds, c.Next.TerminalStates)
+			if analysis.CSVWithdrawal(c) && wait["action"] == "POLL" {
+				setWaitMessage(wait, need(csvHoldMessage("WITHDRAWAL")))
+			}
+			return "VERIFY", wait
 		}
 		if c.Next.Action == "BLOCKED" && (r.State == "VISIBLE" || r.State == "CURRENT" || r.State == "PASS" || c.Next.Reason == "CSV_COMMAND_UNKNOWN" || c.Next.Actor != "AGENT") {
 			return "BLOCKED", e.CSVDeclared(nil, nil, c)
@@ -572,7 +598,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			if r.State == "VISIBLE" {
 				msg = csvLoadMessage(r.LoadOutcome)
 			}
-			if r.State == "BLOCKED" && len(r.FailedRules) > 0 {
+			if r.Continuation == nil && r.State == "BLOCKED" && len(r.FailedRules) > 0 {
 				msg = "Rivedi la proposta per la regola " + r.FailedRules[0].Code + ". Controlla le colonne indicate, se presenti."
 			}
 		}

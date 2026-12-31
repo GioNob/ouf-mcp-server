@@ -532,7 +532,19 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 		if source, present := item["sourceId"]; present && source != start.CSV.Pin.SourceID {
 			continue
 		}
-		if followed && closed.sent.Closed() {
+		// Only a completed publication can still be consulted. The closed
+		// checkpoint remains immutable, even with a live analysis mandate.
+		hidden := func(r *analysis.CSVRevision) bool {
+			if r == nil || !r.Closed() {
+				return false
+			}
+			c, p := r.Continuation, start.CSV.Pin
+			return !r.Sent() || r.State != "VISIBLE" || c.State != r.State || c.WorkflowState != "ACTIVE" ||
+				c.Next.Action != "DONE" || c.Next.Reason != "CSV_VISIBLE" || c.Next.Outcome != "SUCCEEDED" ||
+				!c.For(p.SourceID, p.PracticeRef, p.ProfileHash) || c.Revision != r.Revision || c.Version != r.OwnerVersion || c.BasisHash != r.BasisHash || c.ReceiptRef != r.Receipt ||
+				!analysis.CSVPublication(r.PublicationRef, r.CanonicalType)
+		}
+		if followed && hidden(closed.sent) {
 			continue
 		}
 		if !followed {
@@ -543,7 +555,7 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 				if step := waits(err); step != nil {
 					return step
 				}
-				if err != nil || head != nil && head.Closed() {
+				if err != nil || hidden(head) {
 					continue
 				}
 			}

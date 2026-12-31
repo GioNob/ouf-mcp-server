@@ -16,6 +16,34 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func TestCSVProposalDraftPostgres(t *testing.T) {
+	ctx, db, scope, _, id, _, binding, _ := csvDraftFixture(t, false, false)
+	p := binding.Pin
+	check := func(model bool) {
+		t.Helper()
+		found, has, err := db.CSVProposalDraft(ctx, scope, p.PracticeRef, p.SourceID, p.ProfileHash)
+		if err != nil || found != id || has != model {
+			t.Fatal(found, has, err)
+		}
+		if _, err := db.CSVAnalysis(ctx, scope, p.PracticeRef, p.SourceID); err == nil {
+			t.Fatal("draft claims a publication")
+		}
+	}
+	check(false)
+	head := analysis.CSVRevision{Revision: 1, CommandKey: uuid.NewString(), State: analysis.CSVRefused, Delivery: analysis.DeliveryRefused}
+	if _, err := db.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,$3)`, id, head.CommandKey, head); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if _, _, err := db.CSVProposalDraft(ctx, scope, p.PracticeRef, p.SourceID, ""); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("foreign profile", err)
+	}
+	scope.Principal = uuid.NewString()
+	if _, _, err := db.CSVProposalDraft(ctx, scope, p.PracticeRef, p.SourceID, p.ProfileHash); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("foreign principal", err)
+	}
+}
+
 func TestCSVReasonsPostgres(t *testing.T) {
 	ctx, db, scope, sum, id, _, _, _ := csvDraftFixture(t, false, false)
 	head := analysis.CSVRevision{Revision: 1, CommandKey: uuid.NewString(), State: analysis.CSVRefused, Delivery: analysis.DeliveryRefused,

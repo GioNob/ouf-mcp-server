@@ -35,12 +35,7 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 	case analysis.CSVMissingReserved:
 		return csvReserved(practice, m.Summary)
 	case analysis.CSVMissingStopped:
-		// The observation has already matched the declared practice with its analysis.
-		var pin analysis.CSVPin
-		if c := m.Revision.Continuation; c != nil {
-			pin.SourceID, pin.PracticeRef, pin.ProfileHash = c.SourceID, c.PracticeRef, c.ProfileHash
-		}
-		_, stop := e.CSVNext(m.AnalysisID, pin, m.Revision, time.Time{})
+		_, stop := e.CSVNext(m.AnalysisID, m.Pin, m.Revision, time.Time{})
 		return stop
 	case analysis.CSVMissingHeld:
 		// No row can arrive meanwhile, and only the practice knows the reason.

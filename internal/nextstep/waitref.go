@@ -405,7 +405,7 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	ref.State = ObservedState(obs)
 	if CSVHuman(r.Reason) {
 		ref.CSVVersion, _ = obs["csvVersion"].(int64)
-		if r.Reason == orchestration.CSVRename {
+		if r.Reason == orchestration.CSVRename || r.Reason == CSVAnomalies {
 			ref.Successor, _ = obs["successor"].(string)
 		}
 	}

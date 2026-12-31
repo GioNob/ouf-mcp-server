@@ -723,14 +723,25 @@ func (c Coordinator) csvRowRead(ctx context.Context, i orchestration.Identity, s
 }
 
 // CSVPracticeAnalysis finds the analysis that this person used for a practice.
-func (c Coordinator) CSVPracticeAnalysis(ctx context.Context, i orchestration.Identity, practice, source string) (string, error) {
-	store, ok := c.Store.(interface {
+func (c Coordinator) CSVPracticeAnalysis(ctx context.Context, i orchestration.Identity, practice, source, profile string) (string, bool, error) {
+	store, sent := c.Store.(interface {
 		CSVAnalysis(context.Context, Scope, string, string) (string, error)
 	})
-	if !ok {
-		return "", ErrScope
+	drafts, open := c.Store.(interface {
+		CSVProposalDraft(context.Context, Scope, string, string, string) (string, bool, error)
+	})
+	if !sent && !open {
+		return "", false, ErrScope
 	}
-	return store.CSVAnalysis(ctx, IdentityScope(i), practice, source)
+	// The analysis that sent the proposal wins over other drafts of the same practice.
+	if sent {
+		id, err := store.CSVAnalysis(ctx, IdentityScope(i), practice, source)
+		passing, _ := orchestration.StoreFault(err)
+		if passing || !open || err == nil && id != "" {
+			return id, true, err
+		}
+	}
+	return drafts.CSVProposalDraft(ctx, IdentityScope(i), practice, source, profile)
 }
 
 // csvSaved finds the practice that this person sent.

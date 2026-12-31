@@ -93,6 +93,10 @@ func init() {
 			c.Next.PollAfterSeconds = orchestration.PollIntervalSeconds
 			return e.CSVDeclared(nil, fileprivacy.Decode(raw), c)
 		}})
+	registerOwnerProducer(Engine.csvHuman, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
+		c := &orchestration.CSVContinuation{State: "IN_REVIEW", WorkflowState: "IN_REVIEW", ChallengeStatus: "EXPIRED", AllowedActions: []string{"HUMAN_RECHECK"}, Next: orchestration.CSVDirective{Action: "BLOCKED", Actor: "HUMAN_THS", Reason: orchestration.CSVTermRecheck}}
+		return e.csvHuman(c, Object{}, "source.analysis.read", Object{"analysisId": "analysis", "view": "ROW_MODEL"}, e.clock().Add(time.Hour))
+	}})
 	registerOwnerProducer(Engine.csvTermsNext, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
 		return e.csvTermsNext("analysis", analysis.CSVRevision{Terms: &analysis.CSVTerms{Stage: "PIN"}, Due: e.clock().Add(time.Second)}, e.clock().Add(time.Hour))
 	}})

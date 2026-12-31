@@ -990,7 +990,8 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.csvPageUntil":                 `BatchStart CSVNext CSVRevision Due batchReadFailure*2 tableMCPError*3`,
 	// Meaning review conflicts offer a fresh draft read, never a local retry.
 	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep Due SafeError batchReadFailure*3 tableMCPError`,
-	"kernel.workflowServer.csvResume":  `Action CSVRevision DecideAttempt DecisionFromError Observation Observed VerifyTableMandate batchStartForRead csvHead`,
+	// TestNewChatFindsRunningAndFinishedLoads also checks the closed revision before consultation.
+	"kernel.workflowServer.csvResume": `Action CSVRevision*2 DecideAttempt DecisionFromError Observation Observed VerifyTableMandate batchStartForRead csvHead`,
 
 	// Separate discovery adoption protocol | TestSemanticAdoptionReceiptsReplayLossAndOwnerError
 	"kernel.callDiscoveryAdoption":        `Call Due*2 Observation*5 attachObservation governedCallErrorResult`,

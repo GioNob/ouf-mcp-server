@@ -103,7 +103,7 @@ func (m twoMandates) Read(_ context.Context, key analysis.BatchMandateKey) (anal
 // The mandate of the analysis lasts less than a load may be looked for.
 func TestNewChatFindsRunningAndFinishedLoads(t *testing.T) {
 	epochSettings(t)
-	for name, age := range map[string]time.Duration{"same day": time.Hour, "days later": 72 * time.Hour} {
+	for name, age := range map[string]time.Duration{"same day": time.Hour, "days later": 72 * time.Hour, "declared": time.Hour, "declared days later": 72 * time.Hour} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				basis := "sha256:" + analysis.Digest("basis")
@@ -115,6 +115,10 @@ func TestNewChatFindsRunningAndFinishedLoads(t *testing.T) {
 					if state == "VISIBLE" {
 						r := practiceReply(table, basis, state, 1)
 						table.store.head.PublicationRef, table.store.head.CanonicalType = r["publicationRef"].(string), r["canonicalType"].(string)
+						if strings.HasPrefix(name, "declared") {
+							p := table.store.start.CSV.Pin
+							table.store.head.Continuation = &orchestration.CSVContinuation{State: state, WorkflowState: "ACTIVE", Terminal: true, PracticeRef: p.PracticeRef, OnboardingVersionID: p.PracticeRef, SourceID: p.SourceID, ProfileHash: p.ProfileHash, ReceiptRef: unitAsset, BasisHash: basis, Revision: 1, Version: 2, ChallengeStatus: "CONFIRMED", Next: orchestration.CSVDirective{Contract: nextstep.Contract, Action: "DONE", Reason: "CSV_VISIBLE", Outcome: "SUCCEEDED"}}
+						}
 					}
 					return table
 				}
@@ -139,7 +143,11 @@ func TestNewChatFindsRunningAndFinishedLoads(t *testing.T) {
 					case "ouf.managed-source.onboarding.read":
 						for _, table := range []journeyTable{running, finished} {
 							if pin := table.store.start.CSV.Pin; strings.Contains(string(r.Arguments), pin.PracticeRef) {
-								return batchDecisionOwnerReply(practiceReply(table, basis, states[pin.PracticeRef], 1))
+								reply := practiceReply(table, basis, states[pin.PracticeRef], 1)
+								if c := table.store.head.Continuation; c != nil {
+									reply["terminal"], reply["workflowState"], reply["practiceRef"], reply["challengeStatus"], reply["next"] = true, c.WorkflowState, c.PracticeRef, c.ChallengeStatus, c.Next
+								}
+								return batchDecisionOwnerReply(reply)
 							}
 						}
 					case "urban.object.search":

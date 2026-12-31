@@ -88,7 +88,12 @@ func duplicatePage(body []byte) string {
 	if !ValidEvidenceJSON(body) {
 		return ""
 	}
-	link, _ := previewObject(body)["visibilityUrl"].(string)
+	return CSVDuplicateLink(previewObject(body)["visibilityUrl"])
+}
+
+// CSVDuplicateLink also checks a saved link against the current origin.
+func CSVDuplicateLink(value any) string {
+	link, _ := value.(string)
 	u, err := url.Parse(link)
 	if err != nil || !PublishedDataLink(u.Query().Get("practice"), link) {
 		return ""

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -193,15 +194,35 @@ func ReadCSVContinuation(raw []byte) (*CSVContinuation, bool) {
 			return nil, false
 		}
 	}
-	if n.Action != "DONE" {
+	if n.Outcome == "REJECTED_BY_HUMAN" || n.Reason == "CSV_REJECTED" {
+		if !c.Terminal || c.State != "REJECTED" || c.WorkflowState != "REJECTED" || n.Action != "DONE" || n.Reason != "CSV_REJECTED" || n.Outcome != "REJECTED_BY_HUMAN" {
+			return nil, false
+		}
+	} else if n.Action != "DONE" {
 		n.Outcome = ""
 	} else if n.Outcome != "SUCCEEDED" && n.Outcome != "FAILED" && n.Outcome != "CANCELLED" {
 		return nil, false
+	}
+	if c.WaitingForTerms() {
+		var card struct {
+			ChallengeExpired, ChallengeRenewable, HumanReviewPending, TermVerificationWaiting bool
+			ExpiresAt                                                                         time.Time
+		}
+		if json.Unmarshal(raw, &card) != nil || !card.ChallengeExpired || card.ChallengeRenewable || card.HumanReviewPending || !card.TermVerificationWaiting ||
+			card.ExpiresAt.IsZero() || time.Now().Add(time.Minute).Before(card.ExpiresAt) { // The clocks of two machines may differ.
+			return nil, false
+		}
 	}
 	if c.AnomalyReviewPending != nil && (c.State != "VISIBLE" || c.OutcomeReceiptRef == "" || *c.AnomalyReviewPending && (c.Terminal || n.Actor != "HUMAN_THS" || n.Reason != "CSV_VISIBLE_ANOMALIES")) {
 		return nil, false
 	}
 	return &c, true
+}
+
+// A check may outlive the card. Only the owner can keep it open.
+func (c CSVContinuation) WaitingForTerms() bool {
+	return !c.Terminal && c.State == "IN_REVIEW" && c.WorkflowState == "IN_REVIEW" && (c.ChallengeStatus == "CREATED" || c.ChallengeStatus == "EXPIRED") &&
+		c.Next.Action == "BLOCKED" && c.Next.Actor == "HUMAN_THS" && c.Next.Reason == CSVTermRecheck && slices.Contains(c.AllowedActions, "HUMAN_RECHECK")
 }
 
 func CSVChallengeLink(link, challenge string) bool {

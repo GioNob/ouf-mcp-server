@@ -803,7 +803,8 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				// The choices of the person open a new revision of the same practice,
 				// with its own card. The wait goes on from there.
 				moved := ref.Reason != nextstep.CSVAnomalies && ref.Reason != orchestration.CSVRename && current.Version > ref.CSVVersion
-				if !same && !renamed && !moved {
+				withdrawn := ref.Reason == nextstep.CSVAnomalies && body["publicationRef"] == nil && body["canonicalType"] == nil && analysis.CSVWithdrawal(current) && nextstep.CSVWaitBinding(current, "", "") == ref.Successor
+				if !same && !renamed && !moved && !withdrawn {
 					return stop("WAIT_RESOURCE_CHANGED")
 				}
 				// Before confirmation a plain read still offers preparation of the same card.

@@ -46,11 +46,19 @@ func (r CSVRevision) waitingRows() bool {
 // The terms registry can pause or resume a live card without issuing a new one.
 func (r CSVRevision) termsWaitChanged(next CSVRevision) bool {
 	a, b := r.Continuation, next.Continuation
-	return a != nil && b != nil && !a.Terminal && !b.Terminal && a.State == "IN_REVIEW" && b.State == a.State &&
-		a.Next.Action == "WAIT_FOR_HUMAN" && b.Next.Action == a.Next.Action &&
+	if a == nil || b == nil || a.Terminal || b.Terminal || a.State != "IN_REVIEW" || b.State != a.State ||
+		!b.For(a.SourceID, a.PracticeRef, a.ProfileHash) || a.Version != b.Version || a.Revision != b.Revision ||
+		a.BasisHash != b.BasisHash || a.ReceiptRef != b.ReceiptRef || r.Receipt != next.Receipt {
+		return false
+	}
+	if b.WaitingForTerms() && !next.ChallengeRenewable && next.ReviewURL == "" && next.ReviewEnd.IsZero() {
+		// Expiry can remove the link before the registry finishes or the
+		// recorded status changes. Never bring a card back this way.
+		return a.Next.Action == "WAIT_FOR_HUMAN" && !r.ReviewEnd.IsZero() && !time.Now().Before(r.ReviewEnd) ||
+			a.WaitingForTerms() && a.ChallengeStatus == "CREATED" && b.ChallengeStatus == "EXPIRED"
+	}
+	return a.Next.Action == "WAIT_FOR_HUMAN" && b.Next.Action == a.Next.Action &&
 		(a.Next.Reason == orchestration.CSVTermRecheck) != (b.Next.Reason == orchestration.CSVTermRecheck) &&
-		b.For(a.SourceID, a.PracticeRef, a.ProfileHash) && a.Version == b.Version && a.Revision == b.Revision &&
-		a.BasisHash == b.BasisHash && a.ReceiptRef == b.ReceiptRef && r.Receipt == next.Receipt &&
 		r.ReviewURL != "" && next.ReviewURL == r.ReviewURL && next.ReviewEnd.Equal(r.ReviewEnd)
 }
 
@@ -64,8 +72,12 @@ func (r CSVRevision) anomaliesResolved(next CSVRevision) bool {
 // A withdrawn publication no longer exposes the lot. Only a read or a
 // final stop can replace the visible checkpoint, never another command.
 func withdrawalAfterVisible(old, c *orchestration.CSVContinuation) bool {
-	if old == nil || c == nil || old.State != "VISIBLE" || old.OutcomeReceiptRef == "" || c.OutcomeReceiptRef != "" || c.State != "HELD" ||
-		c.ReceiptRef != old.ReceiptRef || c.BasisHash != old.BasisHash || !c.For(old.SourceID, old.PracticeRef, old.ProfileHash) {
+	return old != nil && c != nil && old.State == "VISIBLE" && old.OutcomeReceiptRef != "" && c.ReceiptRef == old.ReceiptRef && c.BasisHash == old.BasisHash && c.For(old.SourceID, old.PracticeRef, old.ProfileHash) && CSVWithdrawal(c)
+}
+
+// CSVWithdrawal identifies the two owner responses that no longer carry a lot.
+func CSVWithdrawal(c *orchestration.CSVContinuation) bool {
+	if c.OutcomeReceiptRef != "" || c.State != "HELD" {
 		return false
 	}
 	if c.Terminal {
