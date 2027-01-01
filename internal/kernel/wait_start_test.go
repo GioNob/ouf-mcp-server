@@ -95,6 +95,12 @@ func TestWaitFirstObservation(t *testing.T) {
 	if ref, err := e.Signer.Open(token(replay(e)), e.Binding); err != nil || ref.Since != start.UnixMilli() {
 		t.Error("incidental metadata reset the same command")
 	}
+	concurrent := engine("concurrent")
+	concurrent.FirstWaitStart = func(_ [32]byte, before time.Time) (time.Time, error) {
+		now = before.Add(2 * time.Millisecond)
+		return before.Add(time.Millisecond), nil
+	}
+	token(replay(concurrent))
 	store.fault = errors.New("private")
 	if step := replay(engine("one")); step["action"] != "BLOCKED" || step["reasonCode"] != "WAIT_START_UNAVAILABLE" {
 		t.Errorf("unavailable store silently reset the wait: %v", step["reasonCode"])

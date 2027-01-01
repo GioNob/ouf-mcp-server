@@ -59,7 +59,7 @@ func (r CSVRevision) termsWaitChanged(next CSVRevision) bool {
 	}
 	return a.Next.Action == "WAIT_FOR_HUMAN" && b.Next.Action == a.Next.Action &&
 		(a.Next.Reason == orchestration.CSVTermRecheck) != (b.Next.Reason == orchestration.CSVTermRecheck) &&
-		r.ReviewURL != "" && next.ReviewURL == r.ReviewURL && next.ReviewEnd.Equal(r.ReviewEnd)
+		next.ReviewURL != "" && r.ReviewLinkHash == Digest(next.ReviewURL) && next.ReviewLinkHash == r.ReviewLinkHash && next.ReviewEnd.Equal(r.ReviewEnd)
 }
 
 func (r CSVRevision) anomaliesResolved(next CSVRevision) bool {
@@ -73,6 +73,15 @@ func (r CSVRevision) anomaliesResolved(next CSVRevision) bool {
 // final stop can replace the visible checkpoint, never another command.
 func withdrawalAfterVisible(old, c *orchestration.CSVContinuation) bool {
 	return old != nil && c != nil && old.State == "VISIBLE" && old.OutcomeReceiptRef != "" && c.ReceiptRef == old.ReceiptRef && c.BasisHash == old.BasisHash && c.For(old.SourceID, old.PracticeRef, old.ProfileHash) && CSVWithdrawal(c)
+}
+
+func (r CSVRevision) withdrawn(c *orchestration.CSVContinuation) CSVRevision {
+	r.Serial++
+	r.State, r.LastPublication, r.OwnerVersion, r.Continuation = "HELD", "VISIBLE", c.Version, c
+	r.PublicationRef, r.CanonicalType, r.Outcome, r.LoadOutcome = "", "", nil, nil
+	r.OwnerWait, r.ServiceWait = !c.Terminal, !c.Terminal
+	r.Due = time.Time{}
+	return r
 }
 
 // CSVWithdrawal identifies the two owner responses that no longer carry a lot.

@@ -95,7 +95,7 @@ func (e Engine) firstSeen(now time.Time, tool string, input Object) Engine {
 	id := sha256.Sum256(raw)
 	if e.FirstWaitStart != nil {
 		start, err := e.FirstWaitStart(id, now)
-		if err != nil || start.IsZero() || start.After(now) {
+		if err != nil || start.IsZero() || start.After(e.clock()) {
 			e.waitStartFailed = true
 			return e
 		}

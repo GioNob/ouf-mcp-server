@@ -109,6 +109,7 @@ func TestCSVPermissionChangeByPhase(t *testing.T) {
 		{"review", "IN_REVIEW", analysis.CSVReceived, "IN_REVIEW", card, 1, 1},
 		{"review expired", "IN_REVIEW", analysis.CSVReceived, "EXPIRED", stop, 1, 1},
 		{"review approved meanwhile", "IN_REVIEW", analysis.CSVReceived, "RUNNING", watch, 1, 1},
+		{"changes full", "CHANGES_REQUESTED", analysis.CSVReceived, "CHANGES_REQUESTED", stop, 1, 1},
 		{"changes", "CHANGES_REQUESTED", analysis.CSVReceived, "CHANGES_REQUESTED", stop, 1, 1},
 		{"stale", "STALE", analysis.CSVReceived, "STALE", stop, 1, 1},
 		{"rejected", "REJECTED", analysis.CSVReceived, "REJECTED", stop, 1, 1},
@@ -156,7 +157,17 @@ func TestCSVPermissionChangeByPhase(t *testing.T) {
 						case "busy":
 							return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE"}}, nil
 						}
-						return batchDecisionOwnerReply(practiceReply(table, basis, p.owner, p.practice))
+						v := practiceReply(table, basis, p.owner, p.practice)
+						if p.name == "changes full" {
+							v["terminal"], v["practiceRef"], v["challengeStatus"] = false, v["onboardingVersionId"], "COMPLETED"
+							v["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "AGENT", "reasonCode": "REVISE_PROPOSAL"}
+							v["resume"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "CALL_TOOL", "reasonCode": "CSV_READ_PRACTICE", "tool": "source.onboarding.read", "arguments": nextstep.Object{"sourceId": v["sourceId"], "onboardingVersionId": v["practiceRef"]}}
+							raw, _ := json.Marshal(v)
+							if c, ok := orchestration.ReadCSVContinuation(raw); !ok || c == nil {
+								t.Fatal("invalid fixture")
+							}
+						}
+						return batchDecisionOwnerReply(v)
 					})
 					session := table.connect(t)
 					defer session.Close()

@@ -34,15 +34,19 @@ func TestPracticeProposalLinksStayWithTheOwner(t *testing.T) {
 	if err := s.LinkProposal(ctx, other, view.ID, "foreign"); err != nil {
 		t.Fatal(err)
 	}
-	keys, more, err := s.PracticeProposals(ctx, scope, view.ID, 2)
+	keys, more, err := s.PracticeProposals(ctx, scope, view.ID, 0, 2)
 	if err != nil || !more || !slices.Equal(keys, []string{"proposal-0", "proposal-1"}) {
 		t.Fatal(keys, more, err)
 	}
-	keys, more, err = s.PracticeProposals(ctx, scope, view.ID, 10)
+	keys, more, err = s.PracticeProposals(ctx, scope, view.ID, 2, 2)
+	if err != nil || more || !slices.Equal(keys, []string{"proposal-2"}) {
+		t.Fatal(keys, more, err)
+	}
+	keys, more, err = s.PracticeProposals(ctx, scope, view.ID, 0, 10)
 	if err != nil || more || len(keys) != 3 || slices.Contains(keys, "foreign") {
 		t.Fatal(keys, more, err)
 	}
-	if _, _, err := s.PracticeProposals(ctx, other, view.ID, 10); !errors.Is(err, analysis.ErrScope) {
+	if _, _, err := s.PracticeProposals(ctx, other, view.ID, 0, 10); !errors.Is(err, analysis.ErrScope) {
 		t.Fatal("another person listed the practice", err)
 	}
 }

@@ -79,6 +79,12 @@ func (a *BatchDecisionAuthorities) remember(id string, i orchestration.Identity,
 	return true
 }
 
+func (a *BatchDecisionAuthorities) HasProof(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return time.Now().Before(a.proofs[id].expires)
+}
+
 func (a *BatchDecisionAuthorities) prune(now time.Time) {
 	for id, proof := range a.proofs {
 		if !proof.expires.After(now) {

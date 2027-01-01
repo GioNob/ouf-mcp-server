@@ -247,8 +247,9 @@ func enablePracticeProposals(s *Snapshot) error {
 			return err
 		}
 		forms, _ := schema["oneOf"].([]any)
+		schema["properties"].(object)["proposalOffset"] = object{"type": "integer", "minimum": 0, "maximum": 2147483647}
 		id := object{"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "The analysis of the practice. Lists its term proposals and their state."}
-		schema["oneOf"] = append(forms, object{"type": "object", "additionalProperties": false, "required": []string{"analysisId"}, "properties": object{"analysisId": id}})
+		schema["oneOf"] = append(forms, object{"type": "object", "additionalProperties": false, "required": []string{"analysisId"}, "properties": object{"analysisId": id, "proposalOffset": object{}}})
 		raw, err := json.Marshal(schema)
 		if err != nil {
 			return err

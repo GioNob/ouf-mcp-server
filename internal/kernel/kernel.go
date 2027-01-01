@@ -451,8 +451,9 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				return server.adoptTableAssessment(ctx, service, input), nil, nil
 			}
 			analysisID, _ := input["analysisId"].(string)
-			if c.ToolName == "semantic.proposal.read" && analysisID != "" && len(input) == 1 && manifest.RowModelV2Enabled() {
-				return server.practiceProposals(ctx, c, service, analysisID), nil, nil
+			if c.ToolName == "semantic.proposal.read" && analysisID != "" && (len(input) == 1 || input["proposalOffset"] != nil) && manifest.RowModelV2Enabled() {
+				offset, _ := input["proposalOffset"].(float64)
+				return server.practiceProposals(ctx, c, service, analysisID, int(offset)), nil, nil
 			}
 			projectedBatch := batchInput(c.ToolName, input)
 			reviewContext, _ := input["reviewContextRef"].(string)

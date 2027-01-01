@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/google/uuid"
 )
 
@@ -24,15 +25,27 @@ func TestWaitStartRestartAndConcurrency(t *testing.T) {
 			replies <- result{start, err}
 		}()
 	}
+	signer, err := nextstep.NewSigner(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var first time.Time
 	for range cap(replies) {
 		r := <-replies
 		if r.err != nil || r.start.Before(now) || r.start.After(now.Add(7*time.Microsecond)) || !first.IsZero() && !r.start.Equal(first) {
 			t.Fatal(r)
 		}
+		clock := now
+		e := nextstep.Engine{Signer: signer, Now: func() time.Time { return clock }, FirstWaitStart: func([32]byte, time.Time) (time.Time, error) {
+			clock = now.Add(8 * time.Microsecond)
+			return r.start, r.err
+		}}
+		if !e.WithAnalysisStart("analysis", time.Time{}).WaitStarted.Equal(r.start) {
+			t.Fatal("concurrent start rejected")
+		}
 		first = r.start
 	}
-	_, err := s.Pool().Exec(ctx, `insert into ouf_mcp.wait_start select sha256(($1::text || n::text)::bytea),clock_timestamp() from generate_series(1,4097) as n`, uuid.NewString())
+	_, err = s.Pool().Exec(ctx, `insert into ouf_mcp.wait_start select sha256(($1::text || n::text)::bytea),clock_timestamp() from generate_series(1,4097) as n`, uuid.NewString())
 	if err != nil {
 		t.Fatal(err)
 	}

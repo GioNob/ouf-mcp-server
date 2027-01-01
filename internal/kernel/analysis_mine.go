@@ -72,6 +72,7 @@ var recoveryMessages = map[string]string{
 	"REVOKED":         "Ho revocato l’autorizzazione. L’analisi si ferma." + stopRemains,
 	"ALREADY_REVOKED": "L’autorizzazione risulta già revocata." + stopRemains,
 	"EMPTY":           "Non risultano tue analisi attive.",
+	"END":             "Fine dell'elenco. Quale delle analisi già mostrate vuoi fermare?",
 	"LIST":            "Quale delle tue analisi vuoi fermare?",
 	"MORE":            "Ci sono altre analisi da verificare. Continua l’elenco prima di chiedere quale fermare.",
 	"CONFIRM":         "Confermi di voler fermare questa analisi?" + stopRemains,
@@ -198,6 +199,9 @@ func (s *workflowServer) recoverAnalysis(ctx context.Context, c analysis.Coordin
 		}
 		if page.Truncated {
 			return unavailable()
+		}
+		if after != "" {
+			return recoveryResult("END", nil)
 		}
 		return recoveryResult("EMPTY", nil)
 	}

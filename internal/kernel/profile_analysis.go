@@ -316,6 +316,14 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					return markBatchResult(analysisReadError(analysis.ErrInvalid)), nil, nil
 				}
 				if start.TableDiscoveryVersion == 1 {
+					if ctx.Value(internalWaitReadKey{}) != true && ctx.Value(machineWaitReadKey{}) != true {
+						if err := server.waits.charge(ctx, i.Identity); err != nil {
+							return server.tableMCPError(ctx, id, err), nil, nil
+						}
+						if err := server.recordBatchChatCall(ctx, i.Identity, id, "read"); err != nil {
+							return batchReadFailure(id, err), nil, nil
+						}
+					}
 					view, _ := input["view"].(string)
 					cursor, _ := input["cursor"].(string)
 					if view == tableDetailView {
@@ -396,13 +404,19 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			start, batch, batchErr := server.batchStartForRead(ctx, coordinator, i.Identity, args.AnalysisID)
 			if batch && analysis.FileBatchUnit(start.Profile.UnitRef) {
 				if start.TableDiscoveryVersion == 1 && batchErr == nil {
-					return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
+					if ctx.Value(internalWaitReadKey{}) == true || ctx.Value(machineWaitReadKey{}) == true {
+						return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
+					}
+					batchErr = server.waits.charge(ctx, i.Identity)
 				}
 				if batchErr == nil {
 					batchErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "step")
 				}
 				if batchErr != nil {
 					return server.startFailure(ctx, start.ID, batchErr), nil, nil
+				}
+				if start.TableDiscoveryVersion == 1 {
+					return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
 				}
 				return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
 			}

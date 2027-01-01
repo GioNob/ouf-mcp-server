@@ -18,7 +18,7 @@ func (s *Store) LinkProposal(ctx context.Context, scope analysis.Scope, id, key 
 
 // PracticeProposals lists the proposals of a practice of the caller, oldest
 // first, and whether more exist. Another scope gets ErrScope.
-func (s *Store) PracticeProposals(ctx context.Context, scope analysis.Scope, id string, limit int) ([]string, bool, error) {
+func (s *Store) PracticeProposals(ctx context.Context, scope analysis.Scope, id string, offset, limit int) ([]string, bool, error) {
 	var owned bool
 	err := s.pool.QueryRow(ctx, `select exists(select 1 from ouf_mcp.profile_analysis
 		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4)`,
@@ -30,7 +30,7 @@ func (s *Store) PracticeProposals(ctx context.Context, scope analysis.Scope, id 
 		return nil, false, analysis.ErrScope
 	}
 	rows, err := s.pool.Query(ctx, `select command_key from ouf_mcp.analysis_proposal
-		where analysis_id=$1 order by recorded_at,command_key limit $2`, id, limit+1)
+		where analysis_id=$1 order by recorded_at,command_key limit $2 offset $3`, id, limit+1, offset)
 	if err != nil {
 		return nil, false, err
 	}

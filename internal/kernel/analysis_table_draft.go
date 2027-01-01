@@ -118,14 +118,19 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			}
 			return engine.CSVDecision(d)
 		}
-		if d.Phase == "SUBMITTED" && !d.Due.IsZero() {
+		pending := d.Phase == "SUBMITTED" && !d.Due.IsZero()
+		if pending && (!d.SemanticReviewRequired || s.analysisService != nil && s.analysisService.HasTableReviewProof != nil && s.analysisService.HasTableReviewProof(d.AnalysisID)) {
 			return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
 		}
 		link := tableReviewURL(d.ReviewOrigin, d.ReviewID)
 		if link == "" || d.ReviewOrigin != analysis.TableReviewOrigin() {
 			return nextstep.BatchBlock("TABLE_REVIEW_URL_UNAVAILABLE")
 		}
-		return s.waits.signer.TableReview(waitBinding(ctx), d.AnalysisID, d.Revision, d.Phase, link, time.UnixMilli(m.BoundView().ExpiresAtMs))
+		next := s.waits.signer.TableReview(waitBinding(ctx), d.AnalysisID, d.Revision, d.Phase, link, time.UnixMilli(m.BoundView().ExpiresAtMs))
+		if pending && next["actor"] == "HUMAN_THS" {
+			next["userMessage"] = "Riapri la revisione nella THS per consentire la prosecuzione della verifica."
+		}
+		return next
 	case "CONFIRMED":
 		return nextstep.ManualBlock("SOURCE_METADATA_REQUIRED", "Completa sourceId, name e owner e usa source.onboarding.create con analysisId e commandKey.", "AGENT")
 	default:

@@ -858,6 +858,25 @@ func (o *journeyOwner) fit(property string, context json.RawMessage) nextstep.Ob
 	return out
 }
 
+type countedTable struct {
+	journeyStore
+	reads, charges int
+}
+
+func (s *countedTable) RecordBatchPreviewCall(context.Context, analysis.Scope, analysis.Profile) error {
+	return nil
+}
+func (s *countedTable) RecordBatchChatCall(_ context.Context, _ analysis.Scope, _, op string, _ int) error {
+	if op == "read" {
+		s.reads++
+	}
+	return nil
+}
+func (s *countedTable) ChargeWait(context.Context, orchestration.Identity, string, int) error {
+	s.charges++
+	return nil
+}
+
 func TestCSVReviewDetailAfterRestart(t *testing.T) {
 	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
 		t.Setenv(k, "true")
@@ -877,6 +896,8 @@ func TestCSVReviewDetailAfterRestart(t *testing.T) {
 		first.Feedback = []analysis.CSVFeedback{{Section: "FIELD", Target: "campo_1", Comment: "Togli gli spazi superflui."}}
 		store.head, store.draft.Revision = &first, 81
 		table.owner.version, table.owner.state = 4, first.State
+		counts := &countedTable{journeyStore: store}
+		table.svc.Admission = counts
 		session := table.connect(t)
 		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.read", Arguments: obj{"analysisId": table.id, "view": "TABLE_DRAFT"}})
 		session.Close()
@@ -885,6 +906,9 @@ func TestCSVReviewDetailAfterRestart(t *testing.T) {
 		}
 		next := checkNext(t, nextContract(t), res)
 		opts, _ := next["alternatives"].([]any)
+		if counts.reads != 1 || counts.charges != 1 {
+			t.Fatal("local reads and charges", counts.reads, counts.charges)
+		}
 		if next["reasonCode"] != "CSV_REVIEW_COLUMNS" || len(opts) != 2 {
 			t.Fatal(next)
 		}

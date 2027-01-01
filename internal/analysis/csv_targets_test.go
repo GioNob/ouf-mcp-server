@@ -504,7 +504,7 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 		"lost-renewed": "INCOMPATIBLE", "wrong-request": "INCOMPATIBLE",
 		"legacy-renewed": "INCOMPATIBLE", "wrong-current": "INCOMPATIBLE", "wrong-origin": "INCOMPATIBLE",
 		"wrong-replacement": "INCOMPATIBLE", "wrong-version": "INCOMPATIBLE",
-		"paused": "INCOMPATIBLE", "chat": "INCOMPATIBLE",
+		"expired": "INCOMPATIBLE", "paused": "INCOMPATIBLE", "chat": "INCOMPATIBLE",
 		"incompatible": "INCOMPATIBLE", "catalog": "CATALOG_CHANGED", "verification": "VERIFICATION_FAILED", "lost": "INCOMPATIBLE", "revoked": "INCOMPATIBLE",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -615,6 +615,11 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 				} else if sent == 1 && !lost && time.Until(o.store.rev.Due) < 119*time.Second {
 					t.Fatal("lost Retry-After", time.Until(o.store.rev.Due))
 				}
+				if name == "expired" && o.store.rev.TargetReplacement != "" {
+					delete(o.page, "reviewUrl")
+					o.page["challengeExpired"], o.page["challengeRenewable"], o.page["humanReviewPending"] = true, true, false
+					o.page["expiresAt"], o.page["challengeStatus"] = time.Now().Add(-time.Minute), "EXPIRED"
+				}
 				if (o.store.rev.TargetReplacement != "" || lost && sent == 1) && o.store.rev.MeaningTargets != nil && !o.store.rev.TargetHeld && (strings.HasSuffix(name, "renewed") || wrong || name == "swapped") {
 					id := uuid.NewString()
 					o.page["challengeId"], o.page["reviewUrl"] = id, "https://ths.invalid/trusted-human/onboarding/?challenge="+id
@@ -684,6 +689,9 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 			}
 			if lost {
 				want = 1
+			}
+			if name == "expired" && (got.TargetHeld || !got.ChallengeRenewable) {
+				t.Fatal("renewable replacement held", got.State, got.TargetHeld)
 			}
 			if got.TargetReplacement != replacement || got.TargetRequest != key || sent != want || reads == 0 || got.TargetStop != reason || got.MeaningTargets != nil || got.State != "IN_REVIEW" || got.OwnerVersion != int64(version+1) {
 				t.Fatalf("posts %d reads %d state %s reason %s", sent, reads, got.State, got.TargetStop)

@@ -155,7 +155,8 @@ type CSVRevision struct {
 	LiveChallenge, LiveConfiguration                  string        `json:"-"`
 	ReviewURL                                         string        `json:"-"`
 	ReviewRows                                        CSVReviewRows `json:"-"`
-	ReviewEnd                                         time.Time     `json:"-"`
+	ReviewEnd                                         time.Time     `json:",omitzero"`
+	ReviewLinkHash                                    string        `json:",omitempty"`
 	ChallengeRenewable                                bool
 	Started, Due                                      time.Time
 	Attempts                                          int
@@ -190,7 +191,12 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
-	if r.Closed() || !r.validOffers() || !next.validOffers() || r.MeaningOffersHash != next.MeaningOffersHash {
+	if r.Closed() {
+		c := next.Continuation
+		return r.State == "VISIBLE" && withdrawalAfterVisible(r.Continuation, c) && c.Version >= r.OwnerVersion &&
+			c.Revision == r.Revision && Digest(r.withdrawn(c)) == Digest(next)
+	}
+	if !r.validOffers() || !next.validOffers() || r.MeaningOffersHash != next.MeaningOffersHash {
 		return false
 	}
 	if r.State == "HELD" && next.State == CSVRefused {

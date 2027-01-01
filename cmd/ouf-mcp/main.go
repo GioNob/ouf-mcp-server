@@ -389,6 +389,7 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	service.ObserveBatchDecision = authorities.Observe
 	tableAuthorities := new(analysis.BatchDecisionAuthorities)
 	service.ObserveTableReview = tableAuthorities.Observe
+	service.HasTableReviewProof = tableAuthorities.HasProof
 	if err := configureReprocessing(service, checksum); err != nil {
 		logger.Error("invalid semantic reprocessing configuration")
 		os.Exit(1)

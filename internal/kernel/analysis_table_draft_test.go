@@ -61,6 +61,14 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 		t.Fatal(disabled)
 	}
 	t.Setenv(analysis.TableReviewSetting, "true")
+	pending := draft
+	authorities := new(analysis.BatchDecisionAuthorities)
+	server.analysisService = &orchestration.Service{HasTableReviewProof: authorities.HasProof}
+	pending.Phase, pending.SemanticReviewRequired, pending.Due = "SUBMITTED", true, time.Now().Add(time.Minute)
+	if step := server.tableNext(ctx, pending); step["actor"] != "HUMAN_THS" || !strings.Contains(step["userMessage"].(string), "Riapri") {
+		t.Fatal(step["action"], step["reasonCode"])
+	}
+	server.analysisService = nil
 	var reference nextstep.Object
 	for first := 0; first < 32; {
 		page := draft
@@ -399,6 +407,10 @@ func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
 	var calls int
 	err := db.Pool().QueryRow(t.Context(), `select plan_calls from ouf_mcp.analysis_batch_usage where analysis_id=$1`, id).Scan(&calls)
 	if err != nil || calls != 2 {
+		t.Fatal(calls, err)
+	}
+	callBatchDecisionFixture(t, session, "source.analysis.read", nextstep.Object{"analysisId": id, "view": "STATUS"}, false)
+	if err := db.Pool().QueryRow(t.Context(), `select read_calls from ouf_mcp.analysis_batch_usage where analysis_id=$1`, id).Scan(&calls); err != nil || calls != 1 {
 		t.Fatal(calls, err)
 	}
 	t.Run("context-only ADD from another client", func(t *testing.T) {

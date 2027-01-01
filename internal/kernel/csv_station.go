@@ -293,7 +293,9 @@ func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator
 		result.Meta[batchNextMeta] = nextstep.CSVSentStop("", start)
 		return result
 	}
-	if rev.Continuation == nil && !rev.Watchable() {
+	step := rev.Continuation
+	external := step != nil && (step.Terminal || step.Next.Actor == "HUMAN_THS" || step.Next.Actor == "OPERATOR" || step.IsPracticeRead(step.Next) || step.Next.Action == "POLL")
+	if !rev.Watchable() && (!external || rev.MeaningTargets != nil) {
 		body["station"], body["data"] = "BLOCKED", nextstep.Object{"status": rev.State}
 		return localBatchResult(body, nextstep.CSVSentStop(rev.State, start))
 	}

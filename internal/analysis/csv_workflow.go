@@ -1017,11 +1017,14 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if cmd != nil {
 			return zero, ErrConflict
 		}
-		// Of everything closed, only a publication can still change: a person can withdraw it.
-		// The checkpoint stays. A failed read says nothing new.
+		// Only a verified withdrawal replaces the closed checkpoint.
 		if prev.State == "VISIBLE" {
 			if now, err := c.CSVObserve(ctx, i, s, *prev); err == nil && withdrawalAfterVisible(prev.Continuation, now.Continuation) {
-				return now, nil
+				next := prev.withdrawn(now.Continuation)
+				if err := store.SaveCSV(ctx, scope, sum, d, prev, next); err != nil {
+					return zero, err
+				}
+				return next, nil
 			}
 		}
 		return *prev, nil
@@ -2295,6 +2298,10 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		}
 		r.LiveChallenge, r.LiveConfiguration = reply.ChallengeID, reply.ConfigurationHash
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
+	}
+	r.ReviewLinkHash = ""
+	if r.ReviewURL != "" && r.Continuation != nil {
+		r.ReviewLinkHash = Digest(r.ReviewURL)
 	}
 	if r.State == "IN_REVIEW" && reply.State == "IN_REVIEW" {
 		if r.ChallengeRenewable && !reply.ChallengeRenewable && reply.Version == r.OwnerVersion {

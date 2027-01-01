@@ -12,6 +12,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -41,6 +42,51 @@ func TestCSVProposalDraftPostgres(t *testing.T) {
 	scope.Principal = uuid.NewString()
 	if _, _, err := db.CSVProposalDraft(ctx, scope, p.PracticeRef, p.SourceID, p.ProfileHash); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("foreign principal", err)
+	}
+}
+
+func TestCSVContinuationPostgres(t *testing.T) {
+	for _, state := range []string{"IN_REVIEW", "VISIBLE"} {
+		t.Run(state, func(t *testing.T) {
+			ctx, db, scope, sum, id, _, binding, _ := csvDraftFixture(t, false, false)
+			p := binding.Pin
+			c := orchestration.CSVContinuation{SourceID: p.SourceID, PracticeRef: p.PracticeRef, OnboardingVersionID: p.PracticeRef, ProfileHash: p.ProfileHash, State: state, Revision: 1, Version: 5, ReceiptRef: uuid.NewString(), BasisHash: "sha256:" + analysis.Digest(id)}
+			r := analysis.CSVRevision{State: state, Revision: 1, OwnerVersion: 5, CommandKey: uuid.NewString(), Delivery: analysis.CSVReceived, Receipt: c.ReceiptRef, BasisHash: c.BasisHash, Continuation: &c}
+			if state == "VISIBLE" {
+				c.Terminal, c.OutcomeReceiptRef = true, uuid.NewString()
+				r.PublicationRef, r.CanonicalType = "bundle:one:sha256:"+analysis.Digest(id), "type"
+			} else {
+				c.Next.Action = "WAIT_FOR_HUMAN"
+				r.ReviewURL, r.ReviewEnd = "https://ths.invalid/trusted-human/onboarding/?challenge="+uuid.NewString(), time.Now().UTC().Add(time.Hour)
+				r.ReviewLinkHash = analysis.Digest(r.ReviewURL)
+			}
+			if _, err := db.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,$3)`, id, r.CommandKey, r); err != nil {
+				t.Fatal(err)
+			}
+			d, _, prev, err := db.CSVSnapshot(ctx, scope, id, sum)
+			if err != nil || prev == nil || prev.ReviewURL != "" {
+				t.Fatal(err)
+			}
+			next := r
+			next.Serial++
+			if state == "VISIBLE" {
+				c.State, c.OutcomeReceiptRef, c.WorkflowState, c.ReasonCode = "HELD", "", "WITHDRAWN", "PUBLICATION_WITHDRAWN"
+				c.Next = orchestration.CSVDirective{Action: "BLOCKED", Actor: "HUMAN_THS", Reason: "CSV_WITHDRAWN"}
+				next.State, next.LastPublication, next.PublicationRef, next.CanonicalType = "HELD", "VISIBLE", "", ""
+			} else {
+				c.Next.Reason = orchestration.CSVTermRecheck
+			}
+			if err = db.SaveCSV(ctx, scope, sum, d, prev, next); err != nil {
+				t.Fatal(err)
+			}
+			got, err := db.CSVHead(ctx, scope, id)
+			if err != nil || got == nil || got.ReviewURL != "" || analysis.Digest(got) != analysis.Digest(next) {
+				t.Fatal("checkpoint", err)
+			}
+			if err = db.SaveCSV(ctx, scope, sum, d, prev, next); !errors.Is(err, analysis.ErrConflict) {
+				t.Fatal("stale writer", err)
+			}
+		})
 	}
 }
 

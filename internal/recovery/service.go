@@ -60,26 +60,43 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	closed, closeErr := s.Store.CloseLostReads(ctx, now, s.Batch)
 	// A later pass on the same host must not accept a reply from this pass.
 	worker := s.WorkerID + "-" + uuid.NewString()
-	candidates, err := s.Store.MarkStaleAndClaim(ctx, now, now.Add(-s.AdmissionGrace), worker, s.Lease, s.Batch)
-	if err != nil {
-		return Result{Reconciled: closed}, errors.Join(closeErr, err)
-	}
 	clock := s.Now
 	if clock == nil {
 		clock = time.Now
 	}
-	result := Result{Claimed: len(candidates), Reconciled: closed}
+	result := Result{Reconciled: closed}
 	first := closeErr
 	record := func(e error) {
 		if first == nil {
 			first = e
 		}
 	}
-	for _, candidate := range candidates {
+	deadline, bounded := ctx.Deadline()
+	for result.Claimed < s.Batch {
+		if bounded && time.Until(deadline) <= 500*time.Millisecond {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		evidence, queryErr := s.Owner.QueryOutcome(ctx, OwnerQuery{candidate.BackendRequestID, candidate.Owner, candidate.CapabilityID, candidate.CorrelationID})
+		// Claim just before lookup so unvisited work keeps its place and retry count.
+		candidates, err := s.Store.MarkStaleAndClaim(ctx, now, now.Add(-s.AdmissionGrace), worker, s.Lease, 1)
+		if err != nil {
+			return result, errors.Join(first, err)
+		}
+		if len(candidates) == 0 {
+			break
+		}
+		candidate := candidates[0]
+		result.Claimed++
+		// Leave half the remaining cycle for persistence and later claims.
+		limit := 2 * time.Second
+		if bounded {
+			limit = min(limit, time.Until(deadline)/2)
+		}
+		lookup, cancel := context.WithTimeout(ctx, limit)
+		evidence, queryErr := s.Owner.QueryOutcome(lookup, OwnerQuery{candidate.BackendRequestID, candidate.Owner, candidate.CapabilityID, candidate.CorrelationID})
+		cancel()
 		received := clock()
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Maintenance, Clock: func() time.Time { return received }, Err: queryErr,
 			Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: evidence.Outcome}}})

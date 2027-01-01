@@ -7,6 +7,10 @@ import (
 )
 
 func TestMCP1HDeploymentContract(t *testing.T) {
+	image, err := os.ReadFile("../../Dockerfile")
+	if err != nil || !strings.Contains(string(image), "mkdir -m 0700 /var/lib/ouf-mcp && chown 10005:10005 /var/lib/ouf-mcp") {
+		t.Fatal("missing private probe directory", err)
+	}
 	ha, err := os.ReadFile("../../deploy/mcp-ha.yaml")
 	if err != nil {
 		t.Fatal(err)

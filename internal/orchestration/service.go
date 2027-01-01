@@ -395,6 +395,7 @@ type Service struct {
 	PickerURL               string
 	ObserveBatchDecision    func(string, Identity)
 	ObserveTableReview      func(string, Identity)
+	HasTableReviewProof     func(string) bool
 	AdmissionCallsPerMinute int
 	ReprocessingGuard       func() error
 	Reprocessing            *reprocessing.VerifiedPermit

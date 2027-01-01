@@ -11,9 +11,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// practiceProposalPage bounds the proposals listed for one practice.
-const practiceProposalPage = 50
-
 // Fields of an owner proposal read that describe it in the practice list.
 var practiceProposalFields = []string{"state", "allowedActions", "semanticId", "artifactType", "revisionId", "semanticVersion"}
 
@@ -22,7 +19,7 @@ var practiceProposalFields = []string{"state", "allowedActions", "semanticId", "
 // link store, each state is an ordinary owner read by commandKey, and next
 // follows the decision policy of the first proposal that still needs a step. A
 // closed one, such as a refusal, is told only when nothing else is under way.
-func (s *workflowServer) practiceProposals(ctx context.Context, c manifest.Capability, service *orchestration.Service, id string) *mcp.CallToolResult {
+func (s *workflowServer) practiceProposals(ctx context.Context, c manifest.Capability, service *orchestration.Service, id string, offset int) *mcp.CallToolResult {
 	i, ok := ctx.Value(identityKey{}).(requestIdentity)
 	if !ok {
 		return actorOrDelegationDenial(i, ok)
@@ -31,7 +28,7 @@ func (s *workflowServer) practiceProposals(ctx context.Context, c manifest.Capab
 	if !linked {
 		return batchReadFailure(id, analysis.ErrUnavailable)
 	}
-	keys, more, err := links.PracticeProposals(ctx, analysis.IdentityScope(i.Identity), id, practiceProposalPage)
+	keys, more, err := links.PracticeProposals(ctx, analysis.IdentityScope(i.Identity), id, offset, analysis.PracticeProposalReads)
 	if err != nil {
 		return batchReadFailure(id, err)
 	}
@@ -78,6 +75,9 @@ func (s *workflowServer) practiceProposals(ctx context.Context, c manifest.Capab
 		default:
 			next = step
 		}
+	}
+	if next == nil && more {
+		next = engine.PracticeProposalPage(id, offset+reads)
 	}
 	if next == nil {
 		next = closed

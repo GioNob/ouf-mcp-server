@@ -258,14 +258,20 @@ func TestCSVRecheckSameVersion(t *testing.T) {
 	o["reasonCode"], o["allowedActions"] = "DEPENDENCY_RECHECK_REQUIRED", []string{"HUMAN_RECHECK", "READ_AGAIN"}
 	step["reasonCode"], human["decisionKind"] = "CSV_REVIEW_TERMS_WAITING", "RECHECK"
 	for _, body := range [][]byte{wire255(o), approval} {
-		next := r
-		next.Serial++
-		if err := next.review(p, body); err != nil || next.ReviewURL != human["reviewUrl"] || next.ReviewEnd != r.ReviewEnd || !CSVCanSave(&r, &r, next) {
-			t.Fatal("card transition", err)
+		raw := wire255(r)
+		if strings.Contains(string(raw), r.ReviewURL) {
+			t.Fatal("persisted review URL")
 		}
-		if err := json.Unmarshal(wire255(next), &r); err != nil {
+		r = CSVRevision{}
+		if err := json.Unmarshal(raw, &r); err != nil {
 			t.Fatal(err)
 		}
+		next := r
+		next.Serial++
+		if err := next.review(p, body); err != nil || next.ReviewURL != human["reviewUrl"] || next.ReviewEnd.Format(time.RFC3339) != end || !CSVCanSave(&r, &r, next) {
+			t.Fatal("card transition", err)
+		}
+		r = next
 	}
 	for _, bad := range []string{
 		strings.Replace(string(wire255(o)), "ouf.example", "other.example", 1),
@@ -302,9 +308,18 @@ func TestCSVExitsExpiredTermsCheckpoint(t *testing.T) {
 }
 
 func TestCSVWithdrawnPublication(t *testing.T) {
+	d, items, snap, i, ctx := interactiveCSV(t)
+	i.Scopes = append(i.Scopes, csvRead)
+	d.Start.Authority = BatchAuthorityBinding(i)
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	d.Start.Epoch = decisionEpoch(bridge.decision)
 	o := previewObject(example934(t, "csv-visible-reviewed"))
+	pin := &d.Start.CSV.Pin
+	o["sourceId"], o["practiceRef"], o["onboardingVersionId"], o["profileHash"] = pin.SourceID, pin.PracticeRef, pin.PracticeRef, pin.ProfileHash
 	p := CSVPin{SourceID: o["sourceId"].(string), PracticeRef: o["practiceRef"].(string), ProfileHash: o["profileHash"].(string)}
 	r := CSVRevision{State: "VISIBLE", Revision: 1, OwnerVersion: 5, BasisHash: o["basisHash"].(string), Receipt: o["receiptRef"].(string), Delivery: CSVReceived}
+	r.PublicationRef, r.CanonicalType = o["publicationRef"].(string), o["canonicalType"].(string)
+	r.Started = time.Now()
 	if err := r.continuation(p, wire255(o)); err != nil {
 		t.Fatal(err)
 	}
@@ -325,11 +340,31 @@ func TestCSVWithdrawnPublication(t *testing.T) {
 		} else {
 			o["workflowState"], o["reasonCode"], o["allowedActions"] = "APPROVED", "READINESS_BACKOFF", []string{"READ_AGAIN"}
 			o["resume"] = previewObject(example934(t, "csv-visible-anomalies"))["resume"]
+			o["resume"].(csvObject)["arguments"] = csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}
 			o["next"] = csvObject{"action": "POLL", "contract": "ouf.next-step.v1", "reasonCode": "CSV_SERVICE_WAIT", "tool": "source.onboarding.read", "arguments": o["resume"].(csvObject)["arguments"], "terminalStates": []string{"BLOCKED"}, "pollAfterSeconds": 15, "deadline": time.Now().UTC().Add(900 * time.Second), "userMessage": "Ritiro in corso."}
 		}
 		next := saved
 		if err := next.continuation(p, wire255(o)); err != nil || next.Closed() != done {
 			t.Errorf("withdrawn %v: %v", done, err)
+		}
+		store := &liveStore{draft: d, items: items, rev: &saved}
+		c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32)}}
+		reads := 0
+		bridge.execute = func(q orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			reads++
+			if reads > 1 {
+				return orchestration.GatewayResponse{Status: 503}, nil
+			}
+			return liveResponse(o), nil
+		}
+		for n := range 2 {
+			got, err := c.CSVStep(ctx, i, d.Start, nil)
+			if err != nil || got.State != "HELD" || got.Closed() != done || got.PublicationRef != "" {
+				t.Fatalf("read %d: %s %v calls %d", n, got.State, err, reads)
+			}
+		}
+		if !done && (reads != 2 || store.rev.Due.IsZero()) {
+			t.Fatal("missing withdrawal retry", reads)
 		}
 		o["reasonCode"] = "READINESS_BLOCKED"
 		if saved.continuation(p, wire255(o)) == nil {

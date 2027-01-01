@@ -308,11 +308,15 @@ func TestMandatedBatchSkipsBrokenHead(t *testing.T) {
 }
 
 type resumedOwner struct {
+	before  func()
 	calls   int
 	outcome string
 }
 
 func (o *resumedOwner) QueryOutcome(_ context.Context, q recovery.OwnerQuery) (recovery.OwnerEvidence, error) {
+	if o.before != nil {
+		o.before()
+	}
 	o.calls++
 	if o.outcome == "unavailable" {
 		return recovery.OwnerEvidence{}, context.DeadlineExceeded
@@ -377,6 +381,36 @@ func TestRecoveryReadsAfterDowntime(t *testing.T) {
 				t.Fatal("repeated lookup", err)
 			}
 		})
+	}
+}
+
+func TestRecoveryChargesOnlyStartedLookups(t *testing.T) {
+	ctx, admin, _, _, snap := analysisFixture(t, 3)
+	sum, _ := snap.Checksum()
+	store, _ := isolatedTableDraftStore(t, ctx, admin, snap, sum)
+	var ids []uuid.UUID
+	for range 2 {
+		req := concurrencyRequest(sum, uuid.NewString(), "v1:hmac-sha256:"+hash64(uuid.NewString()))
+		req.OperationClass, req.CapabilityID, req.Maximum.DistinctObjects = "COMMAND", "urban.merge.confirm", 0
+		a, err := store.Reserve(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = store.Dispatch(ctx, a.AttemptID, uuid.NewString(), -time.Second, a.LockVersion); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.AttemptID)
+	}
+	owner := &resumedOwner{outcome: "UNKNOWN"}
+	owner.before = func() {
+		var charged int
+		if err := store.pool.QueryRow(ctx, `select sum(recovery_attempts) from ouf_mcp.tool_attempt where attempt_id=any($1::uuid[])`, ids).Scan(&charged); err != nil || charged != owner.calls+1 {
+			t.Fatal(charged, owner.calls, err)
+		}
+	}
+	svc := recovery.Service{Store: store, Owner: owner, WorkerID: "resume", Lease: time.Minute, AdmissionGrace: time.Minute, MaxUnknownHold: time.Hour, Batch: 2}
+	if got, err := svc.RunOnce(ctx, time.Now()); err != nil || got.StillUnknown != 2 {
+		t.Fatal(got, err)
 	}
 }
 

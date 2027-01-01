@@ -59,7 +59,7 @@ func (f fakeOwner) QueryOutcome(context.Context, OwnerQuery) (OwnerEvidence, err
 	return f.e, f.err
 }
 func service(store *fakeStore, owner fakeOwner) Service {
-	return Service{Store: store, Owner: owner, WorkerID: "worker-1", Lease: time.Minute, AdmissionGrace: time.Minute, MaxUnknownHold: time.Hour, Batch: 10}
+	return Service{Store: store, Owner: owner, WorkerID: "worker-1", Lease: time.Minute, AdmissionGrace: time.Minute, MaxUnknownHold: time.Hour, Batch: 1}
 }
 func TestDeterministicOwnerOutcomeIsApplied(t *testing.T) {
 	id := uuid.New()
@@ -127,8 +127,10 @@ type recoveryQueue struct {
 	expired bool
 }
 
-func (s *recoveryQueue) MarkStaleAndClaim(context.Context, time.Time, time.Time, string, time.Duration, int) ([]Candidate, error) {
-	return []Candidate{{AttemptID: uuid.New(), BackendRequestID: "bad"}, {AttemptID: uuid.New(), BackendRequestID: "good"}}, nil
+func (s *recoveryQueue) MarkStaleAndClaim(_ context.Context, _, _ time.Time, _ string, _ time.Duration, limit int) ([]Candidate, error) {
+	queue := []Candidate{{AttemptID: uuid.New(), BackendRequestID: "bad"}, {AttemptID: uuid.New(), BackendRequestID: "good"}}
+	queue = queue[len(s.held)+len(s.applied):]
+	return queue[:min(limit, len(queue))], nil
 }
 
 func (s *recoveryQueue) ExpireUnknown(context.Context, time.Time, time.Time, int) (int, error) {
@@ -139,7 +141,7 @@ func (s *recoveryQueue) ExpireUnknown(context.Context, time.Time, time.Time, int
 func TestInvalidEvidenceDoesNotStarveOtherClaims(t *testing.T) {
 	store := new(recoveryQueue)
 	w := service(&store.fakeStore, fakeOwner{e: OwnerEvidence{BackendRequestID: "good", Outcome: "SUCCEEDED"}})
-	w.Store = store
+	w.Store, w.Batch = store, 2
 	result, err := w.RunOnce(t.Context(), time.Now())
 	if !errors.Is(err, ErrInvalidOwnerEvidence) || len(store.held) != 1 || result.Reconciled != 1 || len(store.applied) != 1 || store.applied[0].BackendRequestID != "good" || !store.expired {
 		t.Fatal(result, err, store.expired)
@@ -154,6 +156,30 @@ func TestMismatchedEvidenceCannotResolveAttempt(t *testing.T) {
 	}
 }
 
+type slowFirst struct{}
+
+func (slowFirst) QueryOutcome(ctx context.Context, q OwnerQuery) (OwnerEvidence, error) {
+	if q.BackendRequestID == "bad" {
+		<-ctx.Done()
+		return OwnerEvidence{}, ctx.Err()
+	}
+	return OwnerEvidence{BackendRequestID: q.BackendRequestID, Outcome: "SUCCEEDED"}, nil
+}
+func TestSlowRecoveryClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := new(recoveryQueue)
+		store.closed = 1
+		w := service(&store.fakeStore, fakeOwner{})
+		w.Store, w.Owner, w.Batch = store, slowFirst{}, 50
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		got, err := w.RunOnce(ctx, time.Now())
+		if err != nil || got.Reconciled != 2 || got.StillUnknown != 1 || !store.expired {
+			t.Fatal(got, err)
+		}
+	})
+}
+
 type delayedLookup struct{}
 
 func (delayedLookup) QueryOutcome(context.Context, OwnerQuery) (OwnerEvidence, error) {
@@ -164,7 +190,7 @@ func TestRecoveryDelayPerResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := new(recoveryQueue)
 		w := service(&store.fakeStore, fakeOwner{})
-		w.Store, w.Owner = store, delayedLookup{}
+		w.Store, w.Owner, w.Batch = store, delayedLookup{}, 2
 		start := time.Now()
 		if _, err := w.RunOnce(t.Context(), start); err != nil || len(store.applied) != 2 {
 			t.Fatal(err)

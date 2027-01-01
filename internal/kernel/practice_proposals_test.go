@@ -40,13 +40,13 @@ func (p *practiceLinks) LinkProposal(_ context.Context, s analysis.Scope, id, ke
 	return nil
 }
 
-func (p *practiceLinks) PracticeProposals(_ context.Context, s analysis.Scope, id string, limit int) ([]string, bool, error) {
+func (p *practiceLinks) PracticeProposals(_ context.Context, s analysis.Scope, id string, offset, limit int) ([]string, bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if s != p.owner || id != p.id {
 		return nil, false, analysis.ErrScope
 	}
-	keys := slices.Clone(p.keys)
+	keys := slices.Clone(p.keys[min(offset, len(p.keys)):])
 	if len(keys) > limit {
 		return keys[:limit], true, nil
 	}
@@ -169,6 +169,26 @@ func TestPracticeProposalsAreRecordedAndListedForTheOwner(t *testing.T) {
 		step, _ := body["next"].(map[string]any)
 		if c.refused != (step["reasonCode"] == "REVISE_PROPOSAL") || !c.refused && step["actor"] != next["actor"] || len(body["proposals"].([]any)) != 2 {
 			t.Fatal("wrong proposal followed", c.keys, step)
+		}
+	}
+	links.keys, reads = []string{"active", "active2", "active3", "active4", "active5", "draft-1"}, nil
+	for _, key := range links.keys[:5] {
+		states[key] = "ACTIVE"
+	}
+	args := map[string]any{"analysisId": id}
+	for page := range 2 {
+		res, err = owner.CallTool(t.Context(), &mcp.CallToolParams{Name: "semantic.proposal.read", Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatal(err, res)
+		}
+		step := res.StructuredContent.(map[string]any)["next"].(map[string]any)
+		if page == 0 {
+			if len(reads) != 5 || step["tool"] != "semantic.proposal.read" {
+				t.Fatal("premature conclusion", step)
+			}
+			args = step["arguments"].(map[string]any)
+		} else if len(reads) != 6 || step["actor"] != next["actor"] {
+			t.Fatal("missing sixth proposal", step)
 		}
 	}
 	links.keys, reads = []string{"draft-1"}, []map[string]any{nil}

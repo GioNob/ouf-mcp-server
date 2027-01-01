@@ -15,7 +15,7 @@ const PracticeProposalReads = 5
 // of the practice writes or reads its links; any other scope gets ErrScope.
 type ProposalLinkStore interface {
 	LinkProposal(ctx context.Context, scope Scope, analysisID, commandKey string) error
-	PracticeProposals(ctx context.Context, scope Scope, analysisID string, limit int) (keys []string, more bool, err error)
+	PracticeProposals(ctx context.Context, scope Scope, analysisID string, offset, limit int) (keys []string, more bool, err error)
 }
 
 // LinkProposal records a proposal command under its practice. The link only

@@ -202,6 +202,10 @@ func (e Engine) CSVReview(id string, p analysis.CSVPin, version int64, releases 
 	return BatchBlock(BatchUnavailable)
 }
 
+func (e Engine) PracticeProposalPage(id string, offset int) Object {
+	return e.ownerCall("ANALYSIS_NEXT_PAGE", "semantic.proposal.read", Object{"analysisId": id, "proposalOffset": offset}, nil)
+}
+
 func (e Engine) BatchPageNext(args Object, expired bool) Object {
 	const read = "source.analysis.read"
 	reason := "ANALYSIS_NEXT_PAGE"

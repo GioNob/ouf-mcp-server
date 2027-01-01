@@ -360,9 +360,9 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 		return fail(err)
 	}
 	var state struct {
-		State             string
-		Version, Revision int64
-		MeaningTargets    json.RawMessage
+		State, ChallengeID string
+		Version, Revision  int64
+		MeaningTargets     json.RawMessage
 	}
 	if !ValidEvidenceJSON(page.Body) || json.Unmarshal(page.Body, &state) != nil {
 		return fail(ErrProfile)
@@ -377,7 +377,8 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 		if err = next.review(pin, page.Body); err != nil {
 			return fail(err)
 		}
-		if next.Revision != r.Revision || next.BasisHash != r.BasisHash || r.Receipt == "" || next.Receipt != r.Receipt || next.ReviewURL == "" {
+		expired := next.ChallengeRenewable && r.TargetReplacement != "" && state.ChallengeID == r.TargetReplacement && state.Version == next.TargetReplacementVersion
+		if next.Revision != r.Revision || next.BasisHash != r.BasisHash || r.Receipt == "" || next.Receipt != r.Receipt || next.ReviewURL == "" && !expired {
 			return fail(ErrConflict)
 		}
 		if err = c.csvAuthority(ctx, i, s); err != nil {

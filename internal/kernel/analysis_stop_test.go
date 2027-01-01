@@ -54,7 +54,7 @@ func (g recoveryTestGateway) Mine(_ context.Context, b string, c analysis.MineCu
 	}
 	v := f.start.Mandate.BoundView()
 	p := analysis.MinePage{Items: []analysis.MineItem{{ID: v.Ref, Generation: v.Generation, Version: v.Version, AssetID: f.start.Profile.AssetID, ProfileID: f.start.Profile.ProfileID, ExpiresAtMs: v.ExpiresAtMs}}}
-	if f.second != nil {
+	if f.second != nil && c.After != f.second.Mandate.Ref {
 		other := f.second.Mandate.BoundView()
 		p.Items = append(p.Items, analysis.MineItem{ID: other.Ref, Generation: other.Generation, Version: other.Version, AssetID: f.second.Profile.AssetID, ProfileID: f.second.Profile.ProfileID, ExpiresAtMs: other.ExpiresAtMs})
 	}
@@ -142,6 +142,9 @@ func TestNewChatAnalysisStop(t *testing.T) {
 	if next["action"] != "BLOCKED" || len(next["alternatives"].([]any)) != 2 || many["confirmation"] != nil {
 		t.Fatal(many)
 	}
+	f.finished = true
+	call(obj{"view": "MINE", "afterAnalysisId": f.second.ID}, "END")
+	f.finished = false
 	chosen := call(obj{"view": "MINE", "analysisId": f.start.ID}, "CONFIRM")
 	option := chosen["next"].(obj)["alternatives"].([]any)[0].(obj)
 	if option["action"] != "WAIT_FOR_HUMAN" || option["tool"] != "source.analysis.decide" {
