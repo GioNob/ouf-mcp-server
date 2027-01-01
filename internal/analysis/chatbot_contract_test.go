@@ -148,6 +148,23 @@ func TestChatbotBinding(t *testing.T) {
 					t.Error(state, e)
 				}
 			}
+			// The person approves and ouf publishes while the chat is closed.
+			model := previewObject(example934(t, "csv-row-verified"))
+			page := previewObject(example934(t, "csv-visible-reviewed"))
+			for _, k := range []string{"sourceId", "onboardingVersionId", "practiceRef", "profileHash", "basisHash", "receiptRef", "revision"} {
+				page[k] = model[k]
+			}
+			page["version"], page["lockVersion"] = model["version"], model["version"]
+			rev := CSVRevision{Revision: 1, Basis: basis, BasisHash: h, State: "VERIFYING", OwnerVersion: 2, Delivery: CSVReceived}
+			if e := rev.review(pin, wire255(page)); e != errCSVAttestation || !rev.Continuation.Terminal {
+				t.Fatal("published practice not read", e)
+			}
+			if e := rev.verifiedBehind(nil, start, pin.Catalog, wire255(model)); e != nil || rev.State != "PASS" {
+				t.Fatal("attestation behind the publication", e, rev.State)
+			}
+			if e := rev.reviewProgress(pin, wire255(page), true); e != nil || rev.State != "VISIBLE" || !rev.Continuation.Terminal {
+				t.Error("publication not reached", e, rev.State)
+			}
 		})
 	}
 }

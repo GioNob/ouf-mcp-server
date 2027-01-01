@@ -798,6 +798,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.sameMeaning":     `CSVRevision*2`,
 	// The catalog of a repeated check. Neither chooses a wait or a retry.
 	"analysis.CSVRevision.verifiedIn":        `BatchStart CSVRevision`,
+	"analysis.CSVRevision.verifiedBehind":    `BatchStart CSVRevision`,
 	"analysis.BatchStart.attestedCatalog":    `BatchStart`,
 	"analysis.CSVRevision.modelBasis":        `CSVRevision`,
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,

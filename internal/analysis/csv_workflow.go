@@ -1665,7 +1665,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if rev.Meaning != nil {
 				attested = s.attestedCatalog(model.Body)
 			}
-			if e = rev.verifiedIn(s, attested, model.Body); e != nil {
+			if e = rev.verifiedBehind(prev.Continuation, s, attested, model.Body); e != nil {
 				return invalidModel(model, e)
 			}
 			if rev.State == "VERIFYING" || rev.OwnerVersion != version {
@@ -1884,6 +1884,14 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	}
 	*r = next
 	return nil
+}
+
+// The model attests the check, not the lot. A practice already published is
+// ahead of it, never undone by it: compare the attestation with what was
+// known before reading the practice. The caller then reviews that page again.
+func (r *CSVRevision) verifiedBehind(before *orchestration.CSVContinuation, s BatchStart, attested RowCatalog, body []byte) error {
+	r.Continuation = before
+	return r.verifiedIn(s, attested, body)
 }
 func (r *CSVRevision) verifyReply(s BatchStart, attested RowCatalog, body []byte) error {
 	var reply rowReadReply
