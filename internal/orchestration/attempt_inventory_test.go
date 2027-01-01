@@ -996,8 +996,9 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*3 batchStartForRead`,
 	"kernel.workflowServer.csvPage":                      `BatchStart CSVRevision`,
 	"kernel.workflowServer.csvPageUntil":                 `BatchStart CSVNext CSVRevision Due batchReadFailure*2 tableMCPError*3`,
-	// Conflicts offer a fresh read of the draft or of the practice, never a local retry.
-	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep Due SafeError batchReadFailure*4 tableMCPError`,
+	// TestRepeatedReadConflict: stop unchanged reads without replaying a command.
+	"kernel.conflictHistory.repeated":  "CSVRevision",
+	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep Due SafeError batchReadFailure*5 tableMCPError`,
 	// TestNewChatFindsRunningAndFinishedLoads also checks the closed revision before consultation.
 	"kernel.workflowServer.csvResume": `Action CSVRevision*2 DecideAttempt DecisionFromError Observation Observed VerifyTableMandate batchStartForRead csvHead`,
 

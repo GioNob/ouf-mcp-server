@@ -55,7 +55,7 @@ func (s *Store) ClaimCSVTarget(ctx context.Context, now time.Time) (analysis.CSV
 
 func (s *Store) FinishCSVTarget(ctx context.Context, q analysis.CSVTargetWake, due time.Time) error {
 	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{targetWake}',
- ((row_work->'targetWake')-'fence') || jsonb_build_object('due',$3::timestamptz,'failures',$4::int))
- where analysis_id=$1 and row_work#>>'{targetWake,fence}'=$2`, q.AnalysisID, q.Fence, batchTimestamp(due), q.Failures)
+ ((row_work->'targetWake')-'fence') || jsonb_build_object('due',$3::timestamptz,'failures',$4::int,'stopReason',$5::text))
+ where analysis_id=$1 and row_work#>>'{targetWake,fence}'=$2`, q.AnalysisID, q.Fence, batchTimestamp(due), q.Failures, q.StopReason)
 	return err
 }

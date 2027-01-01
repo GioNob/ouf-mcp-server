@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -20,6 +21,7 @@ type CSVTargetWake struct {
 	Scope       Scope  `json:"-"`
 	Fence       string `json:"-"`
 	Failures    int    `json:"-"`
+	StopReason  string `json:"-"`
 }
 
 type csvWakeStore interface {
@@ -60,10 +62,11 @@ func (w BatchWorker) runSavedTarget(ctx context.Context) (bool, error) {
 			wake.Failures++
 			delay := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(wake.Failures), Result: orchestration.Result{Decision: decision}})
 			due = delay.Due()
-		} else if err == ErrConflict {
+		} else if errors.Is(err, ErrConflict) {
 			due = w.now().Add(time.Second)
 		} else {
-			slog.Warn("csv target wake ended", "reason", SafeError(err))
+			wake.StopReason = SafeError(err)
+			slog.Warn("csv target wake ended", "reason", wake.StopReason)
 		}
 	} else {
 		wake.Failures = 0

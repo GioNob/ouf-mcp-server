@@ -361,6 +361,9 @@ func Guide(next Object) {
 			turn = doneTurn
 		case "DESTINATION_REQUIRED", "BASE_CHANGED", "CSV_VERSION_RESPONSE_INVALID":
 			turn = "rispondi qui a questa domanda sull’elenco"
+			if reason == "DESTINATION_REQUIRED" && (link != "" || strings.Contains(msg, "https://")) {
+				turn = "apri il link, scegli lì e poi torna in chat"
+			}
 		case "IDENTICAL_ROWS":
 			if strings.Contains(msg, "https://") {
 				turn = copyTurn

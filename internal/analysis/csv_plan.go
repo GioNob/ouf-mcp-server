@@ -81,6 +81,7 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
+	ConflictVersion          [4]int64                       `json:"-"`
 	TargetReuse              *targetReuseProgress           `json:",omitempty"`
 	MeaningTargets           *meaningTargets                `json:",omitempty"`
 	TargetOrigin             *CSVRevision                   `json:",omitempty"`

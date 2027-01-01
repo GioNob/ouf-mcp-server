@@ -19,6 +19,7 @@ type targetObservationKey struct{}
 
 // CSVTargetWait is a read-only projection, never a saved owner state.
 const CSVTargetWait = "CSV_TARGET_WAIT"
+const CSVTargetStopped = "CSV_TARGET_STOPPED"
 
 func (r CSVRevision) followCard() bool {
 	if r.MeaningOffers == nil || r.Closed() {

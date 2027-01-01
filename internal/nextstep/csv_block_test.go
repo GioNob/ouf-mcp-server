@@ -26,7 +26,7 @@ func TestCSVExecutionMessage(t *testing.T) {
 	for code, want := range map[string]string{"DUPLICATE": "Questo file è già pubblicato.", "CSV_NEW_STOP": "THS", "RSSMRA80A01H501U": "THS", "VOCABULARY": "vocabolario", "DUPLICATE_WITHDRAWN": "ritirata"} {
 		_, next := (Engine{}).CSVNext("", analysis.CSVPin{}, analysis.CSVRevision{State: analysis.CSVExecutionBlocked, ExecutionStop: code}, time.Time{})
 		msg, _ := next["userMessage"].(string)
-		if !strings.Contains(msg, want) || strings.Contains(msg, code) || code == "DUPLICATE" && !strings.Contains(msg, "cambiare che cosa è pubblico") {
+		if !strings.Contains(msg, want) || strings.Contains(msg, code) || code == "DUPLICATE" && !strings.Contains(msg, "cambiare o ritirare i dati") {
 			t.Error(code, msg)
 		}
 	}
@@ -73,5 +73,30 @@ func TestCSVDuplicateStops(t *testing.T) {
 	}
 	if len(keys) != 3 || !keys["key"] {
 		t.Fatal(keys)
+	}
+}
+
+func TestCSVPublicWords(t *testing.T) {
+	if msg := csvHoldMessage("WITHDRAWAL"); !strings.Contains(msg, "Fra poco") || !strings.Contains(msg, "Non devi fare nulla") {
+		t.Error(msg)
+	}
+	if msg := csvStopMessage("WITHDRAWN"); !strings.Contains(msg, "non sono più consultabili") {
+		t.Error(msg)
+	}
+	for _, form := range csvVisibilityPage(analysis.CSVVisibility{}).forms[:2] {
+		if !strings.Contains(form, "Per cambiare o ritirare i dati") {
+			t.Error(form)
+		}
+	}
+	for _, link := range []string{"", "https://review.invalid/"} {
+		n := Object{"action": "BLOCKED", "reasonCode": "DESTINATION_REQUIRED", "userMessage": "Scegli " + link}
+		Guide(n)
+		want := "rispondi qui"
+		if link != "" {
+			want = "apri il link, scegli lì e poi torna in chat"
+		}
+		if !strings.Contains(n["userMessage"].(string), "Adesso: "+want) {
+			t.Error(n)
+		}
 	}
 }

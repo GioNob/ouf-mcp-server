@@ -268,8 +268,14 @@ type TableItem struct {
 	Truncated         bool              `json:"truncated,omitempty"`
 }
 
+type CSVWakeStatus struct {
+	Serial, Revision int64
+	StopReason       string
+}
+
 type TableDraft struct {
-	CSVPropertyRefused bool `json:"-"`
+	TargetWake         *CSVWakeStatus `json:"-"`
+	CSVPropertyRefused bool           `json:"-"`
 	// ConfirmedKey names the columns that the person confirmed as the key. It
 	// outlives the command that carried the answer.
 	ConfirmedKey []string `json:"-"`

@@ -926,6 +926,14 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	scope := IdentityScope(i)
 	d, items, prev, err := store.CSVSnapshot(ctx, scope, s.ID, sum)
+	if cmd == nil {
+		v := proposalVersion(d, prev)
+		defer func() {
+			if errors.Is(stepErr, ErrConflict) {
+				result.ConflictVersion = [4]int64{v.draft, v.terms, v.revision, v.serial}
+			}
+		}()
+	}
 	if err != nil {
 		return zero, err
 	}
@@ -972,6 +980,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 		}
 	}()
+	if wake := d.TargetWake; cmd == nil && wake != nil && wake.StopReason != "" && prev != nil && prev.followCard() && wake.Serial == prev.Serial && wake.Revision == prev.Revision {
+		zero.State = CSVTargetStopped
+		return zero, nil
+	}
 	if prev != nil && prev.MeaningTargets != nil {
 		if cmd != nil {
 			return zero, ErrConflict

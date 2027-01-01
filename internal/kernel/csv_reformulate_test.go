@@ -309,7 +309,7 @@ type reviewConflictStore struct {
 }
 
 func (s reviewConflictStore) CSVSnapshot(context.Context, analysis.Scope, string, string) (analysis.TableDraft, []analysis.TableReviewItem, *analysis.CSVRevision, error) {
-	return analysis.TableDraft{}, nil, nil, fmt.Errorf("%w: %w", analysis.ErrConflict, s.cause)
+	return s.draft, nil, nil, fmt.Errorf("%w: %w", analysis.ErrConflict, s.cause)
 }
 
 func TestReviewCommandsFromDraft(t *testing.T) {
@@ -663,6 +663,21 @@ func testCSVKeyOffers(t *testing.T, s *workflowServer, ctx context.Context, c an
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestRepeatedReadConflict(t *testing.T) {
+	s, ctx, i, store := csvSearchFixture(t)
+	c := analysis.Coordinator{Manifest: s.manifest, Store: reviewConflictStore{store, analysis.ErrCSVReviewKey}}
+	for n := 1; n <= 5; n++ {
+		if n == 3 {
+			store.draft.Revision++
+		}
+		res := s.csvStation(ctx, c, i, store.draft.Start, nil, nil)
+		step, _ := res.Meta[batchNextMeta].(nextstep.Object)
+		if n < 5 && step["tool"] != "source.analysis.read" || n == 5 && (step["action"] != "BLOCKED" || step["tool"] != nil || !strings.Contains(fmt.Sprint(step["userMessage"]), "amministratore")) {
+			t.Fatal(n, step)
 		}
 	}
 }

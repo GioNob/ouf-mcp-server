@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -14,6 +15,46 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// Only consecutive identical read failures count. Keep no input or error text.
+type conflictHistory struct {
+	sync.Mutex
+	entries map[string]conflictRun
+}
+type conflictRun struct {
+	fingerprint string
+	count       int
+	until       time.Time
+}
+
+func (h *conflictHistory) repeated(scope analysis.Scope, id string, rev *analysis.CSVRevision, err error) bool {
+	key := analysis.Digest([]any{scope, id})
+	h.Lock()
+	defer h.Unlock()
+	if !errors.Is(err, analysis.ErrConflict) {
+		delete(h.entries, key)
+		return false
+	}
+	now := time.Now()
+	fingerprint := analysis.Digest([]any{rev.ConflictVersion, err.Error()})
+	r := h.entries[key]
+	if r.fingerprint != fingerprint || !now.Before(r.until) {
+		r = conflictRun{fingerprint: fingerprint}
+	}
+	if h.entries == nil {
+		h.entries = make(map[string]conflictRun)
+	}
+	if len(h.entries) >= 1024 && h.entries[key].count == 0 {
+		for k := range h.entries {
+			delete(h.entries, k)
+			break
+		}
+	}
+	r.count++
+	r.until = now.Add(5 * time.Minute)
+	h.entries[key] = r
+	return r.count >= 3
+}
 
 func projectCSVOnboarding(raw []byte) []byte {
 	var body nextstep.Object
@@ -77,6 +118,11 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 			}
 		}
 		rev, err = c.CSVAdvance(ctx, i, start)
+		if s.readConflicts.repeated(analysis.IdentityScope(i), id, &rev, err) {
+			result := batchReadFailure(id, err)
+			result.Meta[batchNextMeta] = nextstep.ManualBlock(analysis.ErrConflict.Error(), "La pratica non è cambiata dopo più controlli. Chiedi all’amministratore di verificarla, poi torna qui.", "HUMAN_THS")
+			return result
+		}
 	} else {
 		rev, err = c.CSVStep(ctx, i, start, cmd)
 	}
@@ -179,6 +225,9 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	}
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
+	}
+	if rev.State == analysis.CSVTargetStopped {
+		return localBatchResult(nextstep.Object{"analysisId": id, "station": "BLOCKED"}, nextstep.ManualBlock(rev.State, "La verifica si è fermata. Chiedi all’amministratore di controllare l’accesso alla pratica, poi torna qui.", "HUMAN_THS"))
 	}
 	if rev.State == analysis.CSVTargetWait {
 		return localBatchResult(nextstep.Object{"analysisId": id, "station": "VERIFY"}, s.engine(ctx).CSVSentWait(id, rev.Due, rev.Deadline(start)))

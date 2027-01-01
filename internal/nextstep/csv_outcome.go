@@ -409,7 +409,7 @@ func csvVisibilityPage(v analysis.CSVVisibility) piece {
 	if !v.ClosedByOther.IsZero() {
 		return pageForms(v.VisibilityURL, "Per vedere le colonne chiuse o riaprirle: ")
 	}
-	return pageForms(v.VisibilityURL, "Per cambiare che cosa è pubblico o ritirare il file, apri questa pagina: ", "Per cambiarli o ritirarli: ")
+	return pageForms(v.VisibilityURL, "Per cambiare o ritirare i dati, apri questa pagina: ", "Per cambiare o ritirare i dati: ")
 }
 
 func csvClosure(at time.Time) string {

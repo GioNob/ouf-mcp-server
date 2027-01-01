@@ -154,6 +154,7 @@ func TestTargetMandateWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.store.restart(t)
+	reader := o.i
 	o.i.Delegation = ""
 	d, r := o.store.draft, o.store.rev
 	store := &wakeStore{targetWorkerStore: &targetWorkerStore{liveStore: o.store}, wake: CSVTargetWake{AnalysisID: d.AnalysisID, PracticeRef: d.Start.CSV.Pin.PracticeRef, RequestID: key, Scope: IdentityScope(o.i), Revision: r.Revision, Serial: r.Serial, Failures: 150}}
@@ -172,7 +173,14 @@ func TestTargetMandateWake(t *testing.T) {
 	step()
 	if o.store.rev.Serial != r.Serial || !store.due.IsZero() {
 		t.Fatal("richiesta diversa")
+	} else if store.wake.StopReason != SafeError(ErrScope) {
+		t.Error("rifiuto non registrato")
 	}
+	o.store.draft.TargetWake = &CSVWakeStatus{Serial: r.Serial, Revision: r.Revision, StopReason: store.wake.StopReason}
+	if got, e := o.c.CSVStep(o.ctx, reader, d.Start, nil); e != nil || got.State != CSVTargetStopped {
+		t.Fatal(got.State, e)
+	}
+	o.store.draft.TargetWake = nil
 	g.mismatch = false
 	step()
 	if len(o.store.rev.TargetFits) != 1 || o.store.rev.TargetStop != "" {

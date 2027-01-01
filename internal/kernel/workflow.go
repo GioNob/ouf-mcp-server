@@ -36,6 +36,7 @@ type registeredTool struct {
 }
 
 type workflowServer struct {
+	readConflicts      conflictHistory
 	analysisService    *orchestration.Service
 	publishedLanguages []string
 	*mcp.Server

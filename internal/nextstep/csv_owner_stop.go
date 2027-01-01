@@ -35,7 +35,7 @@ func csvHoldMessage(cause string) string {
 	const wait = "La pratica attende un servizio e riprende da sola."
 	switch cause {
 	case "WITHDRAWAL":
-		return "Il ritiro della pubblicazione è in corso. I dati non sono più visibili. Quando il ritiro è concluso puoi ricaricare il file."
+		return "Il ritiro è iniziato. Fra poco i dati non saranno più consultabili. Non devi fare nulla."
 	case "DATABASE":
 		return wait + " La base dati non risponde."
 	case "ACCESS":
