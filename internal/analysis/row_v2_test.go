@@ -114,7 +114,8 @@ type rowTimeoutBridge struct {
 	tableAdoptionBridge
 	RowStore
 	orchestration.SourceAPIIntents
-	intent orchestration.SourceAPIIntent
+	intent       orchestration.SourceAPIIntent
+	receiptCheck bool
 }
 
 func (b *rowTimeoutBridge) SettleSourceAPIDispatch(_ context.Context, _ orchestration.Identity, key, previous string, outcome orchestration.AttemptOutcome) error {
@@ -130,6 +131,7 @@ func (b *rowTimeoutBridge) Reserve(ctx context.Context, req orchestration.Admiss
 		return d, err
 	}
 	if req.OperationClass == "READ" {
+		b.receiptCheck = req.StatusRead && !req.InternalWaitRead && req.BudgetProfile == orchestration.ManagedSchemaBudgetProfile
 		d.SourceAPIRead = &orchestration.SourceAPIReadBudget{Deadline: time.Now().Add(time.Hour)}
 	}
 	return d, nil
@@ -230,6 +232,9 @@ func testIntentTimeout(t *testing.T, start BatchStart, body json.RawMessage, exp
 	restore()
 	if _, _, _, err := c.recoverRow(ctx, i, bridge, start, RowAction{}); !rowWaits(start, err) || len(bridge.calls) != 2 {
 		t.Fatal("pending recovery", err)
+	}
+	if !bridge.receiptCheck {
+		t.Fatal("saved mutation receipt must be a charged server check")
 	}
 	revoked := i
 	revoked.Scopes = []string{"ouf.source.api.read"}

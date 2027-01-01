@@ -125,7 +125,11 @@ func TestTransient255d(t *testing.T) {
 						result, err = c.csvCall(ctx, i, sum, "", pinRead, op, csvObject{"profileId": pin.Unit.ProfileID, "profileVersion": pin.Unit.Version}, pin)
 					case "SUMMARY_CSV", "REVISION", "RECONCILE":
 						op := map[string]orchestration.RowOperation{"SUMMARY_CSV": orchestration.RowRead, "RECONCILE": orchestration.RowReconcile}[route.name]
-						result, err = c.csvCall(ctx, i, sum, "", csvRead, op, csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}, pin)
+						args := csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}
+						if op == orchestration.RowReconcile {
+							args = CSVRevision{CommandKey: uuid.NewString(), RequestHash: pin.ProfileHash}.reconcileQuery(d.Start)
+						}
+						result, err = c.csvCall(ctx, i, sum, "", csvRead, op, args, pin)
 					case "PROPOSE":
 						args := v["PROPOSE"].(csvObject)["request"].(csvObject)["body"].(csvObject)["Arguments"].(csvObject)
 						result, err = c.csvAttempt(ctx, i, sum, "", csvReview, orchestration.RowPropose, args, 1, pin)

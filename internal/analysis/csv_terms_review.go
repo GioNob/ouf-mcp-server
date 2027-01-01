@@ -756,6 +756,9 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 		j.Effect.CommandKey = key
 	}
 	w.termsLookup = lookup
+	// The journal owns the selector and page position, including on restart.
+	w.savedReviewPage = tool == "semantic.proposal.read" && j.Offset >= 0 &&
+		(j.Offset == 0 || ValidBatchHash(j.PageVersion)) && (read || j.Stage == "CHECK" || j.Stage == "REVIEW" || j.Stage == "CONTEXT")
 	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, key, ErrConflict, lookup, adoptionContext(job))
 	if result.CSVSemanticAttempt > w.csvReviewAttempt {
 		j.Slot += result.CSVSemanticAttempt - w.csvReviewAttempt

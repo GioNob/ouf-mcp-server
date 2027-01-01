@@ -106,7 +106,9 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		}
 	}
 	r, err := c.Service.Call(ctx, orchestration.Invocation{
-		CodelistV2: apiV2(start.Row.CodelistProposals), CodelistExchange: exchange, RowOperation: op, RowProjectRef: projectRef, SourceAPIIntent: intent, BudgetProfile: budget, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: class,
+		// recoverRow has verified the saved mutation and its owner key.
+		ServerCheck: op == orchestration.RowReconcile && start.Row.Mutation != nil && Digest(args) == Digest(start.Row.reconcileArgs(start.ID)),
+		CodelistV2:  apiV2(start.Row.CodelistProposals), CodelistExchange: exchange, RowOperation: op, RowProjectRef: projectRef, SourceAPIIntent: intent, BudgetProfile: budget, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: class,
 		GatewayBindingRef: cap.GatewayBindingRef, ManifestChecksum: checksum, Arguments: body, IdempotencyKey: key, CorrelationID: uuid.NewString(),
 		Window: orchestration.AdmissionWindow, Timeout: manifest.OwnerTimeout(cap.CapabilityID, true), RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: limit},

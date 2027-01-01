@@ -156,6 +156,9 @@ type AuthorizationPort interface {
 
 type Cost struct{ ToolCalls, DistinctObjects, ResultBytes int64 }
 type AdmissionRequest struct {
+	InternalControl                                                                 bool
+	ServerCheck                                                                     bool
+	RowOperation                                                                    RowOperation
 	LookupOnly                                                                      bool
 	BatchDiscovery                                                                  bool
 	ColumnDecision                                                                  *ColumnDecision
@@ -340,6 +343,8 @@ type Invocation struct {
 	MaxRequestBytes  int
 	CheckDecision    func(AuthorizationDecision) error
 	InternalWaitRead bool
+	// Diagnostic origin only. Internal searches retain the equivalent-query guard.
+	InternalControl bool
 	// ServerCheck marks a read that the server repeats before one of its own
 	// steps, and that no tool exposes. It is charged as any call, but it is not
 	// an agent that asks the same question again.
@@ -403,7 +408,11 @@ type Service struct {
 
 func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	in.BudgetProfile = in.budgetProfile()
-	if _, _, err := AdmissionWindowBudget(AdmissionRequest{BudgetProfile: in.BudgetProfile, CapabilityID: in.CapabilityID, OperationClass: in.OperationClass, ManifestChecksum: in.ManifestChecksum, Window: in.Window, RetryThreshold: in.RetryThreshold, Maximum: in.Maximum}); err != nil {
+	if _, _, err := AdmissionWindowBudget(AdmissionRequest{
+		BudgetProfile: in.BudgetProfile, CapabilityID: in.CapabilityID, OperationClass: in.OperationClass,
+		ServerCheck: in.ServerCheck, RowOperation: in.RowOperation, Owner: in.Owner, InternalWaitRead: in.InternalWaitRead,
+		ManifestChecksum: in.ManifestChecksum, Window: in.Window, RetryThreshold: in.RetryThreshold, Maximum: in.Maximum,
+	}); err != nil {
 		return Result{}, err
 	}
 
@@ -701,7 +710,8 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		LookupOnly: in.LookupOnly, SourceAPIReadKey: readKey,
 		BatchDiscovery: in.DiscoveryAdmissionKey != "" || linkSlot > 1,
 		CallsPerMinute: s.AdmissionCallsPerMinute, InternalWaitRead: in.InternalWaitRead,
-		StatusRead:   statusRead || in.ServerCheck && in.OperationClass == "READ",
+		StatusRead:  statusRead || in.ServerCheck && in.OperationClass == "READ",
+		ServerCheck: in.ServerCheck, RowOperation: in.RowOperation, InternalControl: in.InternalControl || in.MachineWaitRead || in.BatchEffectFence != "",
 		Reprocessing: permit, AttemptTimeout: in.Timeout, ColumnDecision: choice,
 		BudgetProfile: in.BudgetProfile,
 		AttemptID:     uuid.New(), Identity: in.Identity, CapabilityID: in.CapabilityID, Owner: in.Owner,
@@ -940,6 +950,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		response.Problem = &Problem{Status: response.Status, Code: outcome.Code}
 	}
 	actual := Cost{ToolCalls: 1, ResultBytes: receivedBytes}
+	if in.BudgetProfile == CSVControlBudgetProfile {
+		actual.DistinctObjects = 1
+	}
 	if in.CapabilityID == "ouf.semantic.search.batch" && callErr == nil && response.Problem == nil {
 		actual.DistinctObjects = publishedRevisionCount(response.Body)
 		if actual.DistinctObjects > in.Maximum.DistinctObjects {

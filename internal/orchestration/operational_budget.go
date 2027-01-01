@@ -37,6 +37,9 @@ var ordinaryWindow = Cost{ResultBytes: 1 << 20, DistinctObjects: 200}
 // Keeping the window key distinct reserves control capacity without raising
 // an existing business budget or letting a new job/correlation reset either.
 func AdmissionWindowBudget(in AdmissionRequest) (string, Cost, error) {
+	if in.BudgetProfile == CSVControlBudgetProfile {
+		return csvControlWindowBudget(in)
+	}
 	if in.BudgetProfile == DiscoveryBudgetProfile {
 		return discoveryWindowBudget(in)
 	}
