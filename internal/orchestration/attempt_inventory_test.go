@@ -1040,11 +1040,13 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.register":        `admitPublishedStep analysisReadError*2 summaryFailure`,
 	"kernel.attachObservation":              `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,
 	"kernel.ownerObject":                    `"ouf/ownerNotBefore" "transportNotBefore"`,
-	"kernel.workflowServer.engine":          `Issue OwnerObservation*4 SavedObservation*2`,
-	"kernel.workflowServer.observedEngine":  `"ouf/ownerObservation" Observed OwnerObservation`,
-	"kernel.workflowServer.resultNext":      `Due*2 Observed*4`,
-	"kernel.workflowServer.decorateResult":  `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore" Observation WaitRef`,
-	"kernel.workflowServer.packTableItems":  `TableDraft*3`,
+	// CSVPartial signs the scoped ROW_MODEL read or waits for the practice
+	// lookup to recover. TestCSVStartWithoutEnvironmentAndLostCreate/discovery.
+	"kernel.workflowServer.engine":         `Issue OwnerObservation*4 SavedObservation*2`,
+	"kernel.workflowServer.observedEngine": `"ouf/ownerObservation" Observed OwnerObservation`,
+	"kernel.workflowServer.resultNext":     `Due*2 Observed*4`,
+	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore" Observation WaitRef`,
+	"kernel.workflowServer.packTableItems": `TableDraft*3`,
 
 	// End or wait of a practice read directly | TestCSVPracticeStateReachesTheChat
 	"nextstep.Engine.CSVPracticeNext": `"notBefore" Decision Issue`,

@@ -904,8 +904,49 @@ func TestExternalV2HumanAndTargets(t *testing.T) {
 	}
 }
 
+func TestExternalV2ProvisionalFilter(t *testing.T) {
+	t.Setenv(manifest.LiveCatalogsSetting, "true")
+	t.Setenv(manifest.ExternalDiscoverySetting, "true")
+	s := &csvColumnSearch{Stage: 8, Fits: []csvCatalogFit{{Generic: true}}}
+	for _, kind := range []string{"CANDIDATE", "PUBLISHED"} {
+		item := TableReviewItem{Disposition: TableDisposition{Kind: kind, ReasonCode: csvMeaningProvisional}}
+		if !s.eligibleLive(0, item) {
+			t.Fatal("generic provisional", kind)
+		}
+	}
+	for _, d := range []TableDisposition{
+		{Kind: "PUBLISHED", ReasonCode: CSVMeaningChosen},
+		{Kind: "EXCLUDE", Reason: "HUMAN"},
+		{Kind: "CANDIDATE", ReasonCode: csvMeaningProvisional, KeyPosition: new(1)},
+	} {
+		if s.eligibleLive(0, TableReviewItem{Disposition: d}) {
+			t.Fatal("protected choice", d)
+		}
+	}
+	item := TableReviewItem{Disposition: TableDisposition{Kind: "PUBLISHED", ReasonCode: csvMeaningProvisional}}
+	s.Fits = append(s.Fits, csvCatalogFit{})
+	if s.eligibleLive(0, item) {
+		t.Fatal("specific fit")
+	}
+	s.Fits = s.Fits[:1]
+	s.Live = &liveCatalogSearch{Stage: liveWaiting}
+	if s.eligibleLive(0, item) {
+		t.Fatal("legacy search")
+	}
+	s.Live.V2 = &liveDiscovery{State: liveWaiting}
+	p := CSVPipeline{Stage: 8, Columns: map[int]*csvColumnSearch{0: s}}
+	owner := &CSVRevision{Meaning: &csvMeaningHistory{Columns: []meaningSelection{{Ordinal: new(0), Action: "SELECT", Open: new(false)}}}}
+	if p.nextLive([]TableReviewItem{item}, time.Now(), owner) != -1 {
+		t.Fatal("restricted column")
+	}
+	t.Setenv(manifest.ExternalDiscoverySetting, "false")
+	if s.eligibleLive(0, item) {
+		t.Fatal("provisional without V2")
+	}
+}
+
 func TestExternalV2DelegatedDelivery(t *testing.T) {
-	for _, mode := range []string{"recorded", "response lost", "stale", "empty", "partial save", "not received", "legacy receipt", "replacement", "release", "release empty", "release successor", "release retry", "expired", "lost then replaced", "absent replaced", "release stale pin", "negative expired", "unicode offer"} {
+	for _, mode := range []string{"recorded", "provisional", "response lost", "stale", "empty", "partial save", "not received", "legacy receipt", "replacement", "release", "release empty", "release successor", "release retry", "expired", "lost then replaced", "absent replaced", "release stale pin", "negative expired", "unicode offer"} {
 		t.Run(mode, func(t *testing.T) {
 			f, g, _ := externalDocuments(t)
 			c, base, i, ctx, bridge := columnRun(t, 3)
@@ -930,7 +971,27 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 				p.Columns[n] = &csvColumnSearch{Stage: 8, Reached: 4}
 			}
 			st.items[2].Disposition = TableDisposition{Kind: "CANDIDATE", ReasonCode: CSVMeaningChosen}
+			if mode == "provisional" {
+				s := p.Columns[1]
+				s.Fits = []csvCatalogFit{{Generic: true, Label: "Nome", Candidate: TableCandidate{TermRef: "urn:name", AssessRef: uuid.NewString()}}}
+				st.items[1].Disposition = s.disposition(st.items[1])
+			}
 			p.queueLive(st.items, time.Now())
+			if mode == "provisional" {
+				item := &st.items[1]
+				if item.Disposition.ReasonCode != CSVMeaningRequired || p.Columns[1].Live == nil {
+					t.Fatal("not queued")
+				}
+				candidate := *item.Disposition.Preferred
+				pub := &PublishedMatch{SemanticID: candidate.TermRef, RevisionID: uuid.NewString(), SemanticVersion: "1"}
+				item.Disposition = csvChoice(candidate, pub, nil, CSVMeaningText{Label: "Nome"}, csvMeaningProvisional, provisionalReason)
+				item.Disposition = (CSVTerms{}).installedMeaning(item, candidate, pub, nil)
+				raw := wire255(item.Disposition)
+				item.Disposition = TableDisposition{}
+				if json.Unmarshal(raw, &item.Disposition) != nil || item.Disposition.Kind != "PUBLISHED" || item.Disposition.ReasonCode != csvMeaningProvisional {
+					t.Fatal("lost provisional disposition")
+				}
+			}
 			owner := &CSVRevision{State: "IN_REVIEW", Revision: 2, Serial: 4, OwnerVersion: 7, Receipt: "verified", ReviewEnd: time.Now().Add(time.Hour)}
 			owner.MeaningOffers = &CSVMeaningOffers{Contract: meaningContract, PublicationSetID: b.Pin.Catalog.PublicationSetID, RuleVersion: b.Pin.SearchVersion(), RowClassRef: p.Root, Columns: []meaningColumn{{Ordinal: 0, Use: "KEY"}, {Ordinal: 1, Use: "VALUE", State: "EMPTY"}, {Ordinal: 2, Use: "VALUE"}}}
 			owner.MeaningReview = &CSVMeaningProgress{Total: 3, Confirmed: 1}
@@ -1162,6 +1223,9 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 				}
 				if _, err := c.followTargets(ctx, i, sum, *d, st.items, *owner); err != nil {
 					t.Fatal(err)
+				}
+				if mode == "provisional" && metadataReads == 0 {
+					t.Fatal("no metadata read after installing the generic offer")
 				}
 			}
 			l := d.RowClass.Pipeline.Columns[1].Live

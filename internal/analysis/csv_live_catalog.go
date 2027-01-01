@@ -465,7 +465,11 @@ func (s *csvColumnSearch) eligibleLive(n int, item TableReviewItem) bool {
 	case "", "OPEN":
 		return true
 	case "CANDIDATE", "PUBLISHED":
-		return item.Disposition.ReasonCode == CSVMeaningRequired && s.onlyGenericFits()
+		// Installing the card's generic fallback changes the reason, not the
+		// person's choice. Never resume a legacy search through this branch.
+		provisional := item.Disposition.ReasonCode == csvMeaningProvisional &&
+			manifest.ExternalDiscoveryEnabled() && (s.Live == nil || s.Live.V2 != nil)
+		return (item.Disposition.ReasonCode == CSVMeaningRequired || provisional) && s.onlyGenericFits()
 	}
 	return false
 }

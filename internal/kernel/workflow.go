@@ -636,6 +636,17 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 	}, Available: func(tool string) bool {
 		return s.available(ctx, tool)
 	}, PublishedLanguages: s.publishedLanguages, BatchActive: len(s.publishedLanguages) > 0, WaitMaxSeconds: s.waits.maxSeconds, PollIntervalSeconds: int(s.waits.interval / time.Second), Errors: s.manifest.NextErrors, Valid: s.valid, Now: time.Now, Issue: func(r manifest.Rule, args, obs nextstep.Object) nextstep.Object {
+		if r.Reason == nextstep.CSVPartial && r.Tool == "source.onboarding.read" && manifest.ExternalDiscoveryEnabled() {
+			practice, _ := args["onboardingVersionId"].(string)
+			source, _ := args["sourceId"].(string)
+			read, err := s.csvReviewRead(ctx, practice, source)
+			if passing, _ := orchestration.StoreFault(err); passing {
+				return s.engine(ctx).CSVPracticeRetry(source, practice)
+			}
+			if read != nil {
+				r.Tool, args = "source.analysis.read", read
+			}
+		}
 		t, ok := s.tools[r.Tool]
 		if !ok || t.capability.OperationClass != "READ" || r.Tool == "ouf.wait" {
 			return nextstep.Block("WAIT_READ_REQUIRED", r.Tool, "Controlla la lettura associata alla decisione.")

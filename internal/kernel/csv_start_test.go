@@ -227,10 +227,11 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"matrix", "page", "duplicate", "normal", "historical", "typed", "width", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local", "excluded", "excluded-wide"} {
+	for _, scenario := range []string{"matrix", "page", "duplicate", "normal", "discovery", "historical", "typed", "width", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local", "excluded", "excluded-wide"} {
 		t.Run(scenario, func(t *testing.T) {
 			snapshot := snapshot
 			typed := scenario == "typed"
+			normal := scenario == "normal" || scenario == "discovery"
 			if typed {
 				for _, v := range []string{"V1", "V2", "V3"} {
 					t.Setenv("OUF_MCP_CSV_READER_PROOFS_"+v+"_ENABLED", "true")
@@ -282,6 +283,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			}
 			var typedModel, typedBatch string
 			scopes := []string{"ouf.managed-source.onboarding.create", "ouf.managed-source.preview", "ouf.semantic.discovery", "ouf.managed-source.onboarding.read", "ouf.semantic.consultation.read", "ouf.managed-source.onboarding.review.prepare", "urban.object.search"}
+			if scenario == "discovery" {
+				scopes = append(scopes, "ouf.semantic.discovery.status", "ouf.semantic.discovery.candidates", "ouf.semantic.discovery.assess")
+			}
 			if scenario == "matrix" {
 				// Valid on both the owner clock and synctest's clock (2000-01-01).
 				pin.EligibleFrom = time.Date(1999, 12, 31, 0, 0, 0, 0, time.UTC)
@@ -694,7 +698,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				}
 				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Key: src.Projection.Header[:1], Reason: "unique"}}
 				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})
-				if scenario == "normal" {
+				if normal {
 					_, err := coordinator.CSVStep(bound, identity, start, &cmd)
 					var ask *analysis.CSVKeyPropertyError
 					if !errors.As(err, &ask) || ask.RowKey == nil || ask.RowKey.Question == nil || ask.RowKey.Question.Decision != "COMPLETE_UNIQUE" || proposals != 0 || store.head != nil {
@@ -1027,7 +1031,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						}
 					}
 				}
-				if scenario == "normal" || historical {
+				if normal || historical {
 					rejectShape = true
 					if refused, e := coordinator.CSVStep(bound, identity, start, &cmd); e != nil || refused.Delivery != analysis.DeliveryRefused || proposals != 0 {
 						t.Fatal("publication shape", e)
@@ -1233,7 +1237,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				} else if e != nil {
 					t.Fatal("propose", e)
 				}
-				if historical || scenario == "postgres" || scenario == "normal" || scenario == "window" {
+				if historical || scenario == "postgres" || normal || scenario == "window" {
 					if rev.State != analysis.CSVPrepared || rev.Due.Before(store.pinWait) || rev.Due.IsZero() || proposals != 0 || len(rev.Verified) != 2 {
 						t.Fatal("admission", rev.State, e)
 					}
@@ -1295,7 +1299,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				if _, e = coordinator.CSVStep(bound, identity, start, &cmd); e != nil || proposals != want {
 					t.Fatal("duplicate proposal", e)
 				}
-				if scenario != "normal" && !lost && !historical {
+				if !normal && !lost && !historical {
 					continue
 				}
 				attempts := rev.Attempts
@@ -1322,6 +1326,10 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				rev, e = coordinator.CSVStep(bound, identity, start, nil)
 				if e != nil || historical && (rev.State != "VERIFYING" || rev.Due.IsZero()) || !historical && (rev.State != "PASS" || rev.Receipt != progress["receiptRef"]) || modelReads != 1 || proposals != want {
 					t.Fatal("read after proposal", e, rev.State, modelReads)
+				}
+				if scenario == "discovery" {
+					checkCSVDiscoveryWait(t, service, store, identity)
+					return
 				}
 				// Close chat with the last verified head and open a fresh coordinator.
 				store.head.State = "IN_REVIEW"

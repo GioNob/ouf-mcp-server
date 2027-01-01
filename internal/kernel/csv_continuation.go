@@ -44,6 +44,27 @@ func csvControls() map[string]*jsonschema.Schema {
 	}
 }
 
+// Only the analysis that sent the proposal can observe this card. Sign its
+// ROW_MODEL selector so each wait rechecks the caller and the current mandate.
+func (s *workflowServer) csvReviewRead(ctx context.Context, practice, source string) (nextstep.Object, error) {
+	i, _ := ctx.Value(identityKey{}).(requestIdentity)
+	if s.analysisService == nil || i.ActorType != "HUMAN" || i.Delegation == "" || !s.available(ctx, "source.analysis.read") {
+		return nil, nil
+	}
+	store, ok := s.analysisService.Admission.(interface {
+		CSVAnalysis(context.Context, analysis.Scope, string, string) (string, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	id, err := store.CSVAnalysis(ctx, analysis.IdentityScope(i.Identity), practice, source)
+	read := nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}
+	if err != nil || !s.valid("source.analysis.read", read) {
+		return nil, err
+	}
+	return read, nil
+}
+
 // The owner asks the agent for a proposal, but only the analysis can compile
 // one. Its row model holds the notes of the person and the next choice.
 func (s *workflowServer) csvProposalNext(ctx context.Context, engine nextstep.Engine, obs, next nextstep.Object) nextstep.Object {
