@@ -92,6 +92,7 @@ func TestDeployedLineageUpgrade(t *testing.T) {
 		"alter table ouf_mcp.schema_migration owner to " + applicationRole,
 		"alter table ouf_mcp.audit_event owner to " + applicationRole,
 		"alter table ouf_mcp.tool_attempt owner to " + applicationRole,
+		"alter table ouf_mcp.budget_object_debt owner to " + applicationRole,
 		"alter table ouf_mcp.idempotency_claim owner to " + applicationRole,
 		"alter table ouf_mcp.security_incident owner to " + applicationRole,
 		"alter sequence ouf_mcp.audit_event_sequence_id_seq owner to " + applicationRole,
