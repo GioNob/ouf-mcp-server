@@ -301,9 +301,14 @@ func TestCSVContinuationBatchRestart(t *testing.T) {
 			data["terminal"] != true || data["practiceRef"] != p.PracticeRef || data["resume"] != nil || !table.store.head.Closed() {
 			t.Fatal("not concluded", step["action"], step["reasonCode"], data["terminal"], search)
 		}
-		// The person withdraws it later. The chat must not keep saying that it is visible.
+		// An unchanged observation preserves the closed result.
 		read := nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}
 		visible := current
+		step, _ = call("source.analysis.read", read)["next"].(nextstep.Object)
+		if step["reasonCode"] != "CSV_VISIBLE" {
+			t.Fatal("closed result lost", step["action"], step["reasonCode"])
+		}
+		// The person withdraws it later. The chat must not keep saying that it is visible.
 		current = sample("csv-visible-reviewed")
 		for _, k := range []string{"outcomeReceiptRef", "publicationRef", "canonicalType", "anomalyReviewPending", "loadOutcome"} {
 			delete(current, k)
@@ -315,11 +320,17 @@ func TestCSVContinuationBatchRestart(t *testing.T) {
 		if msg, _ := step["userMessage"].(string); step["action"] != "BLOCKED" || step["reasonCode"] != "CSV_WITHDRAWN" || !strings.Contains(msg, "ritirata") {
 			t.Fatal("withdrawal not told", step["action"], step["reasonCode"], msg)
 		}
-		// Anything else leaves the closed result as it was.
+		// After restart a stale visible observation cannot undo the saved withdrawal.
+		raw, err := json.Marshal(table.store.head)
+		var withdrawn analysis.CSVRevision
+		if err != nil || json.Unmarshal(raw, &withdrawn) != nil || !analysis.CSVWithdrawal(withdrawn.Continuation) {
+			t.Fatal("withdrawal checkpoint lost")
+		}
+		table.store.head = &withdrawn
 		current = visible
 		step, _ = call("source.analysis.read", read)["next"].(nextstep.Object)
-		if step["reasonCode"] != "CSV_VISIBLE" {
-			t.Fatal("closed result lost", step["action"], step["reasonCode"])
+		if step["action"] != "BLOCKED" || step["reasonCode"] != "CSV_WITHDRAWN" {
+			t.Fatal("withdrawal lost after restart", step["action"], step["reasonCode"])
 		}
 	})
 }

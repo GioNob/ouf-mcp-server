@@ -41,7 +41,7 @@ func historical(predecessor, version string) *manifest.Snapshot {
 
 // Pair each feature and publication variant with the identical snapshot
 // immediately before CSV header waits. Historical snapshots stay untouched.
-var headerPairs, detailPairs, boundaryPairs, exchangePairs, referencePairs [][2]string
+var headerPairs, detailPairs, boundaryPairs, exchangePairs, referencePairs, proposalPagePairs [][2]string
 
 var priorReferences = historical("1bda4ec8c33994ba8146198fa778f4f5e9cae371", "1.23.0-source-api-schema-change-v1")
 var priorExchange = historical("39920cb2677995a0136fbac43607fa657eca737c", "1.23.0-source-api-schema-change-v1")
@@ -58,8 +58,36 @@ func withoutDetails(m *manifest.Snapshot) {
 	}
 }
 func headerChecksums(m *manifest.Snapshot) [3]string {
-	// Pair only matching feature and publication variants. Restore the
-	// previous wire contract before generating the older lineage.
+	// Only the CSV practice-list form gained an optional page offset.
+	// Restore its previous schema before computing any older lineage.
+	var pagedSums [3]string
+	for i, c := range m.Capabilities {
+		if c.ToolName != "semantic.proposal.read" {
+			continue
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
+			panic(err)
+		}
+		properties := schema["properties"].(map[string]any)
+		if _, ok := properties["proposalOffset"]; !ok {
+			break
+		}
+		paged := *m
+		paged.Capabilities = slices.Clone(m.Capabilities)
+		pagedSums = batchChecksums(&paged)
+		delete(properties, "proposalOffset")
+		for _, form := range schema["oneOf"].([]any) {
+			fields, _ := form.(map[string]any)["properties"].(map[string]any)
+			delete(fields, "proposalOffset")
+		}
+		raw, err := json.Marshal(schema)
+		if err != nil {
+			panic(err)
+		}
+		m.Capabilities[i].InputSchema = raw
+		break
+	}
 	references := *m
 	references.Capabilities = slices.Clone(m.Capabilities)
 	guidance := batchChecksums(&references)
@@ -114,6 +142,9 @@ func headerChecksums(m *manifest.Snapshot) [3]string {
 	}
 	old, current := batchChecksums(&before), batchChecksums(m)
 	for i, sum := range current {
+		if pagedSums[i] != "" {
+			proposalPagePairs = append(proposalPagePairs, [2]string{pagedSums[i], guidance[i]})
+		}
 		referencePairs = append(referencePairs, [2]string{guidance[i], exchange[i]})
 		headerPairs = append(headerPairs, [2]string{sum, old[i]})
 		exchangePairs = append(exchangePairs, [2]string{exchange[i], boundary[i]})
@@ -216,6 +247,15 @@ func AnalysisPredecessor(current string) string {
 
 // AnalysisManifests lists only approved ancestors for the same batch publication state.
 func AnalysisManifests(current string) []string {
+	if prior:=beforeProposalPage[current];prior!="" {
+		old:=AnalysisManifests(prior)
+		out:=[]string{current,old[1],prior}
+		for _,ancestor:=range old[2:]{
+			if upgraded:=withProposalPage[ancestor];upgraded!=""{out=append(out,upgraded)}
+			out=append(out,ancestor)
+		}
+		return out
+	}
 	if prior:=beforeReferences[current];prior!="" {
 		old:=AnalysisManifests(prior)
 		out:=[]string{current,old[1],prior}
@@ -463,6 +503,17 @@ func AnalysisCSVWriteManifest(current string) string {
 		source += fmt.Sprintf("\tcase %q:\n\t\treturn %q\n", sum, service[i])
 	}
 	source += "\t}\n\treturn AnalysisPredecessor(current)\n}\n"
+	source += "\nvar beforeProposalPage = map[string]string{\n"
+	for _, pair := range proposalPagePairs {
+		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])
+	}
+	source += `}
+var withProposalPage = func() map[string]string {
+ upgrades:=make(map[string]string,len(beforeProposalPage))
+ for current,previous:=range beforeProposalPage { upgrades[previous]=current }
+ return upgrades
+}()
+`
 	source += "\nvar beforeReferences = map[string]string{\n"
 	for _, pair := range referencePairs {
 		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])

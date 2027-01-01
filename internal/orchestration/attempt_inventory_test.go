@@ -784,7 +784,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
 	"analysis.CSVRevision.isolateSummary": "CSVRevision",
-	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVObserve CSVRevision*12 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SaveCSV*10 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*3 ownerDecision`,
+	// TestCSVWithdrawnPublication: clear the obsolete due time and save the verified withdrawal.
+	"analysis.CSVRevision.withdrawn": "CSVRevision*2 Due",
+	"analysis.Coordinator.CSVStep":   `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVObserve CSVRevision*12 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SaveCSV*11 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*3 ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,
@@ -1024,7 +1026,8 @@ var reviewedConsumers = map[string]string{
 	"kernel.verifiedGatewayIdentity": `Read`,
 
 	// Plan, history, links and admission | TestAttemptDecisionBoundary
-	"kernel.registerAnalysisTool":        `Action CSVOpening CSVOpeningWait Decision DecisionFromError NotBefore*2 PlanUnit Read RetryAfterSeconds SafeError StartBatch analysisReadError batchReadFailure*6 batchStartForRead*2 csvStation governedCallErrorResult readTableDetail readTableMCP*3 rowStation*2 summaryFailure*4`,
+	// Table STATUS reads are mutually exclusive. Chat admission failures return before the read.
+	"kernel.registerAnalysisTool":        `Action CSVOpening CSVOpeningWait Decision DecisionFromError NotBefore*2 PlanUnit Read RetryAfterSeconds SafeError StartBatch analysisReadError batchReadFailure*7 batchStartForRead*2 csvStation governedCallErrorResult readTableDetail readTableMCP*4 rowStation*2 summaryFailure*4 tableMCPError`,
 	"kernel.classifyLink":                `Result RetryAfter*3 RetryAfterSeconds`,
 	"kernel.workflowServer.bindTHSLinks": `Call`,
 	"kernel.replayResult":                `Result`,

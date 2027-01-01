@@ -176,6 +176,9 @@ func init() {
 	registerOwnerProducer(Engine.batchCall, ownerProducerCase{target: "semantic.proposal.read", run: func(e Engine) Object {
 		return e.BatchReviewContext(strings.Repeat("a", 64))
 	}})
+	registerOwnerProducer(Engine.PracticeProposalPage, ownerProducerCase{target: "semantic.proposal.read", run: func(e Engine) Object {
+		return e.PracticeProposalPage(strings.Repeat("a", 64), analysis.PracticeProposalReads)
+	}})
 	registerOwnerProducer(Engine.BatchPageNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.BatchPageNext(Object{"analysisId": "analysis", "view": "BATCH"}, false)
 	}})

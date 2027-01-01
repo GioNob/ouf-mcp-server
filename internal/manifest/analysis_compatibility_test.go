@@ -49,6 +49,32 @@ func TestHeaderWaitKeepsMatchingAnalysisHistory(t *testing.T) {
 	}
 }
 
+func TestProposalPageKeepsMatchingAnalysisHistory(t *testing.T) {
+	// Three API states, two key modes, two term modes, three codelist
+	// profiles and three batch publication states.
+	if len(beforeProposalPage) != 3*2*2*3*3 {
+		t.Fatal("unexpected proposal page variants", len(beforeProposalPage))
+	}
+	for current, previous := range beforeProposalPage {
+		old := AnalysisManifests(previous)
+		if withProposalPage[previous] != current || len(old) < 2 ||
+			AnalysisCSVWriteManifest(current) != AnalysisCSVWriteManifest(previous) {
+			t.Fatal("changed write fence or ambiguous variant", current)
+		}
+		seen := AnalysisManifests(current)
+		for _, ancestor := range seen {
+			if prior := beforeProposalPage[ancestor]; prior != "" && !slices.Contains(old, prior) {
+				t.Fatal("unrelated variant", current, ancestor)
+			}
+		}
+		for _, ancestor := range old {
+			if !slices.Contains(seen, ancestor) {
+				t.Fatal("lost prior practice", current, ancestor)
+			}
+		}
+	}
+}
+
 func TestCSVLocalManifest(t *testing.T) {
 	t.Setenv(RowModelSetting, "true")
 	t.Setenv(RowModelV2Setting, "true")
@@ -71,7 +97,7 @@ func TestCSVLocalManifest(t *testing.T) {
 			if sum == historical || !slices.Contains(AnalysisManifests(sum), historical) || AnalysisCSVWriteManifest(sum) != AnalysisCSVWriteManifest(historical) {
 				t.Fatal(sum)
 			}
-		} else if beforeDetails[beforeBoundary[beforeExchange[beforeReferences[sum]]]] != "1302b96a0c9ccf968024097128e7c89be016395a8bcaf6699f7ecf2bf8803ff8" || !slices.Contains(AnalysisManifests(sum), "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92") || !slices.Contains(AnalysisManifests(sum), historical) {
+		} else if beforeDetails[beforeBoundary[beforeExchange[beforeReferences[beforeProposalPage[sum]]]]] != "1302b96a0c9ccf968024097128e7c89be016395a8bcaf6699f7ecf2bf8803ff8" || !slices.Contains(AnalysisManifests(sum), "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92") || !slices.Contains(AnalysisManifests(sum), historical) {
 			t.Fatal("disabled", sum)
 		}
 	}
