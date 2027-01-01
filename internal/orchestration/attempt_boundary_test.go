@@ -60,6 +60,7 @@ var attemptNames = func() map[string]bool {
 		SourceAPIReadBudget SourceAPIIntent retryBudget attemptBudget Slow providerWait
 		CSVRevision TableDraft BatchMandate BatchWorkResult TableWorkResult
 		AttemptOutcome AdmissionDecision WaitRef SafeError csvTokenWait tokenFor
+		ServerCheck savedReviewPage logRefusal
 		ClaimTableReviewEffect ClaimBatchMandateControl ClaimPendingMandate ClaimTableWork
 		ClaimBatchWork ClaimMandatedBatch ClaimBatchDecisionWork ReadTableAssessmentTarget
 		ReadTableAdoptionCandidate TableConfirmationItems RecordTableAssessment

@@ -29,6 +29,7 @@ var ErrGroupLocked = errors.New("equivalence group locked by uncertain attempt")
 type Store struct {
 	pool        *pgxpool.Pool
 	statusTasks statusTaskCache
+	refusals    refusalLog
 }
 
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
@@ -163,7 +164,7 @@ func (s *Store) Admit(ctx context.Context, in Admission) (Attempt, error) {
 
 // contended turns a confirmed abort into the wait that every caller of an
 // admission already knows: nothing was reserved and nothing left MCP.
-func contended(err error) error {
+func contended(err error) *orchestration.WindowBudgetExhaustedError {
 	now := time.Now()
 	return orchestration.NewWindowBudgetError(err, "ADMISSION_WINDOW_WAIT", "CONCURRENT_ADMISSIONS", now, now.Add(time.Second))
 }
@@ -193,7 +194,11 @@ func (s *Store) Reserve(ctx context.Context, in orchestration.AdmissionRequest) 
 			if aborted == nil {
 				aborted = turn.Err()
 			}
-			return orchestration.AdmissionDecision{}, contended(aborted)
+			wait := contended(aborted)
+			s.logRefusal(ctx, in, time.Now(), wait.WindowEnd, admissionRefusal{
+				reason: "CONTENTION", dimension: "CONCURRENT_ADMISSIONS", reserved: -1, consumed: -1, maximum: -1,
+			})
+			return orchestration.AdmissionDecision{}, wait
 		case <-timer.C:
 		}
 	}
@@ -211,7 +216,15 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	if err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	var now, windowEnd time.Time
+	var refusal admissionRefusal
+	defer func() {
+		_ = tx.Rollback(ctx)
+		// Record once, before callers project this refusal into a saved wait.
+		if refusal.reason != "" {
+			s.logRefusal(ctx, in, now, windowEnd, refusal)
+		}
+	}()
 	if in.CapabilityID == "ouf.source.api.prepare" {
 		var current bool
 		err := tx.QueryRow(ctx, `select not_before<=clock_timestamp()
@@ -292,11 +305,12 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	if in.Reprocessing != nil {
 		return orchestration.AdmissionDecision{}, reprocessing.ErrPermit
 	}
-	var now time.Time
 	if err = tx.QueryRow(ctx, "select transaction_timestamp()").Scan(&now); err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
 	if now.Before(retryDue) {
+		windowEnd = retryDue
+		refusal = admissionRefusal{reason: "RETRY_DUE", dimension: "TOOL_CALLS", reserved: -1, consumed: -1, maximum: windowMaximum.ToolCalls}
 		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(ErrBudgetExhausted, "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "TOOL_CALLS", now, retryDue)
 	}
 	if selector, legacySelector, request := analysis.PublicObservation(ctx); selector != "" && in.OperationClass == "READ" &&
@@ -327,7 +341,7 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		}
 	}
 	windowStart := now.Truncate(in.Window)
-	windowEnd := windowStart.Add(in.Window)
+	windowEnd = windowStart.Add(in.Window)
 	windowID := uuid.New()
 	// The upsert locks the window and returns the counters used for admission.
 	var reservedCalls, consumedCalls, reservedBytes, consumedBytes, reservedObjects, consumedObjects int64
@@ -341,8 +355,8 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		return orchestration.AdmissionDecision{}, err
 	}
 	var objectBudgetExceeded bool
+	var objectDebt int64
 	if in.Maximum.DistinctObjects > 0 {
-		var objectDebt int64
 		if err := tx.QueryRow(ctx, `select coalesce(sum(debt_amount),0) from ouf_mcp.budget_object_debt where budget_window_id=$1 and debt_state='ACTIVE'`, windowID).Scan(&objectDebt); err != nil {
 			return orchestration.AdmissionDecision{}, err
 		}
@@ -355,17 +369,19 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	callBudgetExceeded := calls > 0 && reservedCalls+consumedCalls+calls > windowMaximum.ToolCalls
 	byteBudgetExceeded := reservedBytes+consumedBytes+in.Maximum.ResultBytes > windowMaximum.ResultBytes
 	if callBudgetExceeded || byteBudgetExceeded || objectBudgetExceeded {
-		dimension := "DISTINCT_OBJECTS"
-		if callBudgetExceeded {
-			dimension = "TOOL_CALLS"
-		} else if byteBudgetExceeded {
-			dimension = "RESULT_BYTES"
+		switch {
+		case callBudgetExceeded:
+			refusal = admissionRefusal{reason: "WINDOW", dimension: "TOOL_CALLS", reserved: reservedCalls, consumed: consumedCalls, requested: calls, maximum: windowMaximum.ToolCalls}
+		case byteBudgetExceeded:
+			refusal = admissionRefusal{reason: "WINDOW", dimension: "RESULT_BYTES", reserved: reservedBytes, consumed: consumedBytes, requested: in.Maximum.ResultBytes, maximum: windowMaximum.ResultBytes}
+		default:
+			refusal = admissionRefusal{reason: "WINDOW", dimension: "DISTINCT_OBJECTS", reserved: reservedObjects, consumed: consumedObjects, requested: in.Maximum.DistinctObjects, maximum: windowMaximum.DistinctObjects, debt: objectDebt}
 		}
 		code := "ADMISSION_WINDOW_BUDGET_EXHAUSTED"
 		if in.BudgetProfile == orchestration.SemanticReadBudgetProfile {
 			code = "SEMANTIC_READ_WINDOW_BUDGET_EXHAUSTED"
 		}
-		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(ErrBudgetExhausted, code, dimension, now, windowEnd)
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(ErrBudgetExhausted, code, refusal.dimension, now, windowEnd)
 	}
 	groupID := uuid.New()
 	var attempts, blocking int
@@ -386,6 +402,9 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	// A source read is fenced by its own logical key and durable wait. The group
 	// lock would hold it for the rest of the window after that wait is over.
 	if blocking > 0 && in.SourceAPIReadKey == "" {
+		// Equivalence is charged on admission, independently of reconciliation.
+		refusal = admissionRefusal{reason: "GROUP_LOCKED", dimension: "EQUIVALENT_ATTEMPTS", blocking: blocking,
+			consumed: int64(attempts - 1), requested: 1, maximum: int64(in.RetryThreshold - 1)}
 		if in.BatchDiscovery ||
 			strings.HasPrefix(in.IdempotencyKey, "csv-review:") && (in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == "ouf.semantic.review.prepare" || in.CapabilityID == "ouf.semantic.approval.request") ||
 			in.CapabilityID == "ouf.semantic.discovery.assess" && strings.HasPrefix(in.IdempotencyKey, "csv-assess-receipt:") ||
@@ -398,6 +417,12 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		return orchestration.AdmissionDecision{}, ErrGroupLocked
 	}
 	if blocked || (!in.StatusRead && attempts >= in.RetryThreshold) {
+		// The attempted increment is rolled back. Two equivalent admissions
+		// are allowed when the third triggers the guard.
+		refusal = admissionRefusal{reason: "RETRY_GUARD", dimension: "EQUIVALENT_ATTEMPTS", consumed: int64(attempts - 1), requested: 1, maximum: int64(in.RetryThreshold - 1)}
+		if blocked {
+			refusal.reason = "GROUP_BLOCKED"
+		}
 		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", now, windowEnd)
 	}
 	// Send the ordered writes together while the serializable transaction holds the window lock.
@@ -975,14 +1000,20 @@ func (s *Store) ChargeWait(ctx context.Context, identity orchestration.Identity,
 	}
 	var now time.Time
 	var admitted bool
+	var reserved, consumed int64
 	err := s.pool.QueryRow(ctx, `with debit as (
 		insert into ouf_mcp.budget_window as w (budget_window_id,service_principal_id,principal_id,tenant_id,policy_ref,window_start,window_end,consumed_tool_calls)
 		values ($1,$2,$3,$4,$5,date_trunc('minute',statement_timestamp()),date_trunc('minute',statement_timestamp())+interval '1 minute',1)
 		on conflict(service_principal_id,principal_id,tenant_id,policy_ref,window_start) do update
 		set consumed_tool_calls=w.consumed_tool_calls+1 where w.reserved_tool_calls+w.consumed_tool_calls < $6 returning 1)
-		select statement_timestamp(),exists(select 1 from debit)`, uuid.New(), identity.ServicePrincipalID, identity.PrincipalID, identity.TenantID, checksum, limit).Scan(&now, &admitted)
+		select statement_timestamp(),exists(select 1 from debit),coalesce(w.reserved_tool_calls,-1),coalesce(w.consumed_tool_calls,-1)
+		from (select 1) x left join ouf_mcp.budget_window w on w.service_principal_id=$2 and w.principal_id=$3 and w.tenant_id=$4
+		and w.policy_ref=$5 and w.window_start=date_trunc('minute',statement_timestamp())`, uuid.New(), identity.ServicePrincipalID, identity.PrincipalID, identity.TenantID, checksum, limit).Scan(&now, &admitted, &reserved, &consumed)
 	if err == nil && !admitted {
-		return orchestration.NewWindowBudgetError(ErrBudgetExhausted, "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "TOOL_CALLS", now, now.Truncate(time.Minute).Add(time.Minute))
+		end := now.Truncate(time.Minute).Add(time.Minute)
+		s.logRefusal(ctx, orchestration.AdmissionRequest{Identity: identity, ManifestChecksum: checksum, CapabilityID: "ouf.wait"}, now, end,
+			admissionRefusal{reason: "WINDOW", dimension: "TOOL_CALLS", reserved: reserved, consumed: consumed, requested: 1, maximum: int64(limit)})
+		return orchestration.NewWindowBudgetError(ErrBudgetExhausted, "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "TOOL_CALLS", now, end)
 	}
 	return err
 }

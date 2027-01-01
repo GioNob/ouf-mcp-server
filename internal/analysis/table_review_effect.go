@@ -157,6 +157,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		w.csvReviewAttempt = prior.ReviewSlot
 	}
 	w.termsReceipt = prior.Sent && !mutating && !prior.Confirmed
+	w.savedReviewPage = prior.Sent && !mutating
 	result, callErr := w.executeTableReview(call, i, sum, &job.Draft.Start, tool, args, key, nil, lookup, adoptionContext(job))
 	decision := result.Decision
 	immediate := decision.Action() == orchestration.ReadReceipt
@@ -171,6 +172,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		job.Effect.Confirmed = decision.State() == orchestration.Succeeded
 		job.Effect.ReviewSlot = max(job.Effect.ReviewSlot, result.CSVSemanticAttempt)
 		w.csvReviewAttempt, w.termsReceipt = 0, !job.Effect.Confirmed
+		w.savedReviewPage = true
 		result, callErr = w.callTableReview(call, i, sum, &job.Draft.Start, tool, args, key)
 		decision = result.Decision
 		prior.Sent = true
@@ -597,6 +599,13 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		budgetProfile = orchestration.ReviewBatchReadBudgetProfile
 		cost.HardMaxDistinctObjects = orchestration.ReviewBatchPageSize
 	}
+	receipt := false
+	if budgetProfile == orchestration.ReviewBatchReadBudgetProfile && w.savedReviewPage && start.CSV != nil && ValidBatchHash(start.ID) {
+		batch, _ := args["reviewBatchId"].(string)
+		offset, paged := args["itemsOffset"].(int)
+		receipt = len(args) == 1 && args["reviewContextRef"] == start.ID ||
+			CanonicalUUID(batch) && (len(args) == 1 || len(args) == 2 && paged && offset >= 0)
+	}
 	raw, err := json.Marshal(args)
 	if err == nil && len(tc) > 0 {
 		raw, err = canonicalCSVArguments(raw)
@@ -611,9 +620,10 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		LinkProposal(ctx, w.Store, i, start.ID, key)
 	}
 	invocation := orchestration.Invocation{
+		InternalControl:   true,
 		CSVReviewAttempt:  w.csvReviewAttempt,
 		CSVReviewRecovery: w.csvReviewRecovery,
-		LookupOnly:        lookupOnly, CSVPublication: csvPublication, ServerCheck: csvGet, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
+		LookupOnly:        lookupOnly, CSVPublication: csvPublication, ServerCheck: csvGet || receipt, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		BudgetProfile: budgetProfile, Timeout: cap.OwnerTimeout(),

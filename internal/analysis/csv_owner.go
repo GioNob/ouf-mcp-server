@@ -165,6 +165,16 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		}
 		resource.ResourceType, resource.ResourceID = "source", pins[0].SourceID
 		resource.Attributes = map[string]string{"onboardingVersionId": pins[0].PracticeRef}
+		if op == orchestration.RowReconcile {
+			batch, _ := args["batchId"].(string)
+			model, _ := args["analysisId"].(string)
+			key, _ := args["commandKey"].(string)
+			hash, _ := args["requestHash"].(string)
+			if len(args) != 6 || args["operation"] != "PROPOSE" || args["practiceRef"] != pins[0].PracticeRef ||
+				!ValidBatchHash(batch) || !CanonicalUUID(model) || !CanonicalUUID(key) || !unitHash.MatchString(hash) {
+				return zero, ErrInvalid
+			}
+		}
 		if op == orchestration.RowSource && (id != pinRead || len(args) != 2 || args["profileId"] != pins[0].Unit.ProfileID || args["profileVersion"] != pins[0].Unit.Version) {
 			return zero, ErrScope
 		}
@@ -193,14 +203,23 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 	v2 := len(pins) == 1 && pins[0].CodelistV2()
 	maxBytes := csvResultLimit(id, op, v2 || meanings, len(args))
 	invocation := orchestration.Invocation{
+		InternalControl:           true,
 		CodelistV2:                v2,
 		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 && !op.DestinationRead() || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
-		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, ServerCheck: op == orchestration.RowPin || op == orchestration.RowRead, GatewayBindingRef: binding, ManifestChecksum: checksum,
+		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: manifest.OwnerTimeout(id, true),
 		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
 		// The public preparation is dispatched only by BindFileReview's caller.
 		CheckDecision: steadyDecision(epoch), LookupOnly: lookup || id == csvOpen && c.savedOpening || id == csvReview && op == 0,
+	}
+	// Only the coordinator constructs these reads. The public practice tool,
+	// frozen source, destination selection and mutations retain their budgets.
+	if id == pinRead && op == orchestration.RowPin || id == csvRead &&
+		(op == orchestration.RowRead || op == orchestration.RowReconcile ||
+			op == 0 && len(args) == 2 && args["sourceId"] == pins[0].SourceID && args["onboardingVersionId"] == pins[0].PracticeRef) {
+		invocation.ServerCheck = true
+		invocation.BudgetProfile = orchestration.CSVControlBudgetProfile
 	}
 	if op == orchestration.RowPropose && args["discoveryUpdate"] != nil {
 		ctx = orchestration.WithDiscoveryUpdate(ctx, raw)

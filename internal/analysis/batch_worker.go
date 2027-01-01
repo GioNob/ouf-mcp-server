@@ -134,6 +134,7 @@ type BatchWorker struct {
 	csvReviewRecovery  string
 	termsLookup        bool
 	termsReceipt       bool
+	savedReviewPage    bool
 	termsPinned        bool
 	AdoptionLeaseUntil time.Time
 	Store              BatchWorkerStore
