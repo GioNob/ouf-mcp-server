@@ -42,6 +42,7 @@ type csvStore struct {
 	crashAt        string
 	deniedProposal bool
 	dropRefusal    bool
+	overtaken      bool // Another reader saves the same step first.
 	attemptledger.Ledger
 	proposalID uuid.UUID
 	pinReads   int
@@ -125,7 +126,14 @@ func (s *csvStore) SaveCSVKey(_ context.Context, _ analysis.Scope, _ string, d a
 	return nil
 }
 
-func (s *csvStore) SaveCSV(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
+func (s *csvStore) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
+	if s.overtaken {
+		s.overtaken = false
+		if err := s.SaveCSV(ctx, scope, sum, d, prev, next); err != nil {
+			return err
+		}
+		return analysis.ErrConflict
+	}
 	if s.dropRefusal && (next.State == analysis.CSVRefused || next.State == "HELD") {
 		s.dropRefusal = false
 		return context.Canceled

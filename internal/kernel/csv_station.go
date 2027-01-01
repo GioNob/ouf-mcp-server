@@ -170,6 +170,13 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 			"La proposta è in conflitto con la bozza. La revisione e lo stato della verifica sono invariati. Verifica le scelte prima di ripresentare il piano.", "AGENT")
 		return result
 	}
+	if cmd == nil && errors.Is(err, analysis.ErrConflict) {
+		// Another read saved the practice first. Read the same practice again:
+		// only this view tells the agent what the person asked to change.
+		result := batchReadFailure(id, err)
+		result.Meta[batchNextMeta] = s.engine(ctx).BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, true)
+		return result
+	}
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}

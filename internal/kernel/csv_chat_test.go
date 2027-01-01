@@ -438,45 +438,63 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 				t.Fatal("stale continuation", step)
 			}
 		}()
-		func() {
-			saved := *store.head
-			savedNext := next
-			defer func() { store.head = &saved; next = savedNext; state = "IN_REVIEW"; version-- }()
-			state = "CHANGES_REQUESTED"
-			version++
-			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: next["arguments"]})
-			if err != nil {
-				t.Fatal(err)
-			}
-			step := checkNext(t, contract, res)
-			var notes int
-			for n := 0; n < 5; n++ {
-				args, _ := step["arguments"].(nextstep.Object)
-				if args["view"] == "TABLE_DRAFT" {
-					break
+		// Two reads of the same change must both bring the notes to the agent.
+		for _, overtaken := range []bool{false, true} {
+			func() {
+				saved := *store.head
+				savedNext := next
+				defer func() { store.head = &saved; next = savedNext; state = "IN_REVIEW"; version-- }()
+				state = "CHANGES_REQUESTED"
+				version++
+				store.overtaken = overtaken
+				res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: next["arguments"]})
+				if err != nil {
+					t.Fatal(err)
 				}
-				if step["tool"] != "source.analysis.read" || args["view"] != "ROW_MODEL" || args["analysisId"] != start.ID || args["expectedRevision"] != float64(saved.Revision) || n == 0 && args["offset"] != nil && args["offset"] != float64(0) {
-					t.Error(step)
-					return
-				}
-				page, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.read", Arguments: args})
-				if err != nil || page.IsError {
-					t.Fatal(page, err)
-				}
-				for _, v := range ownerObject(page)["data"].(nextstep.Object)["items"].([]any) {
-					if f := v.(nextstep.Object); f["section"] != nil {
-						if f["question"] == nil || f["question"] == "" || f["comment"] != nil || f["reason"] != "CHANGES_REQUESTED" {
-							t.Fatal("empty question")
-						}
-						notes++
+				step := ownerObject(res)["next"].(nextstep.Object)
+				if !overtaken {
+					step = checkNext(t, contract, res)
+				} else {
+					// The short text of an error carries the same call, without its contract.
+					text, _ := textError(t, res)["next"].(nextstep.Object)
+					args, _ := step["arguments"].(nextstep.Object)
+					if contract.Validate(step) != nil || step["tool"] != "source.analysis.read" || text["tool"] != step["tool"] || !reflect.DeepEqual(text["arguments"], step["arguments"]) {
+						t.Fatal("overtaken answer", text, step)
 					}
+					if store.overtaken || !res.IsError || len(args) != 2 || args["view"] != "ROW_MODEL" || args["analysisId"] != start.ID {
+						t.Fatal("overtaken read", step)
+					}
+					args["expectedRevision"] = float64(saved.Revision)
 				}
-				step = checkNext(t, contract, page)
-			}
-			if notes != 10 || step["arguments"].(nextstep.Object)["view"] != "TABLE_DRAFT" {
-				t.Fatal("lost feedback", notes, step)
-			}
-		}()
+				var notes int
+				for n := 0; n < 5; n++ {
+					args, _ := step["arguments"].(nextstep.Object)
+					if args["view"] == "TABLE_DRAFT" {
+						break
+					}
+					if step["tool"] != "source.analysis.read" || args["view"] != "ROW_MODEL" || args["analysisId"] != start.ID || args["expectedRevision"] != float64(saved.Revision) || n == 0 && args["offset"] != nil && args["offset"] != float64(0) {
+						t.Error(step)
+						return
+					}
+					page, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.read", Arguments: args})
+					if err != nil || page.IsError {
+						t.Fatal(page, err)
+					}
+					for _, v := range ownerObject(page)["data"].(nextstep.Object)["items"].([]any) {
+						if f := v.(nextstep.Object); f["section"] != nil {
+							if f["question"] == nil || f["question"] == "" || f["comment"] != nil || f["reason"] != "CHANGES_REQUESTED" {
+								t.Fatal("empty question")
+							}
+							notes++
+						}
+					}
+					step = checkNext(t, contract, page)
+				}
+				if notes != 10 || step["arguments"].(nextstep.Object)["view"] != "TABLE_DRAFT" {
+					t.Fatal("lost feedback", notes, step)
+				}
+			}()
+		}
 		func() {
 			fresh := open()
 			defer fresh.Close()
