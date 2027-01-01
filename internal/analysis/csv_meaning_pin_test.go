@@ -785,6 +785,10 @@ func (s *correctionStore) SaveCSVCatalogCheck(_ context.Context, _ Scope, _ stri
 		item := &s.items[n]
 		item.Search.RejectedMeanings = append(item.Search.RejectedMeanings, d.CatalogCheck.Rejected[n]...)
 		item.Search = item.Search.RepinCSV(*item, b.Pin)
+		if len(item.Search.Options) == 0 && s.o.cmd.Reading.Fields[item.Name].Target != nil {
+			item.Search.PublishedSearch = true
+			continue
+		}
 		if s.rev != nil && d.CatalogCheck.TargetRequest != "" {
 			if v, ok := s.rev.ReusedDisposition(before, *item, *b, time.Now()); ok {
 				s.reused++
@@ -797,7 +801,7 @@ func (s *correctionStore) SaveCSVCatalogCheck(_ context.Context, _ Scope, _ stri
 		}
 		pub := s.o.active[item.Search.Options[0].TermRef]
 		raw := s.o.assessment(n, &pub)
-		if n == 0 {
+		if n == 0 || item.Disposition.Preferred != nil && len(item.Disposition.Preferred.Path) == 1 {
 			raw, _ = json.Marshal(liveAssessment(s.draft.RowClass.ClassRef, pub.SemanticID, s.o.active))
 		}
 		job := TableWork{ClassRef: s.draft.RowClass.ClassRef, Start: s.draft.Start, CatalogHash: s.draft.CatalogHash}

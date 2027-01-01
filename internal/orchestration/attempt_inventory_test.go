@@ -35,7 +35,7 @@ var reviewedConsumers = map[string]string{
 	// Availability checks only (internal/probe): they never repeat a business call.
 	"httpclient.csvTokenWait.RetryAfter": "csvTokenWait",
 	"main.barrier":                       `"Retry-After"`,
-	"probe.Delay":                        `RetryAfter*2`,
+	"probe.DelayCapped":                  `RetryAfter*2`,
 	"probe.Failed":                       `"Retry-After"*2`,
 	// CSV version. The opening persists the read lease and the bounded delay
 	// before returning to plan. TestCSVVersionGatewayRestart and TestCSVVersionWait.
@@ -390,7 +390,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVTerms.progress":              `CSVRevision*2 Due*2 TableDraft`,
 	"analysis.Coordinator.csvTermsFailure":    `Action*2 BatchMandateError CSVRevision*3 DecideAttempt*2 Due*5 Observation SavedDue TableDraft TableErrorCode checkDeadline mandateDecision`,
 	"analysis.CSVTerms.endLinkSearch":         `Due`,
-	"analysis.BatchWorker.runCSVLink":         `Action CSVRevision CSVSnapshot DecideAttempt Due*3 SavedDue`,
+	"analysis.BatchWorker.csvLinkTurn":        `Action CSVRevision CSVSnapshot DecideAttempt Due*3 SavedDue`,
 	"analysis.Coordinator.csvTermsStep":       `Action BatchMandateError CSVRevision*6 DecideAttempt*2 Decision Due*5 OwnerObservation SavedDue TableDraft VerifyTableMandate attemptFailure csvPin*2`,
 	"analysis.CSVTerms.reassess":              `TableDraft checkCSV`,
 	"analysis.Coordinator.csvPracticeVersion": `BatchStart`,
@@ -674,8 +674,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.wakeDenial":                      "BatchMandateError Code",
 	"postgres.Store.FinishCSVTarget":           "csvHead",
 	"analysis.BatchWorker.runSavedTarget":      "Action DecideAttempt Decision Due Result SafeError mandateDecision",
+	"analysis.BatchWorker.csvWakeResult":       "Action DecideAttempt Decision Due Result SafeError mandateDecision",
 	"analysis.BatchWorker.runLoop":             "SafeError",
-	"analysis.CSVRevision.targetTerm":          "CSVRevision",
+	"analysis.TableDraft.deliveryMeanings":     "CSVRevision*2 TableDraft",
 	"analysis.BatchWorker.resumeTarget":        "CSVSnapshot Due*2 ObserveOwner VerifyTableMandate attemptFailure ownerDecision",
 	"analysis.Coordinator.followTargets":       `Action BuildCSV CSVRevision*2 CSVStep Due*9 OwnerObservation SaveCSV*2 TableDraft csvAuthority ownerDecision`,
 	"analysis.Coordinator.deliverTargetStop":   `Action*2 BatchMandateError CSVRevision*2 DecideAttempt Diagnosis*2 Due*5 Observation TableDraft csvAuthority*2`,
@@ -780,7 +781,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
 	"analysis.CSVRevision.isolateSummary": "CSVRevision",
-	"analysis.Coordinator.CSVStep":        `Action*7 BatchStart BuildCSV CSVKeyPropertyError*10 CSVObserve CSVRevision*11 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SaveCSV*10 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*2 ownerDecision`,
+	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVObserve CSVRevision*12 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SaveCSV*10 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*3 ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,
@@ -815,7 +816,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewReplacement": `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision Due`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*29 Code DecideAttempt*5 Decision Diagnosis*7 Due*6 Observation*10 OwnerObservation*5 Result State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*30 Code DecideAttempt*5 Decision Diagnosis*7 Due*6 Observation*10 OwnerObservation*5 Result State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.

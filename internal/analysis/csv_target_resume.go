@@ -121,6 +121,25 @@ func (w BatchWorker) runSavedTarget(ctx context.Context) (bool, error) {
 	return true, err
 }
 
+func (w BatchWorker) csvWakeResult(due time.Time, failures int, err error) (time.Time, int) {
+	if err != nil {
+		decision := mandateDecision(err)
+		if decision.Action() == orchestration.Wait {
+			failures++
+			delay := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(failures), Result: orchestration.Result{Decision: decision}})
+			due = delay.Due()
+		} else if errors.Is(err, ErrConflict) {
+			due = w.now().Add(time.Second)
+		} else {
+			due = time.Time{}
+			slog.Warn("csv worker entry ended", "reason", SafeError(err))
+		}
+	} else {
+		failures = 0
+	}
+	return due, failures
+}
+
 func (w BatchWorker) resumeTarget(ctx context.Context, gateway csvWakeGateway, wake CSVTargetWake) (time.Time, error) {
 	var zero time.Time
 	store, ok := w.Store.(CSVStore)

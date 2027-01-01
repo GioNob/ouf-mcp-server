@@ -22,6 +22,7 @@ type batchAuthority struct {
 	expires  time.Time
 	lastUsed time.Time
 	resumeAt time.Time
+	failures int
 }
 
 func BatchAuthorityBinding(i orchestration.Identity) string {
@@ -74,7 +75,7 @@ func (a *BatchDecisionAuthorities) remember(id string, i orchestration.Identity,
 	if !expires.After(prior.expires) {
 		return BatchAuthorityBinding(prior.identity) == BatchAuthorityBinding(i)
 	}
-	a.proofs[id] = batchAuthority{identity: i, expires: expires, lastUsed: prior.lastUsed}
+	a.proofs[id] = batchAuthority{identity: i, expires: expires, lastUsed: prior.lastUsed, resumeAt: prior.resumeAt, failures: prior.failures}
 	return true
 }
 

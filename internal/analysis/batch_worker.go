@@ -181,7 +181,8 @@ func (w BatchWorker) runLoop(ctx context.Context, logger *slog.Logger, work func
 					if failures == 1 {
 						logger.Warn("batch analysis worker checkpoint unavailable", "reason", SafeError(err))
 					}
-					delay = probe.Delay(failures, err)
+					// Local checkpoint reads are cheap. Resume within a minute of recovery.
+					delay = probe.DelayCapped(failures, err, time.Minute)
 				} else {
 					if failures > 0 {
 						logger.Info("batch analysis worker resumed")

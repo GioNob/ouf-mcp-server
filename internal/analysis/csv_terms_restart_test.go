@@ -78,6 +78,10 @@ func (s *liveStore) SaveCSV(_ context.Context, _ Scope, _ string, d TableDraft, 
 		s.draft.Terms = next.Terms
 	}
 	if next.NewProposal() {
+		// PostgreSQL saves requested FITs on the draft with the new proposal.
+		if next.RefreshedBy != "" {
+			s.draft.RowClass = d.RowClass
+		}
 		if j := s.draft.Terms; j != nil && (j.Stage != "READY" || j.Command.CommandKey != next.CommandKey || j.Intent != next.Intent) {
 			return ErrConflict
 		}

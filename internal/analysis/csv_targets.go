@@ -26,19 +26,6 @@ type meaningTarget struct {
 	RevisionID      string `json:"revisionId"`
 }
 
-// targetTerm is the published term that the owner asked for in this proposal.
-func (r CSVRevision) targetTerm(ordinal int) string {
-	if r.RefreshedBy == "" || r.TargetOrigin == nil || r.TargetOrigin.MeaningTargets == nil {
-		return ""
-	}
-	for _, col := range r.TargetOrigin.MeaningTargets.Columns {
-		if col.Ordinal == ordinal {
-			return col.SemanticID
-		}
-	}
-	return ""
-}
-
 func (r *CSVRevision) readTargets(raw json.RawMessage, state string, version int64) error {
 	if raw == nil {
 		if r.MeaningTargets != nil && state == "CHANGES_REQUESTED" {

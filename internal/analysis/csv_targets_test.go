@@ -37,11 +37,13 @@ type targetWorkerStore struct {
 }
 
 func TestTargetWorkerDelivery(t *testing.T) {
-	for _, mode := range []string{"current", "successor", "selective", "local", "alternative"} {
+	for _, mode := range []string{"current", "successor", "selective", "local", "alternative", "local-new", "local-restart", "wrong", "expired", "missing-target", "multi"} {
 		t.Run(mode, func(t *testing.T) {
-			renew := mode == "successor" || mode == "selective"
+			refusal := mode == "wrong" || mode == "expired" || mode == "missing-target"
+			multi := strings.HasPrefix(mode, "local-") || refusal || mode == "multi"
+			renew := mode == "successor" || mode == "selective" || multi
 			var o *cardOwner
-			if mode == "local" {
+			if mode == "local" || multi && mode != "multi" {
 				// The key only tells the rows apart. Every other column needs a current term.
 				o, _ = localCard(t, false)
 			} else {
@@ -66,9 +68,17 @@ func TestTargetWorkerDelivery(t *testing.T) {
 			}
 			o.paths = nil
 			probes := 0
+			prepared, checked, targetChecked := false, false, false
+			var chosen string
 			bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
 			send := bridge.execute
 			bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if prepared && req.CSVPublication && previewObject(req.Arguments)["semanticId"] == o.alternateKey {
+					targetChecked = true
+				}
+				if prepared && req.CSVPublication && previewObject(req.Arguments)["semanticId"] == chosen {
+					checked = true
+				}
 				if mode == "alternative" && req.CapabilityID == "ouf.semantic.consultation.read" && !req.CSVPublication && previewObject(req.Arguments)["semanticId"] == o.alternateKey {
 					// A generic label comes after the property already in use, which stays in the basis.
 					return liveResponse(testCSVTermDetail(o.active[o.alternateKey], "PROPERTY", "Descrizione")), nil
@@ -89,7 +99,7 @@ func TestTargetWorkerDelivery(t *testing.T) {
 						body["reuse"] = reuseAnswer(args["previousProof"], pub, d.Start.CSV.Pin.Catalog, RowCatalog{PublicationSetID: term.PublicationSetID, Hash: o.pin["catalog"].(csvObject)["hash"].(string)})
 						return liveResponse(body), nil
 					}
-					if probes == 1 {
+					if probes == 1 && !multi {
 						return orchestration.GatewayResponse{Status: 503, RetryAfter: "90"}, nil
 					}
 					return orchestration.GatewayResponse{Status: 400}, nil
@@ -102,7 +112,9 @@ func TestTargetWorkerDelivery(t *testing.T) {
 			}
 			q := &BatchDecisionAuthorities{proofs: map[string]batchAuthority{o.store.draft.AnalysisID: {identity: o.i, expires: time.Now().Add(50 * time.Second)}}}
 			for range 12 {
-				o.store.restart(t)
+				if mode != "local-new" {
+					o.store.restart(t)
+				}
 				// Advance the queue clock, never renew the delegation.
 				entry, ok := q.proofs[o.store.draft.AnalysisID]
 				if !ok {
@@ -112,6 +124,34 @@ func TestTargetWorkerDelivery(t *testing.T) {
 				q.proofs[o.store.draft.AnalysisID] = entry
 				if _, err := w.runCSVLink(o.ctx, q); err != nil {
 					t.Fatal(err, o.store.rev.State)
+				}
+				if multi && chosen == "" && w.Store.(*targetRenewStore).moved {
+					chosen = twoOpenMeanings(t, o)
+				}
+				if multi && o.store.rev.State == CSVPrepared {
+					prepared = true
+					v := &o.store.items[1].Disposition
+					switch mode {
+					case "wrong":
+						other := v.MeaningOptions[1]
+						different, ok := v.ChooseMeaning(o.store.items[1].Search, nil, TableChange{Action: "ADOPT", AssessRef: other.AssessRef, Reason: provisionalReason}, time.Now())
+						if !ok || different.Preferred.TermRef == chosen {
+							t.Fatal("expected a different current term")
+						}
+						*v = different
+					case "missing-target":
+						delete(o.store.draft.RowClass.Pipeline.Columns, 2)
+					case "expired":
+						v.Preferred.ExpiresAt = time.Now().Add(-time.Hour)
+					}
+				}
+				if refusal {
+					if o.store.rev.State == CSVRefused {
+						if !prepared || o.proposals != 1 || o.store.rev.followCard() || !slices.Equal(o.store.rev.Reasons, []string{CSVTermUnverifiable}) {
+							t.Fatal("invalid refusal", o.store.rev.Reasons)
+						}
+						return
+					}
 				}
 				if mode == "successor" && probes == 1 {
 					if o.store.rev.Due.Before(time.Now().Add(89*time.Second)) || o.store.rev.TargetStop != "" || o.store.rev.TargetReuse == nil {
@@ -130,7 +170,10 @@ func TestTargetWorkerDelivery(t *testing.T) {
 				}
 			}
 			got := o.store.rev
-			if probes != map[string]int{"current": 0, "local": 0, "alternative": 0, "successor": 2, "selective": len(o.store.items)}[mode] || o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
+			if multi && (!prepared || !checked || !targetChecked || probes == 0 || refusal) {
+				t.Fatal("missing verification", prepared, checked, targetChecked, probes, got.State)
+			}
+			if !multi && probes != map[string]int{"current": 0, "local": 0, "alternative": 0, "successor": 2, "selective": len(o.store.items)}[mode] || o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
 				t.Fatalf("delivery: %d %s %d %d probes=%d", o.proposals, got.State, got.Revision, len(o.paths), probes)
 			}
 			carried := *got
@@ -646,5 +689,54 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 				t.Fatalf("posts %d reads %d state %s reason %s", sent, reads, got.State, got.TargetStop)
 			}
 		})
+	}
+}
+
+func twoOpenMeanings(t *testing.T, o *cardOwner) string {
+	t.Helper()
+	item := &o.store.items[1]
+	v := item.Disposition
+	other := PublishedMatch{SemanticID: "urn:test:other", RevisionID: uuid.NewString(), SemanticVersion: "1.0.0", PublicationSetID: o.store.draft.Start.CSV.Pin.Catalog.PublicationSetID}
+	o.active[other.SemanticID] = other
+	search := csvColumnSearch{Stage: 8, Reached: 5, Intent: item.Name}
+	search.addFit(*v.Preferred, item.Name, nil)
+	search.addFit(o.candidate(t, 1, &other), "Altro", nil)
+	item.Disposition = search.disposition(*item)
+	if item.Disposition.Kind != "CANDIDATE" || len(item.Disposition.MeaningOptions) != 2 || item.Disposition.Publication != nil {
+		t.Fatal("expected two open meanings")
+	}
+
+	return item.Disposition.Preferred.TermRef
+}
+
+func TestFirstPreparedMeaningRestart(t *testing.T) {
+	o, _ := localCard(t, false)
+	d := o.store.draft
+	d.RowClass.Pipeline = nil
+	chosen := twoOpenMeanings(t, o)
+	rev, err := BuildCSV(d, o.store.items, o.cmd.Reading, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev.State, rev.Delivery, rev.CommandKey, rev.Reading, rev.Started = CSVPrepared, DeliveryPrepared, uuid.NewString(), &o.cmd.Reading, time.Now()
+	rev.RequestHash, err = mutationHash("PROPOSE", rev.proposal(d.Start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.store.rev, o.store.draft = &rev, d
+	o.store.restart(t)
+	bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
+	send := bridge.execute
+	checked := false
+	bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if req.CSVPublication && previewObject(req.Arguments)["semanticId"] == chosen {
+			checked = true
+		}
+		return send(req)
+	}
+	before := o.proposals
+	got, err := o.step(nil)
+	if err != nil || got.State != "VERIFYING" || o.proposals != before+1 || !checked {
+		t.Fatal(err, got.State, o.proposals, checked)
 	}
 }

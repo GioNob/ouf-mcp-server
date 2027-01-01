@@ -70,58 +70,61 @@ func (w BatchWorker) runCSVLink(ctx context.Context, q *BatchDecisionAuthorities
 	if id == "" {
 		return false, nil
 	}
-	var next time.Time
-	defer func() {
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		if p, ok := q.proofs[id]; ok && p.expires.Equal(expiry) {
-			if next.IsZero() {
-				delete(q.proofs, id)
-			} else {
-				p.resumeAt = next
-				q.proofs[id] = p
-			}
+	next, worked, err := w.csvLinkTurn(ctx, id, i, expiry)
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if storeFault, _ := orchestration.StoreFault(err); storeFault {
+		return false, err
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if p, ok := q.proofs[id]; ok && p.expires.Equal(expiry) {
+		p.resumeAt, p.failures = w.csvWakeResult(next, p.failures, err)
+		if p.resumeAt.IsZero() {
+			delete(q.proofs, id)
+		} else {
+			q.proofs[id] = p
 		}
-	}()
+	}
+	return worked || err != nil, nil
+}
+
+func (w BatchWorker) csvLinkTurn(ctx context.Context, id string, i orchestration.Identity, expiry time.Time) (time.Time, bool, error) {
+	var next time.Time
 	store, ok := w.Store.(CSVStore)
 	base, valid := w.Store.(Store)
 	if !ok || !valid || w.Mandates == nil {
-		return false, ErrScope
+		return next, false, ErrScope
 	}
 	ctx, cancel := context.WithDeadline(WithBatchMandateGateway(ctx, w.Mandates), expiry)
 	defer cancel()
 	sum, err := w.Manifest.Checksum()
 	if err != nil {
-		return false, err
+		return next, false, err
 	}
 	d, items, prev, err := store.CSVSnapshot(ctx, IdentityScope(i), id, sum)
-	if err == ErrConflict && d.Start.CSV.ReviewMeanings() && (d.Phase == "DISCOVERY" || d.Phase == "ROW_CLASSES") {
-		// A pin renewal temporarily owns the draft. The queue retains only
-		// the existing short delegation and never extends its expiry.
-		next = w.now().Add(2 * time.Second)
-		return false, nil
-	}
 	if err == nil && d.Terms == nil && prev != nil && prev.followCard() {
 		c := Coordinator{Store: base, Service: w.Service, Manifest: w.Manifest}
 		next, err = c.followTargets(ctx, i, sum, d, items, *prev)
-		return true, err
+		return next, true, err
 	}
 	if err != nil || d.Terms == nil || !d.Terms.LinkWork() {
-		return false, err
+		return next, false, err
 	}
 	j := *d.Terms
 	if !expiry.After(w.now().Add(batchCallTime)) && !j.linkExpired() {
-		return false, nil
+		return next, false, nil
 	}
 	if gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, Clock: w.now, SavedDue: j.Due}); gate.Action() == orchestration.Wait && !j.linkExpired() {
 		next = gate.Due()
-		return false, nil
+		return next, false, nil
 	}
 	c := Coordinator{Store: base, Service: w.Service, Manifest: w.Manifest}
 	var r CSVRevision
 	if err = c.csvLocalAuthority(ctx, i, d.Start); err != nil {
 		if err == ErrScope || ctx.Err() != nil {
-			return false, err
+			return next, false, err
 		}
 		r, err = c.csvTermsFailure(ctx, i, sum, d, j, err)
 	} else {
@@ -130,5 +133,5 @@ func (w BatchWorker) runCSVLink(ctx context.Context, q *BatchDecisionAuthorities
 	if err == nil && r.Terms != nil && r.Terms.LinkWork() {
 		next = maxTime(w.now(), r.Due)
 	}
-	return true, err
+	return next, true, err
 }
