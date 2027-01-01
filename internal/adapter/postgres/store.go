@@ -471,8 +471,9 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 	if state == "RECONCILED" {
 		return tx.Commit(ctx)
 	}
-	if capability == "ouf.source.api.prepare" && state != "RESERVED" {
-		return errors.New("source API attempt already in recovery")
+	// Recovery owns the reservation and may have moved objects to debt.
+	if state != "RESERVED" {
+		return orchestration.ErrIdempotencyOutcomeUnknown
 	}
 	if obs := outcome.Observation(); obs.Reason != "" {
 		var due *time.Time
@@ -911,7 +912,7 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 	}
 	if evidence.Outcome == "UNRESOLVED" {
 		switch evidence.OutcomeCode {
-		case recovery.ErrRouteUnavailable.Error(), recovery.ErrCredentialRejected.Error(), orchestration.ErrTransportPermanent.Error():
+		case recovery.ErrRouteUnavailable.Error(), recovery.ErrCredentialRejected.Error(), orchestration.ErrTransportPermanent.Error(), recovery.ErrObjectEvidenceRequired.Error():
 		default:
 			return recovery.ErrInvalidOwnerEvidence
 		}
@@ -945,8 +946,13 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 	if evidence.ActualToolCalls < 0 || evidence.ActualResultBytes < 0 || evidence.ActualToolCalls > reservedCalls || evidence.ActualResultBytes > reservedBytes {
 		return fmt.Errorf("%w: owner actual cost exceeds reservation", recovery.ErrInvalidOwnerEvidence)
 	}
+	switch evidence.Outcome {
+	case "SUCCEEDED", "FAILED", "NOT_DISPATCHED":
+	default:
+		return recovery.ErrInvalidOwnerEvidence
+	}
 	if reservedObjects > 0 {
-		return fmt.Errorf("%w: object-bearing uncertainty requires verified inbox evidence", recovery.ErrInvalidOwnerEvidence)
+		return recovery.ErrObjectEvidenceRequired
 	}
 	finalState, dispatchState, reservationFinal := "FAILED", "ACKNOWLEDGED", "RECONCILED"
 	consumeCalls, consumeBytes := evidence.ActualToolCalls, evidence.ActualResultBytes

@@ -72,6 +72,8 @@ func TestMigrationHistory(t *testing.T) {
 		"8e3d3138f17a2d54227095679101b9dde4b026089fd8d78daa886b0f3242732e",
 		// 043: first observation of an undated wait.
 		"c06082de5d67941a4be16aff0ffdafa17c0314fbb10c03301ad9b20a1dc8f66f",
+		// 044: distinguish a maximum charge from owner evidence.
+		"7da5d3aabd9ded6ff2b4b7c62aeee9bbbf9645f28480171bf276084c9645caba",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

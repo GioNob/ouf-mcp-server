@@ -38,6 +38,9 @@ func (l *recoveryLedger) ApplyOwnerEvidence(_ context.Context, _ uuid.UUID, _ st
 	l.applied = append(l.applied, e)
 	return nil
 }
+func (l *recoveryLedger) CloseLostReads(context.Context, time.Time, int) (int, error) {
+	return 0, nil
+}
 func (l *recoveryLedger) ExpireUnknown(context.Context, time.Time, time.Time, int) (int, error) {
 	return 0, nil
 }

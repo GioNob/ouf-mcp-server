@@ -11,9 +11,27 @@ import (
 )
 
 type fakeStore struct {
+	closed    int
 	held      []uuid.UUID
 	candidate Candidate
 	applied   []OwnerEvidence
+}
+
+func (f *fakeStore) CloseLostReads(context.Context, time.Time, int) (int, error) {
+	n := f.closed
+	f.closed = 0
+	return n, nil
+}
+
+func TestLostReadsSettledDespiteMissingRoute(t *testing.T) {
+	store := &fakeStore{closed: 1, candidate: Candidate{BackendRequestID: "command"}}
+	w := service(store, fakeOwner{err: ErrRouteUnavailable})
+	for _, want := range []int{1, 0} {
+		got, err := w.RunOnce(t.Context(), time.Now())
+		if err != nil || got.Reconciled != want || got.Unresolved != 1 {
+			t.Fatalf("got %+v %v, want %d settled reads and one unresolved command", got, err, want)
+		}
+	}
 }
 
 func (f *fakeStore) HoldRecovery(_ context.Context, id uuid.UUID, _ string) error {
@@ -51,6 +69,27 @@ func TestDeterministicOwnerOutcomeIsApplied(t *testing.T) {
 		t.Fatalf("%+v %v", result, err)
 	}
 }
+
+type incompleteReceiptStore struct{ fakeStore }
+
+func (s *incompleteReceiptStore) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker string, e OwnerEvidence) error {
+	if e.Outcome == "SUCCEEDED" {
+		return ErrObjectEvidenceRequired
+	}
+	return s.fakeStore.ApplyOwnerEvidence(ctx, id, worker, e)
+}
+
+func TestReceiptWithoutObjectsIsNotInvalidEvidence(t *testing.T) {
+	store := new(incompleteReceiptStore)
+	store.candidate.BackendRequestID = "request"
+	w := service(&store.fakeStore, fakeOwner{e: OwnerEvidence{BackendRequestID: "request", Outcome: "SUCCEEDED"}})
+	w.Store = store
+	result, err := w.RunOnce(t.Context(), time.Now())
+	if err != nil || result.Unresolved != 1 || result.Reconciled != 0 || len(store.held) != 0 || len(store.applied) != 1 || store.applied[0].OutcomeCode != ErrObjectEvidenceRequired.Error() {
+		t.Fatal(result, store.held, store.applied, err)
+	}
+}
+
 func TestMissingRecoveryRouteIsTerminal(t *testing.T) {
 	for _, cause := range []error{ErrRouteUnavailable, ErrCredentialRejected, orchestration.ErrTransportPermanent} {
 		store := &fakeStore{candidate: Candidate{uuid.New(), "backend-1", "onboarding", "ouf.managed-source.onboarding.create", "corr"}}

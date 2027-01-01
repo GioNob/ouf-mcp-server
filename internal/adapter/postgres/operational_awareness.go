@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/statusview"
 )
 
 type selfIncident struct {
@@ -17,6 +18,8 @@ type selfIncident struct {
 }
 
 type selfStatus struct {
+	RecoveryReason string `json:"recoveryReason,omitempty"`
+	statusview.Recovery
 	Module                  string         `json:"module"`
 	Status                  string         `json:"status"`
 	UnknownAttempts         int64          `json:"unknownAttempts"`
@@ -110,12 +113,24 @@ func (s *Store) SystemStatus(ctx context.Context, identity orchestration.Identit
 		return nil, fmt.Errorf("tenant identity is required for MCP self-status")
 	}
 	var unknown, unresolved, expired int64
+	var deadline *time.Time
+	var humanOwners []string
 	if err := s.pool.QueryRow(ctx, `
+		with attempts as (
+		 select ta.*,ac.owner, (ac.attempt_id is not null and `+automaticRead+`) as automatic
+		 from ouf_mcp.tool_attempt ta left join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		 where ta.tenant_id=$1 and ta.state in ('UNKNOWN','UNRESOLVED','RUNNING')
+		)
 		select
 			count(*) filter(where state='UNKNOWN'),
 			count(*) filter(where state='UNRESOLVED'),
-			count(*) filter(where state='RUNNING' and lease_until < transaction_timestamp())
-		from ouf_mcp.tool_attempt where tenant_id=$1`, identity.TenantID).Scan(&unknown, &unresolved, &expired); err != nil {
+			count(*) filter(where state='RUNNING' and lease_until < transaction_timestamp()),
+			max(`+readDeadline+`) filter(where automatic),
+			array_agg(distinct coalesce(owner,'MCP') order by coalesce(owner,'MCP'))
+			 filter(where not automatic and (state='UNRESOLVED' or state='UNKNOWN' and
+			 (recovery_reason in ('INVALID_OWNER_EVIDENCE','INVALID_RECOVERY_IDENTITY','RETRY_BUDGET_EXHAUSTED')
+			  or recovery_after is null and recovery_reason<>'' and recovery_owner is null)))
+		from attempts ta`, identity.TenantID).Scan(&unknown, &unresolved, &expired, &deadline, &humanOwners); err != nil {
 		return nil, err
 	}
 	var debtCount, debtObjects int64
@@ -165,10 +180,10 @@ func (s *Store) SystemStatus(ctx context.Context, identity orchestration.Identit
 		return nil, err
 	}
 	status := "HEALTHY"
-	if unknown > 0 || expired > 0 || debtCount > 0 || evidenceBacklog > 0 {
+	if unknown > 0 || unresolved > 0 || expired > 0 || debtCount > 0 || evidenceBacklog > 0 {
 		status = "RECOVERING"
 	}
-	if unresolved > 0 || incidentCount > 0 || total > 0 {
+	if len(humanOwners) > 0 || incidentCount > 0 || total > 0 {
 		status = "DEGRADED"
 	}
 	out := selfStatus{
@@ -178,5 +193,7 @@ func (s *Store) SystemStatus(ctx context.Context, identity orchestration.Identit
 		SecurityIncidentCount: incidentCount, ActionRequired: status == "DEGRADED",
 		Incidents: incidents, Partial: total > int64(len(incidents)),
 	}
+	out.Recovery = statusview.Recovery{AutoCloseAt: deadline, RecoveryOwners: humanOwners, AwaitingReceipt: unknown > 0 && len(humanOwners) == 0}
+	out.RecoveryReason = out.Recovery.Reason()
 	return json.Marshal(out)
 }

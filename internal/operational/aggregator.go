@@ -164,10 +164,14 @@ func (a Aggregator) Incidents(ctx context.Context, in aggregateRequest) ([]byte,
 				partial = true
 			}
 			if state := stringValue(self["status"]); state != "HEALTHY" {
+				impact := stringValue(self["recoveryReason"])
+				if impact == "" {
+					impact = "MCP has governed recovery, debt, evidence or unresolved orchestration state requiring attention."
+				}
 				items = append(items, map[string]any{
 					"incident_id": "mcp-operational-state", "module": "MCP", "event_type": "MCP_OPERATIONAL_" + state,
 					"lifecycle_state": mapStatusLifecycle(state), "severity": mapStatusSeverity(state),
-					"impact_summary":  "MCP has governed recovery, debt, evidence or unresolved orchestration state requiring attention.",
+					"impact_summary":  impact,
 					"action_required": state == "DEGRADED", "visibility_class": "TENANT_OPERATIONAL",
 				})
 			}
@@ -362,7 +366,25 @@ func (a Aggregator) selfStatus(ctx context.Context, identity orchestration.Ident
 	if err != nil {
 		return nil, err
 	}
-	return statusview.Project(raw)
+	public, err := statusview.Project(raw)
+	if err != nil {
+		return nil, err
+	}
+	var guidance statusview.Recovery
+	if err = json.Unmarshal(raw, &guidance); err != nil {
+		return nil, err
+	}
+	reason := guidance.Reason()
+	if reason == "" {
+		return public, nil
+	}
+	var tenant map[string]any
+	if err = json.Unmarshal(public, &tenant); err != nil {
+		return nil, err
+	}
+	tenant["visibilityClass"] = "TENANT_OPERATIONAL"
+	tenant["recoveryReason"] = reason
+	return json.Marshal(tenant)
 }
 
 func validStatus(status string) bool {

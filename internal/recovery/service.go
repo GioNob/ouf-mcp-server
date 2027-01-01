@@ -10,6 +10,7 @@ import (
 )
 
 var ErrInvalidOwnerEvidence = errors.New("invalid owner recovery evidence")
+var ErrObjectEvidenceRequired = errors.New("OBJECT_EVIDENCE_REQUIRED")
 var ErrRouteUnavailable = orchestration.ErrRecoveryRoute
 var ErrCredentialRejected = orchestration.ErrServiceCredential
 
@@ -26,6 +27,7 @@ type OwnerEvidence struct {
 	NotBefore                          time.Time `json:"-"`
 }
 type Store interface {
+	CloseLostReads(context.Context, time.Time, int) (int, error)
 	MarkStaleAndClaim(context.Context, time.Time, time.Time, string, time.Duration, int) ([]Candidate, error)
 	ApplyOwnerEvidence(context.Context, uuid.UUID, string, OwnerEvidence) error
 	HoldRecovery(context.Context, uuid.UUID, string) error
@@ -54,18 +56,20 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	if s.WorkerID == "" || s.Lease <= 0 || s.AdmissionGrace <= 0 || s.MaxUnknownHold <= 0 || s.Batch < 1 {
 		return Result{}, errors.New("invalid recovery worker configuration")
 	}
+	// Settle expired reads before an unavailable owner can use the cycle timeout.
+	closed, closeErr := s.Store.CloseLostReads(ctx, now, s.Batch)
 	// A later pass on the same host must not accept a reply from this pass.
 	worker := s.WorkerID + "-" + uuid.NewString()
 	candidates, err := s.Store.MarkStaleAndClaim(ctx, now, now.Add(-s.AdmissionGrace), worker, s.Lease, s.Batch)
 	if err != nil {
-		return Result{}, err
+		return Result{Reconciled: closed}, errors.Join(closeErr, err)
 	}
 	clock := s.Now
 	if clock == nil {
 		clock = time.Now
 	}
-	result := Result{Claimed: len(candidates)}
-	var first error
+	result := Result{Claimed: len(candidates), Reconciled: closed}
+	first := closeErr
 	record := func(e error) {
 		if first == nil {
 			first = e
@@ -99,7 +103,13 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 			record(errors.Join(ErrInvalidOwnerEvidence, s.Store.HoldRecovery(ctx, candidate.AttemptID, worker)))
 			continue
 		}
-		if err = s.Store.ApplyOwnerEvidence(ctx, candidate.AttemptID, worker, evidence); err != nil {
+		err = s.Store.ApplyOwnerEvidence(ctx, candidate.AttemptID, worker, evidence)
+		if errors.Is(err, ErrObjectEvidenceRequired) {
+			// A receipt without object hashes is incomplete, not a binding violation.
+			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNRESOLVED", OutcomeCode: ErrObjectEvidenceRequired.Error()}
+			err = s.Store.ApplyOwnerEvidence(ctx, candidate.AttemptID, worker, evidence)
+		}
+		if err != nil {
 			if errors.Is(err, ErrInvalidOwnerEvidence) {
 				err = errors.Join(err, s.Store.HoldRecovery(ctx, candidate.AttemptID, worker))
 			}

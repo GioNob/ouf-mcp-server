@@ -6,6 +6,9 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// Tenant recovery guidance only. TestTenantRecoveryGuidance and TestLostReplyMaintenance.
+	"postgres.Store.SystemStatus":       "Reason",
+	"operational.Aggregator.selfStatus": "Reason",
 	// Dependency probes persist the outage clock independently of tool attempts.
 	"postgres.Store.ReadProbe": `Due not_before`,
 	"postgres.Store.SaveProbe": `Due not_before`,

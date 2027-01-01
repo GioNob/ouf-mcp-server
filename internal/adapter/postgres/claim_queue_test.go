@@ -327,6 +327,7 @@ func TestRecoveryReadsAfterDowntime(t *testing.T) {
 		outcome, state string
 	}{
 		{"success", 24 * time.Hour, "SUCCEEDED", "SUCCEEDED"},
+		{"read-before-deadline", 24 * time.Hour, "SUCCEEDED", "SUCCEEDED"},
 		{"longer", 48 * time.Hour, "UNKNOWN", "UNKNOWN"},
 		{"shorter", time.Hour, "UNKNOWN", "UNKNOWN"},
 		{"offline", time.Hour, "unavailable", "UNKNOWN"},
@@ -336,6 +337,12 @@ func TestRecoveryReadsAfterDowntime(t *testing.T) {
 			sum, _ := snap.Checksum()
 			store, _ := isolatedTableDraftStore(t, ctx, admin, snap, sum)
 			req := concurrencyRequest(sum, uuid.NewString(), "v1:hmac-sha256:"+hash64(uuid.NewString()))
+			age := 48 * time.Hour
+			if tc.name == "read-before-deadline" {
+				age = 5 * time.Minute
+			} else {
+				req.OperationClass, req.CapabilityID = "COMMAND", "urban.merge.confirm"
+			}
 			req.Maximum.DistinctObjects = 0
 			a, err := store.Reserve(ctx, req)
 			if err != nil {
@@ -350,7 +357,7 @@ func TestRecoveryReadsAfterDowntime(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err = store.pool.Exec(ctx, `update ouf_mcp.tool_attempt set unknown_since=$2,recovery_attempts=0,
-				recovery_after=null,recovery_reason='',recovery_owner=null,recovery_lease_until=null where attempt_id=$1`, a.AttemptID, now.Add(-48*time.Hour)); err != nil {
+				recovery_after=null,recovery_reason='',recovery_owner=null,recovery_lease_until=null where attempt_id=$1`, a.AttemptID, now.Add(-age)); err != nil {
 				t.Fatal(err)
 			}
 			if n, err := store.ExpireUnknown(ctx, now, now.Add(-tc.hold), 1); err != nil || n != 0 {

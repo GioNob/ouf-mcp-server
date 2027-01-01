@@ -253,6 +253,27 @@ func TestSummaryMalformedOrUnknownProducerCannotBecomeHealthy(t *testing.T) {
 	}
 }
 
+func TestTenantRecoveryGuidance(t *testing.T) {
+	caller := &aggregateCallerFixture{responses: map[string][]byte{
+		"ouf.ingestion.operations.summary":   []byte(`{"module":"INGESTION","status":"HEALTHY","partial":false}`),
+		"ouf.gateway.operations.summary":     []byte(`{"module":"GATEWAY","status":"HEALTHY","partial":false}`),
+		"ouf.ingestion.operations.incidents": []byte(`{"items":[],"partial":false}`),
+		"ouf.gateway.operations.incidents":   []byte(`{"items":[],"partial":false}`),
+	}}
+	for _, tc := range []struct{ self, want string }{
+		{`{"module":"MCP","status":"RECOVERING","actionRequired":false,"partial":false,"autoCloseAt":"2027-01-02T12:00:00Z","recoveryReason":"private"}`, "2027-01-02T12:00:00Z"},
+		{`{"module":"MCP","status":"DEGRADED","actionRequired":true,"partial":false,"recoveryOwners":["semantic","private"],"recoveryReason":"private"}`, "Serve un operatore (semantic"},
+	} {
+		a := Aggregator{Caller: caller, Self: aggregateSelfFixture{body: []byte(tc.self)}, ManifestChecksum: "manifest"}
+		for _, read := range []func(context.Context, aggregateRequest) ([]byte, error){a.Summary, a.Incidents} {
+			body, err := read(t.Context(), aggregateInput())
+			if err != nil || !containsAny(string(body), tc.want) || containsAny(string(body), "private") {
+				t.Fatalf("%s %v", body, err)
+			}
+		}
+	}
+}
+
 func TestAggregateSelfProjectionAndPartialRemainSafe(t *testing.T) {
 	caller := &aggregateCallerFixture{responses: map[string][]byte{
 		"ouf.ingestion.operations.summary":   []byte(`{"module":"INGESTION","status":"HEALTHY","partial":false}`),

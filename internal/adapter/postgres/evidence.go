@@ -33,14 +33,21 @@ func (s *Store) InsertVerifiedEvidence(ctx context.Context, in evidence.Verified
 		return evidence.Result{}, err
 	}
 	var attemptID, windowID uuid.UUID
-	err = tx.QueryRow(ctx, `select ta.attempt_id,ac.budget_window_id from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id) where ta.backend_request_id=$1 and ac.owner=$2`, in.BackendRequestID, in.BackendOwner).Scan(&attemptID, &windowID)
+	var settled bool
+	err = tx.QueryRow(ctx, `select ta.attempt_id,ac.budget_window_id,
+		ta.state='FAILED' and `+readClass+` and ta.dispatch_state='UNKNOWN' and coalesce(ta.outcome_code,'')='READ_RESPONSE_LOST_NO_CHANGE'
+		from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		where ta.backend_request_id=$1 and ac.owner=$2 for share of ta`, in.BackendRequestID, in.BackendOwner).Scan(&attemptID, &windowID, &settled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return evidence.Result{}, evidence.ErrOwnerMismatch
 	}
 	if err != nil {
 		return evidence.Result{}, err
 	}
-	_, err = tx.Exec(ctx, `insert into ouf_mcp.owner_evidence_inbox(evidence_ref,attempt_id,budget_window_id,backend_owner,backend_request_id,evidence_kind,terminal_state,terminal_outcome_code,result_ref,actual_distinct_objects,object_hashes,evidence_payload_hash,verified_at,verified_by) values($1,$2,$3,$4,$5,$6,$7,$8,nullif($9,''),$10,$11,$12,transaction_timestamp(),$13)`, in.EvidenceRef, attemptID, windowID, in.BackendOwner, in.BackendRequestID, in.Kind, in.TerminalState, in.OutcomeCode, in.ResultRef, in.ActualDistinctObjects, in.ObjectHashes, in.PayloadHash, in.ServicePrincipalID)
+	// Keep a late receipt for audit. The maximum was already charged once.
+	_, err = tx.Exec(ctx, `insert into ouf_mcp.owner_evidence_inbox(evidence_ref,attempt_id,budget_window_id,backend_owner,backend_request_id,evidence_kind,terminal_state,terminal_outcome_code,result_ref,actual_distinct_objects,object_hashes,evidence_payload_hash,verified_at,verified_by,evidence_state,consumed_at)
+	 values($1,$2,$3,$4,$5,$6,$7,$8,nullif($9,''),$10,coalesce($11::text[],'{}'),$12,transaction_timestamp(),$13,
+	 case when $14 then 'CONSUMED' else 'VERIFIED' end,case when $14 then transaction_timestamp() end)`, in.EvidenceRef, attemptID, windowID, in.BackendOwner, in.BackendRequestID, in.Kind, in.TerminalState, in.OutcomeCode, in.ResultRef, in.ActualDistinctObjects, in.ObjectHashes, in.PayloadHash, in.ServicePrincipalID, settled)
 	if err != nil {
 		return evidence.Result{}, err
 	}
@@ -112,6 +119,13 @@ func (s *Store) ExpireUnknown(ctx context.Context, now, unknownBefore time.Time,
 // The window, equivalence group and attempt are locked by the caller.
 // Charge the reservation conservatively and preserve debt and fencing.
 func finalizeUnresolved(ctx context.Context, tx pgx.Tx, id, window uuid.UUID, now time.Time, reason string) error {
+	if err := chargeUnknown(ctx, tx, id, window); err != nil {
+		return err
+	}
+	return execOne(ctx, tx, `update ouf_mcp.tool_attempt set state='UNRESOLVED',outcome_code=$3,completed_at=$2,recovery_owner=null,recovery_lease_until=null,lock_version=lock_version+1 where attempt_id=$1 and state='UNKNOWN'`, id, now, reason)
+}
+
+func chargeUnknown(ctx context.Context, tx pgx.Tx, id, window uuid.UUID) error {
 	var err error
 	var calls, bytes int64
 	var reservationState string
@@ -128,9 +142,6 @@ func finalizeUnresolved(ctx context.Context, tx pgx.Tx, id, window uuid.UUID, no
 		return err
 	}
 	if err = execOne(ctx, tx, `update ouf_mcp.idempotency_claim set state='COMPLETED',lock_version=lock_version+1 where attempt_id=$1 and state='UNKNOWN'`, id); err != nil {
-		return err
-	}
-	if err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set state='UNRESOLVED',outcome_code=$3,completed_at=$2,recovery_owner=null,recovery_lease_until=null,lock_version=lock_version+1 where attempt_id=$1 and state='UNKNOWN'`, id, now, reason); err != nil {
 		return err
 	}
 	return nil
@@ -179,13 +190,16 @@ func (s *Store) LateCompensate(ctx context.Context, attemptID, evidenceRef uuid.
 		return evidence.CompensationResult{}, errors.New("attempt revision CAS mismatch")
 	}
 	var reservationState string
-	var reservedCalls, reservedBytes int64
-	if err = tx.QueryRow(ctx, `select state,reserved_tool_calls,reserved_result_bytes from ouf_mcp.budget_reservation where attempt_id=$1 for update`, attemptID).Scan(&reservationState, &reservedCalls, &reservedBytes); err != nil {
+	var reservedCalls, reservedBytes, reservedObjects int64
+	if err = tx.QueryRow(ctx, `select state,reserved_tool_calls,reserved_result_bytes,reserved_distinct_objects_max from ouf_mcp.budget_reservation where attempt_id=$1 for update`, attemptID).Scan(&reservationState, &reservedCalls, &reservedBytes, &reservedObjects); err != nil {
 		return evidence.CompensationResult{}, err
 	}
 	var debt int64
-	if err = tx.QueryRow(ctx, `select debt_amount from ouf_mcp.budget_object_debt where attempt_id=$1 and budget_window_id=$2 and debt_state='ACTIVE' for update`, attemptID, windowID).Scan(&debt); err != nil {
+	if err = tx.QueryRow(ctx, `select debt_amount from ouf_mcp.budget_object_debt where attempt_id=$1 and budget_window_id=$2 and debt_state='ACTIVE' for update`, attemptID, windowID).Scan(&debt); err != nil && !(reservedObjects == 0 && errors.Is(err, pgx.ErrNoRows)) {
 		return evidence.CompensationResult{}, err
+	}
+	if debt != reservedObjects {
+		return evidence.CompensationResult{}, errors.New("object debt does not match reservation")
 	}
 	var evAttempt, evWindow uuid.UUID
 	var evOwner, evBackend, kind, terminalState, terminalCode, resultRef, payloadHash, evidenceState string
@@ -251,8 +265,10 @@ func (s *Store) LateCompensate(ctx context.Context, attemptID, evidenceRef uuid.
 		}
 		inserted += tag.RowsAffected()
 	}
-	if err = execOne(ctx, tx, `update ouf_mcp.budget_object_debt set debt_state='RESOLVED',owner_evidence_ref=$3,resolved_at=transaction_timestamp(),lock_version=lock_version+1 where attempt_id=$1 and budget_window_id=$2 and debt_state='ACTIVE'`, attemptID, windowID, evidenceRef); err != nil {
-		return evidence.CompensationResult{}, err
+	if debt > 0 {
+		if err = execOne(ctx, tx, `update ouf_mcp.budget_object_debt set debt_state='RESOLVED',owner_evidence_ref=$3,resolved_at=transaction_timestamp(),lock_version=lock_version+1 where attempt_id=$1 and budget_window_id=$2 and debt_state='ACTIVE'`, attemptID, windowID, evidenceRef); err != nil {
+			return evidence.CompensationResult{}, err
+		}
 	}
 	if err = execOne(ctx, tx, `update ouf_mcp.budget_window set consumed_distinct_objects=consumed_distinct_objects+$2,current_unresolved_object_debt_total=current_unresolved_object_debt_total-$3 where budget_window_id=$1 and current_unresolved_object_debt_total>=$3`, windowID, inserted, debt); err != nil {
 		return evidence.CompensationResult{}, err
