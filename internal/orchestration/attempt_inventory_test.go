@@ -1016,9 +1016,11 @@ var reviewedConsumers = map[string]string{
 	"kernel.readDiscoveryAdoptionReceipt": `Call Due Observation SavedObservation attachObservation*2 governedCallErrorResult`,
 
 	// Governed command binding and response clocks | TestCSVStartWithoutEnvironmentAndLostCreate/matrix/review
-	"kernel.serverWithManifest":      `ClaimWaitRead`,
-	"kernel.registerUploadTool":      `Call Observation RetryAfter attachObservation governedCallErrorResult`,
-	"kernel.registerGovernedTool":    `Action BindFileReview Decision DecisionFromError TableReadWait analysisReadError*2 batchReadFailure*4 batchStartForRead*2 publishedHint recordAnalysisRead`,
+	"kernel.serverWithManifest": `ClaimWaitRead`,
+	"kernel.registerUploadTool": `Call Observation RetryAfter attachObservation governedCallErrorResult`,
+	// Nothing was dispatched: a wait or a fresh read | TestPreparationOvertakenByWorker
+	"kernel.reviewBindingNext":       `Action DecisionFromError TableReadWait`,
+	"kernel.registerGovernedTool":    `BindFileReview analysisReadError*2 batchReadFailure*4 batchStartForRead*2 publishedHint recordAnalysisRead`,
 	"kernel.invokeBound":             `BindFileReview Call*2 Observation*6 RetryAfter*10 analysisReadError attachObservation governedCallErrorResult*3`,
 	"kernel.projectAcquisitionLimit": `Observed*6`,
 	"kernel.ownerContent":            `"ouf/ownerNotBefore" OwnerDue`,

@@ -235,6 +235,23 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	return s.csvPage(ctx, start, rev, input)
 }
 
+// reviewBindingNext continues a preparation that stopped before its dispatch.
+// The background worker may save the same practice first: nothing was sent, and
+// the current step is in the practice, so it is read again like in csvStation.
+func reviewBindingNext(e nextstep.Engine, id string, err error) nextstep.Object {
+	if wait := orchestration.DecisionFromError(err); wait.Action() == orchestration.Wait {
+		return e.TableReadWait(id, wait)
+	}
+	if !errors.Is(err, analysis.ErrConflict) || analysis.ValidateID(id) != nil {
+		return nil
+	}
+	next := e.BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, true)
+	if next["tool"] != nil {
+		next["userMessage"] = "La pratica è stata appena aggiornata. La rileggo e continuo da solo."
+	}
+	return next
+}
+
 // csvKeySearch answers a plan whose key is being searched once more. It is a
 // wait on the draft, not a refusal: the agent has nothing to correct, and the
 // read that ends the search proposes the plan.
