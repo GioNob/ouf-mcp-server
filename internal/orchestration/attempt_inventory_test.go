@@ -144,6 +144,8 @@ var reviewedConsumers = map[string]string{
 	"orchestration.storeWait":          `Decision*2 Due OwnerObservation SavedDue`,
 	// TestMeaningRefreshReview covers automatic catalog changes without new reads.
 	"analysis.CSVRevision.MeaningRefreshing": `CSVRevision`,
+	// TestHumanRevisionPreparesWhenTheOwnerAsks: who opens the next card, without new reads.
+	"analysis.CSVRevision.AwaitsPage": `CSVRevision`,
 	// D-188. Column offers and the person's revision are validated in
 	// memory. csvPracticeRead is the former single owner read with a wider
 	// result limit, and csvRequest is the former body of csvAttempt.

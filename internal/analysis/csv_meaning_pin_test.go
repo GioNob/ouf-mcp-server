@@ -275,6 +275,46 @@ func TestMeaningPinThroughStep(t *testing.T) {
 	}
 }
 
+// After a rename no page opens the next card: the owner asks the chat for it.
+func TestHumanRevisionPreparesWhenTheOwnerAsks(t *testing.T) {
+	t.Setenv("OUF_ANALYSIS_CSV_VERSION_ENABLED", "true")
+	for _, late := range []bool{false, true} {
+		asked := 0
+		o := newCardOwner(t, false)
+		o.recheck(previewObject(o.origin.Basis), nil)
+		if step, err := o.step(nil); err != nil || !step.AwaitsPage() {
+			t.Fatal("not adopted", err, step.State)
+		}
+		o.attest(t, "PASS")
+		p := o.store.draft.Start.CSV.Pin
+		ready := csvObject{"contract": "ouf.next-step.v1", "action": "CALL_TOOL", "reasonCode": "PREPARE_SOURCE_REVIEW", "tool": "source.onboarding.review.prepare",
+			"arguments": csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "expectedVersion": o.page["version"], "analysisId": Digest("table")}}
+		if late {
+			if step, err := o.next(); err != nil || step.State != "PASS" || !step.AwaitsPage() || step.Due.IsZero() {
+				t.Fatal("did not wait for the page", err, step.State)
+			}
+		}
+		o.page["next"] = ready
+		for range 2 {
+			step, err := o.next()
+			if err != nil || step.State != "PASS" || step.Comparison != "READY" || step.AwaitsPage() || !step.Due.IsZero() || o.store.rev.Comparison != "READY" {
+				t.Fatal("card nobody prepares", late, err, step.State, step.Comparison, step.Due)
+			}
+		}
+		// The first preparation only starts the comparison. Its end needs a new command.
+		o.c.CSVReviewArgs = func(int64, int) map[string]any { asked++; return nil }
+		o.page["next"] = csvObject{"contract": "ouf.next-step.v1", "action": "POLL", "reasonCode": "CSV_VERIFYING", "tool": "source.onboarding.read",
+			"arguments": csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, "pollAfterSeconds": 5, "deadline": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		if step, err := o.next(); err != nil || !step.Comparing() || step.AwaitsPage() || asked != 1 {
+			t.Fatal("comparison", err, step.Comparison, asked)
+		}
+		o.page["next"] = ready
+		if step, err := o.next(); err != nil || step.Comparison != "READY" || asked != 2 {
+			t.Fatal("the finished comparison did not look for its preparation", err, step.Comparison, asked)
+		}
+	}
+}
+
 func TestMeaningPinRefused(t *testing.T) {
 	for name, edit := range map[string]func(csvObject){
 		"older":    func(pin csvObject) { pin["version"] = json.Number("1") },

@@ -437,7 +437,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			end = r.ComparisonEnd
 		}
 		msg = comparisonMessage(r.Comparison)
-	case (r.Access != nil || r.Meaning != nil) && (r.State == "VERIFYING" || r.State == "PASS"):
+	case r.AwaitsPage():
 		station = "VERIFY"
 		msg = "La THS sta verificando gli accessi scelti. Attendo la nuova scheda."
 	case r.Due.After(e.clock()) || r.State == "VERIFYING" || r.State == analysis.CSVPrepared || r.State == analysis.CSVUncertain:

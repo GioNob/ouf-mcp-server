@@ -253,7 +253,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	}
 	if r.State == "PASS" && next.State == "PASS" && next.OwnerVersion == r.OwnerVersion && next.Receipt == r.Receipt {
 		progress = next.Comparing() && next.Due.After(r.Due) && next.Releases == r.Releases ||
-			next.Comparison == "READY" && (r.Comparing() && next.Releases == r.Releases || next.Releases == r.Releases+1)
+			next.Comparison == "READY" && ((r.Comparing() || r.AwaitsPage()) && next.Releases == r.Releases || next.Releases == r.Releases+1)
 	}
 	if next.AdmissionWaits != r.AdmissionWaits {
 		if r.Delivery == "" || next.AdmissionWaits != r.AdmissionWaits+1 || next.Attempts != r.Attempts+1 ||

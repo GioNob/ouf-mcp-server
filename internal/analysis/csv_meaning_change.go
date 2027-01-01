@@ -55,6 +55,13 @@ func (r CSVRevision) MeaningRefreshing() bool {
 }
 
 func (r CSVRevision) humanRevision() bool { return r.Access != nil || r.Meaning != nil }
+
+// AwaitsPage tells that the page of the person opens the next card. When the owner
+// asks the chat to prepare it, as after a rename, nobody else would.
+func (r CSVRevision) AwaitsPage() bool {
+	return r.humanRevision() && (r.State == "VERIFYING" || r.State == "PASS" && r.Comparison == "")
+}
+
 func (r CSVRevision) validOffers() bool {
 	if r.MeaningOffers == nil {
 		return r.MeaningOffersHash == "" && r.Meaning == nil && r.MeaningReview == nil

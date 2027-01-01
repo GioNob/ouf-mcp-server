@@ -1640,7 +1640,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		// Check the ledger first. A concurrent preparation finishing after
 		// the owner read must never invalidate its own key.
 		prepared := false
-		if manifest.CSVVersionEnabled() && rev.State == "PASS" && !rev.humanRevision() && c.CSVReviewArgs != nil && slices.Contains(i.Scopes, csvReview) {
+		if manifest.CSVVersionEnabled() && rev.State == "PASS" && !rev.AwaitsPage() && c.CSVReviewArgs != nil && slices.Contains(i.Scopes, csvReview) {
 			if args := c.CSVReviewArgs(rev.OwnerVersion, rev.Releases); args != nil {
 				delete(args, "analysisId")
 				args["rowModelBinding"] = fileReviewBinding(s, s.CSV.ModelID)
@@ -1736,7 +1736,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if rev.Comparison == "READY" && prepared && prev.Revision == rev.Revision && prev.OwnerVersion == rev.OwnerVersion {
 			rev.Releases++
 		}
-		if rev.State == "VERIFYING" || rev.humanRevision() && rev.State == "PASS" {
+		if rev.State == "VERIFYING" || rev.AwaitsPage() {
 			return inProgress(result)
 		}
 		if rev.State == "STALE" {
@@ -1791,7 +1791,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			rev.Due = result.Observation.Due
 		}
 	}
-	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable && prev.ConsecutiveFailures == 0 && rev.Releases == prev.Releases && !prev.Comparing() && Digest(rev.Continuation) == Digest(prev.Continuation) {
+	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable && prev.ConsecutiveFailures == 0 && rev.Releases == prev.Releases && !prev.Comparing() && rev.AwaitsPage() == prev.AwaitsPage() && Digest(rev.Continuation) == Digest(prev.Continuation) {
 		// Only a fresh, stable owner observation can wake the side search.
 		// Preserve the real persisted serial (rev.Serial is speculative).
 		if manifest.LiveCatalogsEnabled() && rev.State == "IN_REVIEW" && rev.Revision == prev.Revision && rev.ReviewEnd.After(time.Now()) {
@@ -2296,7 +2296,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		}
 		return nil
 	case "VERIFIED", "PASS", "BLOCKED":
-		if manifest.CSVVersionEnabled() && !r.humanRevision() {
+		if manifest.CSVVersionEnabled() {
 			r.Comparison, _, r.Due, r.ComparisonEnd = csvComparisonStep(reply.Next, reply.State, p.SourceID, p.PracticeRef, reply.Version)
 			if r.Comparison != "" {
 				r.observeWait(reply.Next)
