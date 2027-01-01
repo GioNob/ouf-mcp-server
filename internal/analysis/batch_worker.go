@@ -178,7 +178,7 @@ func (w BatchWorker) runLoop(ctx context.Context, logger *slog.Logger, work func
 				if err != nil && ctx.Err() == nil {
 					failures++
 					if failures == 1 {
-						logger.Warn("batch analysis worker checkpoint unavailable")
+						logger.Warn("batch analysis worker checkpoint unavailable", "reason", SafeError(err))
 					}
 					delay = probe.Delay(failures, err)
 				} else {

@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -61,6 +62,8 @@ func (w BatchWorker) runSavedTarget(ctx context.Context) (bool, error) {
 			due = delay.Due()
 		} else if err == ErrConflict {
 			due = w.now().Add(time.Second)
+		} else {
+			slog.Warn("csv target wake ended", "reason", SafeError(err))
 		}
 	} else {
 		wake.Failures = 0

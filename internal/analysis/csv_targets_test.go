@@ -37,10 +37,16 @@ type targetWorkerStore struct {
 }
 
 func TestTargetWorkerDelivery(t *testing.T) {
-	for _, mode := range []string{"current", "successor", "selective"} {
+	for _, mode := range []string{"current", "successor", "selective", "local", "alternative"} {
 		t.Run(mode, func(t *testing.T) {
-			renew := mode != "current"
-			o := newCardOwner(t, false)
+			renew := mode == "successor" || mode == "selective"
+			var o *cardOwner
+			if mode == "local" {
+				// The key only tells the rows apart. Every other column needs a current term.
+				o, _ = localCard(t, false)
+			} else {
+				o = newCardOwner(t, false)
+			}
 			if renew {
 				o.publish()
 			}
@@ -63,6 +69,10 @@ func TestTargetWorkerDelivery(t *testing.T) {
 			bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
 			send := bridge.execute
 			bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if mode == "alternative" && req.CapabilityID == "ouf.semantic.consultation.read" && !req.CSVPublication && previewObject(req.Arguments)["semanticId"] == o.alternateKey {
+					// A generic label comes after the property already in use, which stays in the basis.
+					return liveResponse(testCSVTermDetail(o.active[o.alternateKey], "PROPERTY", "Descrizione")), nil
+				}
 				if req.CapabilityID == "ouf.semantic.discovery.assess" && previewObject(req.Arguments)["previousProof"] != nil {
 					probes++
 					if mode == "selective" {
@@ -120,7 +130,7 @@ func TestTargetWorkerDelivery(t *testing.T) {
 				}
 			}
 			got := o.store.rev
-			if probes != map[string]int{"current": 0, "successor": 2, "selective": len(o.store.items)}[mode] || o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
+			if probes != map[string]int{"current": 0, "local": 0, "alternative": 0, "successor": 2, "selective": len(o.store.items)}[mode] || o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
 				t.Fatalf("delivery: %d %s %d %d probes=%d", o.proposals, got.State, got.Revision, len(o.paths), probes)
 			}
 			carried := *got
@@ -150,7 +160,11 @@ func TestTargetWorkerDelivery(t *testing.T) {
 				if n != 2 && (!renew && Digest(col) != Digest(o.origin.MeaningOffers.Columns[n]) || len(col.Options) == 0) {
 					t.Fatal("unrelated change", n)
 				}
-				if n == 2 && (len(col.Options) < 1 || !renew && len(col.Options) != 2 || !strings.Contains(string(col.Options[0].Leaf), o.alternateKey)) {
+				first := 0
+				if mode == "alternative" {
+					first = 1
+				}
+				if n == 2 && (len(col.Options) <= first || !renew && len(col.Options) != 2 || !strings.Contains(string(col.Options[first].Leaf), o.alternateKey)) {
 					t.Fatal("missing alternative")
 				}
 			}

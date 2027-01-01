@@ -2482,6 +2482,12 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 					continue
 				}
 			}
+			if term := rev.targetTerm(n); term != "" && n < len(frozen.Plan.Leaves) && item.Ordinal == n && frozen.Plan.Leaves[n].Field == item.Name && frozen.Plan.Leaves[n].Target["propertyIri"] == term {
+				// The saved row still has the earlier choice, while the basis carries the term that
+				// this request has read and assessed. When the term is only an alternative, the
+				// basis keeps the earlier choice and the usual checks apply.
+				continue
+			}
 			if proposals[item.Name] {
 				v := item.Disposition
 				if n >= len(frozen.Plan.Leaves) || item.Ordinal != n || frozen.Plan.Leaves[n].Field != item.Name || !v.hasMeaning() || v.MeaningOptions[0].TermRef != frozen.Plan.Leaves[n].Target["propertyIri"] {
