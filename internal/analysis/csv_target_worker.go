@@ -37,6 +37,9 @@ func (r CSVRevision) followCard() bool {
 }
 
 func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, r CSVRevision) (time.Time, error) {
+	if wake := d.TargetWake; wake != nil && wake.StopReason != "" && wake.Serial == r.Serial && wake.Revision == r.Revision {
+		return time.Time{}, nil
+	}
 	if !r.followCard() || !liveCSV(d.Start.CSV) || !d.Start.CSV.ReviewMeanings() || d.AdoptionPending || d.Reason != "" || d.Terms != nil {
 		return time.Time{}, nil
 	}
@@ -70,6 +73,14 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 	fail := func(err error) (time.Time, error) {
 		if ctx.Err() != nil {
 			return time.Time{}, ctx.Err()
+		}
+		// A saved wake may lose its short delegation between the two
+		// mandate reads. Keep explicit owner refusals on the rights path.
+		if ctx.Value(targetWorkerKey{}) != nil {
+			var denied *orchestration.AuthorizationDeniedError
+			if code, _ := wakeDenial(err); code != "" && !(errors.As(err, &denied) && denied.Owner && orchestration.OwnerDenial(denied.ReasonCode)) {
+				return time.Time{}, err
+			}
 		}
 		next := r
 		cause := err

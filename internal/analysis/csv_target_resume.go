@@ -32,6 +32,35 @@ type csvWakeGateway interface {
 	CSVTarget(context.Context, BatchMandateKey, CSVTargetWake) (orchestration.GatewayResponse, error)
 }
 
+var errWakeDelegation = errors.New("DELEGATION_EXPIRED")
+var errWakeSession = errors.New("SESSION_CHANGED")
+
+func wakeDenial(err error) (string, bool) {
+	var m *BatchMandateError
+	var denied *orchestration.AuthorizationDeniedError
+	var code string
+	if errors.As(err, &m) {
+		code = m.Code()
+	} else if errors.As(err, &denied) {
+		code = denied.ReasonCode
+	}
+	switch code {
+	case "MANDATE_REVOKED", "MANDATE_EXPIRED", "MANDATE_BINDING_MISMATCH", "MANDATE_GENERATION_CHANGED", "MANDATE_NOT_FOUND", "TENANT_MISMATCH":
+		return code, false
+	case "REAUTHENTICATION_REQUIRED", "HUMAN_PROOF_REQUIRED", "HUMAN_PROOF_INVALID", "DELEGATION_REQUIRED":
+		return code, true
+	}
+	switch {
+	case errors.Is(err, errWakeDelegation):
+		return "DELEGATION_EXPIRED", true
+	case errors.Is(err, errWakeSession):
+		return "SESSION_CHANGED", true
+	case errors.Is(err, orchestration.ErrUnauthorized):
+		return "ACCESS_PENDING", true
+	}
+	return "", false
+}
+
 func (r CSVRevision) wakeRequest() string {
 	if r.MeaningTargets != nil {
 		return r.MeaningTargets.RequestID
@@ -56,9 +85,16 @@ func (w BatchWorker) runSavedTarget(ctx context.Context) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if err != nil {
-		decision := mandateDecision(err)
-		if decision.Action() == orchestration.Wait {
+	reason, renew := wakeDenial(err)
+	wake.StopReason = ""
+	switch {
+	case renew:
+		wake.Failures++
+		due = w.now().Add(batchBackoff(wake.Failures))
+	case reason != "":
+		wake.StopReason = reason
+	case err != nil:
+		if decision := mandateDecision(err); decision.Action() == orchestration.Wait {
 			wake.Failures++
 			delay := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(wake.Failures), Result: orchestration.Result{Decision: decision}})
 			due = delay.Due()
@@ -66,12 +102,23 @@ func (w BatchWorker) runSavedTarget(ctx context.Context) (bool, error) {
 			due = w.now().Add(time.Second)
 		} else {
 			wake.StopReason = SafeError(err)
-			slog.Warn("csv target wake ended", "reason", wake.StopReason)
 		}
-	} else {
+	default:
 		wake.Failures = 0
 	}
-	return true, store.FinishCSVTarget(ctx, wake, due)
+	err = store.FinishCSVTarget(ctx, wake, due)
+	if errors.Is(err, ErrConflict) {
+		if renew || wake.StopReason != "" {
+			slog.Info("csv target wake superseded", "reason", "PRACTICE_ADVANCED")
+		}
+		return true, nil
+	}
+	if err == nil && wake.StopReason != "" {
+		slog.Warn("csv target wake ended", "reason", wake.StopReason)
+	} else if err == nil && renew {
+		slog.Info("csv target wake waiting", "reason", reason)
+	}
+	return true, err
 }
 
 func (w BatchWorker) resumeTarget(ctx context.Context, gateway csvWakeGateway, wake CSVTargetWake) (time.Time, error) {
@@ -99,6 +146,12 @@ func (w BatchWorker) resumeTarget(ctx context.Context, gateway csvWakeGateway, w
 	if w.now().Before(r.Due) {
 		return r.Due, nil
 	}
+	if s.Mandate.State == "REVOKED" {
+		return zero, batchMandateStateError("REVOKED")
+	}
+	if s.Mandate.State == "EXPIRED" || time.Now().UnixMilli() >= s.Mandate.BoundView().ExpiresAtMs {
+		return zero, batchMandateStateError("EXPIRED")
+	}
 	if err = VerifyTableMandate(ctx, s); err != nil {
 		return zero, err
 	}
@@ -120,13 +173,19 @@ func (w BatchWorker) resumeTarget(ctx context.Context, gateway csvWakeGateway, w
 	}
 	i := orchestration.Identity{ServicePrincipalID: wake.Scope.Service, PrincipalID: wake.Scope.Principal, TenantID: wake.Scope.Tenant, ActorType: ticket.ActorType, Delegation: ticket.Delegation, Issuer: ticket.Issuer, Audience: ticket.Audience, Claims: ticket.Claims, Scopes: ticket.Scopes, AuthenticationContextRef: ticket.AuthenticationContextRef}
 	// Single turn only. Never put this authority into the shared HUMAN queue.
-	var once BatchDecisionAuthorities
-	if BatchAuthorityBinding(i) != s.Authority || !once.observe(s.ID, i, batchCallTime) {
+	if BatchAuthorityBinding(i) != s.Authority {
+		return zero, errWakeSession
+	}
+	expiry, valid := delegationExpiry(s.ID, i)
+	now := time.Now()
+	if !valid || expiry.After(now.Add(time.Minute)) {
 		return zero, ErrScope
 	}
-	_, _, expiry := once.next(w.now())
+	if !expiry.After(now.Add(batchCallTime)) {
+		return zero, errWakeDelegation
+	}
 	call, cancel := context.WithDeadline(ctx, minTime(expiry, r.Deadline(s)))
 	defer cancel()
 	c := Coordinator{Store: base, Service: w.Service, Manifest: w.Manifest}
-	return c.followTargets(call, i, sum, d, items, *r)
+	return c.followTargets(context.WithValue(call, targetWorkerKey{}, wake), i, sum, d, items, *r)
 }

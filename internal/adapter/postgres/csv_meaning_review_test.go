@@ -287,7 +287,8 @@ func testCSVReviewRestart(t *testing.T, targets, live bool) {
 		if early, e := claim(now.Add(time.Minute)); e != nil || early.AnalysisID != "" {
 			t.Fatal("attesa persa", e)
 		}
-		if resumed, e := claim(now.Add(time.Hour)); e != nil || resumed.RequestID != key || resumed.Fence == wake.Fence || resumed.Failures != 151 {
+		late, e := claim(now.Add(time.Hour))
+		if e != nil || late.RequestID != key || late.Fence == wake.Fence || late.Failures != 151 {
 			t.Fatal("ripresa", e)
 		}
 		blocked := *saved
@@ -295,6 +296,28 @@ func testCSVReviewRestart(t *testing.T, targets, live bool) {
 		blocked.TargetStop = "INCOMPATIBLE"
 		if e = store.SaveCSV(ctx, scope, sum, d, saved, blocked); e != nil {
 			t.Fatal(e)
+		}
+		late.StopReason = "MANDATE_REVOKED"
+		if e = store.FinishCSVTarget(ctx, late, time.Time{}); !errors.Is(e, analysis.ErrConflict) {
+			t.Fatal("fermo tardivo", e)
+		}
+		var stopped bool
+		if e = store.pool.QueryRow(ctx, `select coalesce(row_work#>>'{targetWake,stopReason}','')<>'' from ouf_mcp.analysis_table_draft where analysis_id=$1`, id).Scan(&stopped); e != nil || stopped {
+			t.Fatal("fermo visibile sulla nuova versione", e)
+		}
+		stop, e := claim(now.Add(2 * time.Hour))
+		if e != nil || stop.Serial != blocked.Serial || stop.AnalysisID != id {
+			t.Fatal("nuova sveglia", e)
+		}
+		stop.StopReason = "MANDATE_REVOKED"
+		if e = store.FinishCSVTarget(ctx, stop, time.Time{}); e != nil {
+			t.Fatal(e)
+		}
+		if e = store.FinishCSVTarget(ctx, stop, time.Time{}); !errors.Is(e, analysis.ErrConflict) {
+			t.Fatal("doppio fermo", e)
+		}
+		if again, e := claim(now.Add(3 * time.Hour)); e != nil || again.AnalysisID != "" {
+			t.Fatal("risveglio dopo revoca", e)
 		}
 		dispatch := blocked
 		dispatch.Serial++

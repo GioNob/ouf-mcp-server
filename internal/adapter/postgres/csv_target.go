@@ -54,8 +54,37 @@ func (s *Store) ClaimCSVTarget(ctx context.Context, now time.Time) (analysis.CSV
 }
 
 func (s *Store) FinishCSVTarget(ctx context.Context, q analysis.CSVTargetWake, due time.Time) error {
-	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{targetWake}',
+	// Serialize with SaveCSV before reading the latest checkpoint. A chat
+	// can advance the revision without replacing the wake fence.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var current bool
+	err = tx.QueryRow(ctx, `select phase='DRAFT' and csv_terms is null and reason_code='' and arguments_hash is null
+ from ouf_mcp.analysis_table_draft where analysis_id=$1 and row_work#>>'{targetWake,fence}'=$2 for update`, q.AnalysisID, q.Fence).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) && q.StopReason == "" {
+		return nil
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return analysis.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	head, err := csvHead(ctx, tx, q.AnalysisID)
+	if err != nil {
+		return err
+	}
+	if !current || head == nil || head.Serial != q.Serial || head.Revision != q.Revision {
+		return analysis.ErrConflict
+	}
+	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{targetWake}',
  ((row_work->'targetWake')-'fence') || jsonb_build_object('due',$3::timestamptz,'failures',$4::int,'stopReason',$5::text))
  where analysis_id=$1 and row_work#>>'{targetWake,fence}'=$2`, q.AnalysisID, q.Fence, batchTimestamp(due), q.Failures, q.StopReason)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

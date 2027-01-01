@@ -33,9 +33,18 @@ func (a *BatchDecisionAuthorities) Observe(id string, i orchestration.Identity) 
 }
 
 func (a *BatchDecisionAuthorities) observe(id string, i orchestration.Identity, reserve time.Duration) bool {
+	expires, ok := delegationExpiry(id, i)
+	now := time.Now()
+	if !ok || !expires.After(now.Add(reserve)) || expires.After(now.Add(time.Minute)) {
+		return false
+	}
+	return a.remember(id, i, now, expires)
+}
+
+func delegationExpiry(id string, i orchestration.Identity) (time.Time, bool) {
 	payload, mac, ok := strings.Cut(i.Delegation, ".")
 	if !ok || mac == "" || i.ActorType != "HUMAN" || !IdentityScope(i).Valid() || ValidateID(id) != nil {
-		return false
+		return time.Time{}, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(payload)
 	var claims struct {
@@ -44,14 +53,14 @@ func (a *BatchDecisionAuthorities) observe(id string, i orchestration.Identity, 
 		Purpose string `json:"purpose"`
 	}
 	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Version != 1 || claims.Purpose != "mcp-execute" {
-		return false
+		return time.Time{}, false
 	}
 	// The Gateway verifies the MAC on every owner invocation. This expiry
 	// only limits local retention and does not confer dispatch authority.
-	now, expires := time.Now(), time.Unix(claims.Expiry, 0)
-	if !expires.After(now.Add(reserve)) || expires.After(now.Add(time.Minute)) {
-		return false
-	}
+	return time.Unix(claims.Expiry, 0), true
+}
+
+func (a *BatchDecisionAuthorities) remember(id string, i orchestration.Identity, now, expires time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.proofs == nil {

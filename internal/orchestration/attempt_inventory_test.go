@@ -663,13 +663,16 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.followCard": `CSVRevision`,
 	// TestTargetSelectiveReuse and TestTargetMandateWake: one assessment
 	// admission per proof and one authenticated turn per persisted wakeup.
-	"analysis.Coordinator.columnPin":           "BatchStart VerifyTableMandate csvPin",
-	"httpclient.BatchMandateClient.CSVTarget":  "post",
-	"analysis.CSVRevision.reuseAdvanced":       "CSVRevision*2",
-	"analysis.Coordinator.advanceReuse":        "CSVRevision TableDraft",
-	"analysis.Coordinator.reuseProof":          "Action BatchMandateError Decision*2 Observation TableDraft callTableReview",
-	"analysis.CSVRevision.ReusedDisposition":   "CSVRevision TableDraft",
-	"analysis.CSVRevision.wakeRequest":         "CSVRevision",
+	"analysis.Coordinator.columnPin":          "BatchStart VerifyTableMandate csvPin",
+	"httpclient.BatchMandateClient.CSVTarget": "post",
+	"analysis.CSVRevision.reuseAdvanced":      "CSVRevision*2",
+	"analysis.Coordinator.advanceReuse":       "CSVRevision TableDraft",
+	"analysis.Coordinator.reuseProof":         "Action BatchMandateError Decision*2 Observation TableDraft callTableReview",
+	"analysis.CSVRevision.ReusedDisposition":  "CSVRevision TableDraft",
+	"analysis.CSVRevision.wakeRequest":        "CSVRevision",
+	// Only the wake is rescheduled. Each turn must acquire fresh authority.
+	"analysis.wakeDenial":                      "BatchMandateError Code",
+	"postgres.Store.FinishCSVTarget":           "csvHead",
 	"analysis.BatchWorker.runSavedTarget":      "Action DecideAttempt Decision Due Result SafeError mandateDecision",
 	"analysis.BatchWorker.runLoop":             "SafeError",
 	"analysis.CSVRevision.targetTerm":          "CSVRevision",

@@ -108,13 +108,29 @@ func TestTargetSelectiveReuse(t *testing.T) {
 
 type wakeGateway struct {
 	BatchMandateGateway
-	o              *cardOwner
-	mismatch, down bool
-	calls          int
+	o                        *cardOwner
+	mismatch, down           bool
+	denied, revoked, expired bool
+	advance                  func()
+	calls                    int
+}
+
+func (g *wakeGateway) Read(ctx context.Context, key BatchMandateKey) (BatchMandateView, error) {
+	v, err := g.BatchMandateGateway.Read(ctx, key)
+	if g.revoked {
+		v.State = "REVOKED"
+	}
+	return v, err
 }
 
 func (g *wakeGateway) CSVTarget(ctx context.Context, key BatchMandateKey, w CSVTargetWake) (orchestration.GatewayResponse, error) {
 	g.calls++
+	if g.denied {
+		if g.advance != nil {
+			g.advance()
+		}
+		return orchestration.GatewayResponse{Status: 403}, nil
+	}
 	if g.down {
 		return orchestration.GatewayResponse{Status: 503, RetryAfter: "77"}, nil
 	}
@@ -122,7 +138,11 @@ func (g *wakeGateway) CSVTarget(ctx context.Context, key BatchMandateKey, w CSVT
 		w.RequestID = uuid.NewString()
 	}
 	i := g.o.i
-	payload, _ := json.Marshal(csvObject{"v": 1, "purpose": "mcp-execute", "exp": time.Now().Add(59 * time.Second).Unix()})
+	exp := time.Now().Add(59 * time.Second)
+	if g.expired {
+		exp = time.Now().Add(-time.Minute)
+	}
+	payload, _ := json.Marshal(csvObject{"v": 1, "purpose": "mcp-execute", "exp": exp.Unix()})
 	return liveResponse(csvObject{"purpose": "csv-target", "servicePrincipalId": i.ServicePrincipalID, "principalId": i.PrincipalID, "tenantId": i.TenantID, "actorType": i.ActorType, "mandateRef": key.Ref, "generation": key.Generation, "analysisId": w.AnalysisID, "practiceRef": w.PracticeRef, "requestId": w.RequestID, "issuer": i.Issuer, "audience": i.Audience, "scopes": i.Scopes, "claims": i.Claims, "authenticationContextRef": i.AuthenticationContextRef, "delegation": base64.RawURLEncoding.EncodeToString(payload) + ".test"}), nil
 }
 
@@ -136,11 +156,19 @@ func (s *wakeStore) ClaimCSVTarget(context.Context, time.Time) (CSVTargetWake, e
 	return s.wake, nil
 }
 func (s *wakeStore) FinishCSVTarget(_ context.Context, w CSVTargetWake, due time.Time) error {
+	if s.rev.Serial != w.Serial || s.rev.Revision != w.Revision {
+		return ErrConflict
+	}
 	s.wake, s.due = w, due
 	return nil
 }
 
 func TestTargetMandateWake(t *testing.T) {
+	t.Run("rinnovo", func(t *testing.T) { testTargetMandateWake(t, false) })
+	t.Run("chat", func(t *testing.T) { testTargetMandateWake(t, true) })
+}
+
+func testTargetMandateWake(t *testing.T, chat bool) {
 	o := newCardOwner(t, false)
 	o.recheck(previewObject(o.origin.Basis), nil)
 	o.attest(t, "CHANGES_REQUESTED")
@@ -169,7 +197,21 @@ func TestTargetMandateWake(t *testing.T) {
 	if store.due.Before(time.Now().Add(76*time.Second)) || store.wake.Failures != 151 {
 		t.Fatal("attesa", store.due, store.wake.Failures)
 	}
-	g.down, g.mismatch = false, true
+	g.down = false
+	if !chat {
+		g.revoked = true
+		step()
+		if store.wake.StopReason != "MANDATE_REVOKED" || !store.due.IsZero() {
+			t.Fatal(store.wake.StopReason, store.due)
+		}
+		o.store.draft.TargetWake = &CSVWakeStatus{Serial: r.Serial, Revision: r.Revision, StopReason: store.wake.StopReason}
+		if got, e := o.c.CSVStep(o.ctx, reader, d.Start, nil); e != nil || got.State != CSVTargetStopped {
+			t.Fatal(got.State, e)
+		}
+		o.store.draft.TargetWake = nil
+		g.revoked = false
+	}
+	g.mismatch = true
 	step()
 	if o.store.rev.Serial != r.Serial || !store.due.IsZero() {
 		t.Fatal("richiesta diversa")
@@ -182,12 +224,36 @@ func TestTargetMandateWake(t *testing.T) {
 	}
 	o.store.draft.TargetWake = nil
 	g.mismatch = false
+	o.i.AuthenticationContextRef = uuid.NewString()
 	step()
-	if len(o.store.rev.TargetFits) != 1 || o.store.rev.TargetStop != "" {
-		t.Fatal("ripresa", o.store.rev.TargetStop, g.calls, store.due)
+	if store.wake.StopReason != "" || !store.due.After(time.Now()) {
+		t.Fatal("sessione sostituita", store.wake.StopReason)
+	}
+	o.i.AuthenticationContextRef = reader.AuthenticationContextRef
+	g.expired = true
+	step()
+	if store.wake.StopReason != "" || !store.due.After(time.Now()) {
+		t.Fatal("delega scaduta", store.wake.StopReason)
+	}
+	g.expired, g.denied = false, true
+	step()
+	if store.wake.StopReason != "" || !store.due.After(time.Now()) {
+		t.Fatal("attesa rinnovo", store.wake.StopReason)
+	}
+	g.denied = chat
+	g.advance = func() {
+		sum, _ := o.c.Manifest.Checksum()
+		if _, err := o.c.followTargets(o.ctx, reader, sum, d, o.store.items, *r); err != nil {
+			t.Fatal(err)
+		}
 	}
 	step()
-	if g.calls != 3 {
+	if len(o.store.rev.TargetFits) != 1 || o.store.rev.TargetStop != "" || store.wake.StopReason != "" {
+		t.Fatal("ripresa", o.store.rev.TargetStop, g.calls, store.due)
+	}
+	g.denied = false
+	step()
+	if g.calls != 6 {
 		t.Fatal("risveglio superato")
 	}
 }
