@@ -1543,7 +1543,23 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return zero, err
 	}
 	if prev.State == CSVPrepared || prev.State == CSVUncertain {
-		return c.deliverCSV(ctx, i, sum, d, items, *prev, save)
+		var saveErr error
+		result, err := c.deliverCSV(ctx, i, sum, d, items, *prev, func(next CSVRevision) error {
+			saveErr = save(next)
+			return saveErr
+		})
+		// Only a known unsent refresh can be refused locally. Use the latest
+		// checkpoint, including any successful publication reads.
+		if err != nil && saveErr == nil && prev.State == CSVPrepared && prev.RefreshedBy != "" &&
+			!prev.DispatchOpen && !prev.EarlierUnknown && ctx.Err() == nil &&
+			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
+			!errors.Is(err, ErrConflict) && mandateDecision(err).Action() != orchestration.Wait {
+			next := *prev
+			next.refuse(CSVTermUnverifiable)
+			next.Serial++
+			return next, save(next)
+		}
+		return result, err
 	}
 	var changed *CSVPin
 	if prev.State == "VERIFYING" && !s.CSV.Pin.HasColumnAccess() {
@@ -2461,6 +2477,13 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		if local && (!s.CSV.allowsLocal() || len(frozen.Plan.Leaves) != len(items) || validateLocalPlan(previewObject(rev.Basis)) != nil) {
 			return CSVRevision{}, ErrLocalKeyInvalid
 		}
+		review := rev.MeaningOffers != nil
+		if review {
+			items, err = d.deliveryMeanings(items, rev, frozen)
+			if err != nil {
+				return CSVRevision{}, err
+			}
+		}
 		proposals := rev.proposedFields()
 		used := make([]TableReviewItem, 0, len(items))
 		for n, item := range items {
@@ -2473,7 +2496,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 					continue
 				}
 			}
-			if local {
+			if local || review {
 				leaf := frozen.Plan.Leaves[n]
 				if item.Ordinal != n || item.Name != leaf.Field {
 					return CSVRevision{}, ErrProfile
@@ -2482,30 +2505,29 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 					continue
 				}
 			}
-			if term := rev.targetTerm(n); term != "" && n < len(frozen.Plan.Leaves) && item.Ordinal == n && frozen.Plan.Leaves[n].Field == item.Name && frozen.Plan.Leaves[n].Target["propertyIri"] == term {
-				// The saved row still has the earlier choice, while the basis carries the term that
-				// this request has read and assessed. When the term is only an alternative, the
-				// basis keeps the earlier choice and the usual checks apply.
-				continue
-			}
 			if proposals[item.Name] {
 				v := item.Disposition
 				if n >= len(frozen.Plan.Leaves) || item.Ordinal != n || frozen.Plan.Leaves[n].Field != item.Name || !v.hasMeaning() || v.MeaningOptions[0].TermRef != frozen.Plan.Leaves[n].Target["propertyIri"] {
 					return rev, ErrConflict
 				}
-				if v.Kind != "PUBLISHED" {
+				if !review && v.Kind != "PUBLISHED" {
 					continue
 				}
 			}
 			item.Disposition = s.CSV.originalValue(item.Disposition)
-			if local && item.Disposition.Kind != "CODELIST" && (item.Disposition.Kind != "PUBLISHED" || item.Disposition.Publication == nil || item.Disposition.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"]) {
-				return CSVRevision{}, ErrProfile
-			}
-			switch item.Disposition.Kind {
-			case "NATIVE_KEY":
+			if item.Disposition.Kind == "NATIVE_KEY" {
 				item.Disposition.Kind = "PUBLISHED"
-			case "PUBLISHED", "CODELIST":
-			default:
+			}
+			if local || review {
+				v := item.Disposition
+				pub := v.Publication
+				if v.Kind == "CODELIST" && v.Preferred != nil && v.Preferred.Codelist != nil {
+					pub = v.Preferred.Codelist.Property
+				}
+				if v.Kind != "PUBLISHED" && v.Kind != "CODELIST" || pub == nil || pub.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"] || !s.CSV.accepts(*pub) {
+					return CSVRevision{}, ErrProfile
+				}
+			} else if item.Disposition.Kind != "PUBLISHED" && item.Disposition.Kind != "CODELIST" {
 				continue
 			}
 			used = append(used, item)

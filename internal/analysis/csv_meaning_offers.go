@@ -556,3 +556,66 @@ func (p *meaningPlan) selectPieces(src csvSource, pieces [][]meaningPiece) error
 	}
 	return nil
 }
+
+// Rebuild the provisional choices from the current proofs. The saved row
+// may still offer several meanings even though the basis uses only one.
+func (d TableDraft) deliveryMeanings(items []TableReviewItem, rev CSVRevision, frozen RowModel) ([]TableReviewItem, error) {
+	if rev.Reading == nil || rev.MeaningOffers.PublicationSetID != d.Start.CSV.Pin.Catalog.PublicationSetID || len(frozen.Plan.Leaves) != len(items) {
+		return nil, ErrProfile
+	}
+	// Keep text alternatives selected after a vocabulary refusal.
+	prev := &CSVRevision{VocabularyMisses: rev.VocabularyMisses}
+	if rev.Correction != nil {
+		prev = rev.Correction
+	}
+	if rev.RefreshedBy != "" {
+		prev = rev.TargetOrigin
+		if prev == nil || prev.MeaningTargets == nil || prev.MeaningTargets.RequestID != rev.RefreshedBy || d.RowClass.Pipeline == nil {
+			return nil, ErrProfile
+		}
+		// SaveCSV keeps the requested FITs on the draft, outside TargetOrigin.
+		// Reuse installTargets to check their revision, binding and expiry.
+		origin := *prev
+		origin.TargetFits = nil
+		for k, col := range origin.MeaningTargets.Columns {
+			search := d.RowClass.Pipeline.Columns[col.Ordinal]
+			if search == nil {
+				return nil, ErrProfile
+			}
+			for _, fit := range search.Fits {
+				if fit.Requested {
+					origin.TargetFits = append(origin.TargetFits, fit)
+				}
+			}
+			if len(origin.TargetFits) != k+1 {
+				return nil, ErrProfile
+			}
+		}
+		if !origin.targetsReady(d) {
+			return nil, ErrProfile
+		}
+		prev = &origin
+		items = slices.Clone(items)
+		if err := prev.installTargets(&d, items); err != nil {
+			return nil, err
+		}
+	}
+	plan, err := d.prepareMeanings(items, *rev.Reading, prev, false)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	for n, leaf := range frozen.Plan.Leaves {
+		if leaf.Action != "INCLUDE" {
+			continue
+		}
+		option, ok := plan.selected[n]
+		if !ok || Digest(previewObject(option.Leaf)["target"]) != Digest(leaf.Target) {
+			return nil, ErrProfile
+		}
+		if c := plan.items[n].Disposition.Preferred; leaf.Target["role"] != "LOCAL_KEY" && c != nil && !now.Before(c.ExpiresAt) {
+			return nil, ErrTableAssessmentExpired
+		}
+	}
+	return plan.items, nil
+}

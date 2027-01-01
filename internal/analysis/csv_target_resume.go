@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -54,21 +55,27 @@ func (w BatchWorker) runSavedTarget(ctx context.Context) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
+	due, wake.Failures = w.csvWakeResult(due, wake.Failures, err)
+	return true, store.FinishCSVTarget(ctx, wake, due)
+}
+
+func (w BatchWorker) csvWakeResult(due time.Time, failures int, err error) (time.Time, int) {
 	if err != nil {
 		decision := mandateDecision(err)
 		if decision.Action() == orchestration.Wait {
-			wake.Failures++
-			delay := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(wake.Failures), Result: orchestration.Result{Decision: decision}})
+			failures++
+			delay := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(failures), Result: orchestration.Result{Decision: decision}})
 			due = delay.Due()
-		} else if err == ErrConflict {
+		} else if errors.Is(err, ErrConflict) {
 			due = w.now().Add(time.Second)
 		} else {
-			slog.Warn("csv target wake ended", "reason", SafeError(err))
+			due = time.Time{}
+			slog.Warn("csv worker entry ended", "reason", SafeError(err))
 		}
 	} else {
-		wake.Failures = 0
+		failures = 0
 	}
-	return true, store.FinishCSVTarget(ctx, wake, due)
+	return due, failures
 }
 
 func (w BatchWorker) resumeTarget(ctx context.Context, gateway csvWakeGateway, wake CSVTargetWake) (time.Time, error) {

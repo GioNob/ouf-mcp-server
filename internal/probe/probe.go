@@ -36,8 +36,13 @@ func (o *Outage) Open() bool {
 
 // Local availability checks only. Never replay a business operation here.
 func Delay(failures int, err error) time.Duration {
+	return DelayCapped(failures, err, 15*time.Minute)
+}
+
+// DelayCapped limits local backoff before applying the server minimum.
+func DelayCapped(failures int, err error, limit time.Duration) time.Duration {
 	base := [...]time.Duration{5, 15, 60, 300, 900}[min(max(failures-1, 0), 4)] * time.Second
-	wait := min(15*time.Minute, base+time.Duration(rand.Int64N(int64(base/5))))
+	wait := min(limit, base+time.Duration(rand.Int64N(int64(base/5))))
 	var hint interface{ RetryAfter() string }
 	if errors.As(err, &hint) {
 		raw := hint.RetryAfter()

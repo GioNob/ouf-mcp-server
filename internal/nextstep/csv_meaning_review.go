@@ -140,6 +140,9 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 		}
 		return "Sto preparando la scheda." + rowExclusion
 	case "PROPOSE":
+		if r.State == analysis.CSVRefused && r.RefreshedBy != "" && len(r.Reasons) == 1 && r.Reasons[0] == analysis.CSVTermUnverifiable {
+			return "Non ho potuto verificare la proposta aggiornata nel catalogo. Riapro la bozza per rivedere i significati delle colonne."
+		}
 		if r.State == "CHANGES_REQUESTED" {
 			return "Verifico se ci sono nuove proposte per le colonne indicate."
 		}

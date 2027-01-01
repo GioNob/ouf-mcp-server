@@ -113,3 +113,12 @@ func TestCSVMeaningEveryUnrecognizedColumn(t *testing.T) {
 	message(strings.Repeat("è", 900))
 	message(strings.Repeat("è", 900), strings.Repeat("ò", 900))
 }
+
+func TestCSVRefreshRefusal(t *testing.T) {
+	r := analysis.CSVRevision{State: analysis.CSVRefused, Delivery: analysis.DeliveryRefused, RefreshedBy: "request", Reasons: []string{analysis.CSVTermUnverifiable}, MeaningOffers: &analysis.CSVMeaningOffers{}, MeaningReview: &analysis.CSVMeaningProgress{Total: 2}}
+	station, step := csvTestEngine(t).CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	msg, _ := step["userMessage"].(string)
+	if station != "PROPOSE" || step["action"] == "POLL" || step["action"] == "BLOCKED" || !strings.Contains(msg, "catalogo") {
+		t.Fatal(station, step)
+	}
+}
