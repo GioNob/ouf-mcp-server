@@ -253,7 +253,8 @@ func (o *Outage) Poll(ctx context.Context, j Journal, interval time.Duration, ch
 				s.Since = now
 			}
 			s.Failures++
-			wait = Delay(s.Failures, err)
+			// A local, cheap check. A longer pause would outlast the outage, even across a restart.
+			wait = DelayCapped(s.Failures, err, time.Minute)
 			s.Due = now.Add(wait)
 		} else {
 			s.Failures = 0

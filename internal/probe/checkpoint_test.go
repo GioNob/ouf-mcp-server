@@ -94,6 +94,41 @@ func TestProbeRestart(t *testing.T) {
 	}
 }
 
+// The pause survives a restart, so its length is how long a person finds the
+// service closed after the dependency is already back.
+func TestProbeReturnsWithinAMinuteOrSoAfterALongOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var down atomic.Bool
+		down.Store(true)
+		j := Journal{Path: t.TempDir() + "/probe.json"}
+		start := func(ctx context.Context) *Outage {
+			o := new(Outage)
+			go o.Poll(ctx, j, time.Minute, func(context.Context) error {
+				if down.Load() {
+					return errors.New("offline")
+				}
+				return nil
+			}, func(int, error) bool { return true })
+			return o
+		}
+		first, stop := context.WithCancel(ctx)
+		start(first)
+		time.Sleep(40 * time.Minute)
+		stop()
+		synctest.Wait()
+		down.Store(false)
+		start(ctx)
+		time.Sleep(72 * time.Second)
+		synctest.Wait()
+		s, err := j.read()
+		if err != nil || s.Failures != 0 {
+			t.Fatal("still paused after the dependency returned", s, err)
+		}
+	})
+}
+
 func TestBrokenProbeFileBlocksChecks(t *testing.T) {
 	j := Journal{Path: t.TempDir() + "/probe.json"}
 	if err := os.WriteFile(j.Path, []byte("{"), 0600); err != nil {
