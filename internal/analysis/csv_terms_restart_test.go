@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 var errLiveCrash = errors.New("stop before checkpoint")
 
 type liveStore struct {
+	mu sync.Mutex // PostgreSQL serializes the chat and the worker on the same draft.
 	interrupt bool
 	Store
 	draft TableDraft
@@ -28,6 +30,8 @@ type liveStore struct {
 }
 
 func (s *liveStore) CSVSnapshot(context.Context, Scope, string, string) (TableDraft, []TableReviewItem, *CSVRevision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.draft, s.items, s.rev, nil
 }
 func (s *liveStore) SaveCSVKey(_ context.Context, _ Scope, _ string, d TableDraft) error {
@@ -65,6 +69,8 @@ func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDr
 	return json.Unmarshal(raw, &s.draft.Terms)
 }
 func (s *liveStore) SaveCSV(_ context.Context, _ Scope, _ string, d TableDraft, prev *CSVRevision, next CSVRevision) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.interrupt && next.NewProposal() {
 		return errLiveCrash
 	}
