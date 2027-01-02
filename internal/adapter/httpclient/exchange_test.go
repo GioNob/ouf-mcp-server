@@ -57,7 +57,7 @@ func TestExchangeGatewayMatrix(t *testing.T) {
 				sent := false
 				client := &http.Client{Transport: csvTransport(func(q *http.Request) (*http.Response, error) {
 					sent = true
-					ordinary := strings.HasSuffix(path, "/reconcile")
+					ordinary := strings.HasSuffix(path, "/reconcile") || host == "private.invalid" && strings.HasSuffix(path, "/read")
 					var envelope struct{ IdempotencyKey string }
 					if ordinary && (json.NewDecoder(q.Body).Decode(&envelope) != nil || envelope.IdempotencyKey == "" || q.Header.Get("Idempotency-Key") != envelope.IdempotencyKey) {
 						t.Error("the ordinary route requires the attempt key")
@@ -74,6 +74,12 @@ func TestExchangeGatewayMatrix(t *testing.T) {
 			}
 			check("exchange.invalid:9443", r.Path)
 			if req.RowOperation == orchestration.RowRead {
+				if r.Scope == "ouf.managed-source.onboarding.read" {
+					// The metadata of a column for the external search.
+					req.CodelistExchange = false
+					check("private.invalid", r.Path)
+					req.CodelistExchange = true
+				}
 				req.RowOperation = orchestration.RowReconcile
 				check("private.invalid", strings.TrimSuffix(r.Path, "read")+"reconcile")
 			}

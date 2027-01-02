@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -202,10 +203,13 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 	}
 	v2 := len(pins) == 1 && pins[0].CodelistV2()
 	maxBytes := csvResultLimit(id, op, v2 || meanings, len(args))
+	// Only the private row route knows the two metadata views. The exchange accepts the row model alone.
+	view, _ := args["view"].(string)
+	metadata := op == orchestration.RowRead && strings.HasPrefix(view, "MEANING_METADATA_")
 	invocation := orchestration.Invocation{
 		InternalControl:           true,
 		CodelistV2:                v2,
-		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 && !op.DestinationRead() || id == csvOpen),
+		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 && !op.DestinationRead() && !metadata || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: manifest.OwnerTimeout(id, true),

@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -49,6 +50,8 @@ func (c Coordinator) advanceLive(ctx context.Context, i orchestration.Identity, 
 		if v := l.V2; v != nil {
 			card, valid := owner.liveCard(b.Pin)
 			if !valid {
+				// Without this line a card that lost one field stops every external search without a trace.
+				slog.WarnContext(ctx, "external search needs a complete review card", "column", n)
 				return worked, nil
 			}
 			prior := v.Card

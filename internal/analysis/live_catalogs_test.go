@@ -972,6 +972,12 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 			}
 			st.items[2].Disposition = TableDisposition{Kind: "CANDIDATE", ReasonCode: CSVMeaningChosen}
 			if mode == "provisional" {
+				// As installed: the other reads of the practice use the exchange of the vocabularies.
+				t.Setenv(manifest.RowModelV2Setting, "true")
+				t.Setenv(manifest.CodelistV2Setting, "true")
+				if !manifest.CodelistEnabled() {
+					t.Fatal("vocabularies off")
+				}
 				s := p.Columns[1]
 				s.Fits = []csvCatalogFit{{Generic: true, Label: "Nome", Candidate: TableCandidate{TermRef: "urn:name", AssessRef: uuid.NewString()}}}
 				st.items[1].Disposition = s.disposition(st.items[1])
@@ -1088,6 +1094,9 @@ func TestExternalV2DelegatedDelivery(t *testing.T) {
 						doc["evidenceHash"], _ = rowHash(doc)
 						f["waiting"].(csvObject)["requestId"] = uuid.NewString()
 						f["page"].(csvObject)["requestId"] = f["waiting"].(csvObject)["requestId"]
+					}
+					if r.CodelistExchange {
+						t.Fatal("the exchange has no metadata view")
 					}
 					if args["view"] != "MEANING_METADATA_V2" || args["ordinal"] != json.Number("1") {
 						t.Fatal("selector", args)
