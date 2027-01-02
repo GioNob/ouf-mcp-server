@@ -21,6 +21,12 @@ func (s *rangeStore) SaveCSVRowRanges(_ context.Context, _ Scope, _ string, d Ta
 	return nil
 }
 
+type refusedRanges struct{ liveStore }
+
+func (*refusedRanges) SaveCSVRowRanges(context.Context, Scope, string, TableDraft) error {
+	return ErrConflict
+}
+
 func TestCSVRowClassRelationRanges(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	d, items, snap, i, ctx := interactiveCSV(t)
@@ -88,6 +94,29 @@ func TestCSVRowClassRelationRanges(t *testing.T) {
 			}
 		}
 	})
+	// The store refuses a draft whose mandate is over. The reader must see why
+	// the analysis is closed, not a conflict that sends the agent back forever.
+	for name, state := range map[string]string{"Revoked": "REVOKED", "Expired": "EXPIRED"} {
+		t.Run(name, func(t *testing.T) {
+			bridge.execute = func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				return liveResponse([]csvCatalogTerm{}), nil
+			}
+			draft := d
+			draft.Phase = "CLASS_CHOICE"
+			draft.RowClass = TableRowClass{Candidates: []TableClassCandidate{{ClassRef: "urn:fixture:A"}}}
+			draft.Start.Seeded = true
+			draft.Start.Mandate.State, draft.Start.Mandate.Reason = state, "MANDATE_"+state
+			coord.Store = new(refusedRanges)
+			sum, err := snap.Checksum()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := coord.CheckCSVRowRanges(ctx, i, sum, draft)
+			if err != nil || got.RowClass.RangesChecked || got.Revision != draft.Revision {
+				t.Fatal(got.RowClass, err)
+			}
+		})
+	}
 	const a, b, c = "urn:fixture:A", "urn:fixture:B", "urn:fixture:C"
 	candidate := func(ref string, count int) csvObject {
 		evidence := []csvObject{}

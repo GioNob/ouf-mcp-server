@@ -112,7 +112,7 @@ type csvRowRangeStore interface {
 // CheckCSVRowRanges uses only the delegation of the current reader.
 func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (TableDraft, error) {
 	row := d.RowClass
-	if !liveCSV(d.Start.CSV) || d.Phase != "CLASS_CHOICE" || row.RangesChecked || len(row.Candidates) == 0 || !slices.Contains(i.Scopes, "ouf.semantic.search") {
+	if !liveCSV(d.Start.CSV) || d.Start.MandateOver(time.Now()) || d.Phase != "CLASS_CHOICE" || row.RangesChecked || len(row.Candidates) == 0 || !slices.Contains(i.Scopes, "ouf.semantic.search") {
 		return d, nil
 	}
 	store, ok := c.Store.(csvRowRangeStore)
