@@ -21,7 +21,7 @@ import (
 var errLiveCrash = errors.New("stop before checkpoint")
 
 type liveStore struct {
-	mu sync.Mutex // PostgreSQL serializes the chat and the worker on the same draft.
+	mu        sync.Mutex // PostgreSQL serializes the chat and the worker on the same draft.
 	interrupt bool
 	Store
 	draft TableDraft
