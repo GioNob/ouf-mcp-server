@@ -2,7 +2,9 @@ package analysis
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -17,6 +19,29 @@ func WithCSVLinks(ctx context.Context, links *BatchDecisionAuthorities) context.
 func csvQueue(ctx context.Context) *BatchDecisionAuthorities {
 	q, _ := ctx.Value(csvLinksKey{}).(*BatchDecisionAuthorities)
 	return q
+}
+
+// errShortDelegation leaves the work exactly as it was. Nothing was sent.
+var errShortDelegation = errors.New("insufficient delegation lifetime")
+
+// shortDelegation reports whether a background send could outlive the person's
+// permission, which is also the deadline of the worker's turn. The owner would
+// finish its work while nobody is allowed to read the outcome.
+func shortDelegation(ctx context.Context) bool {
+	end, ok := ctx.Deadline()
+	if !ok || time.Until(end) > PracticeTimeout {
+		return false
+	}
+	slog.InfoContext(ctx, "CSV_SEND_DEFERRED", "cause", "SHORT_DELEGATION")
+	return true
+}
+
+// ObserveCSV hands a fresh permission to the background worker as soon as the
+// person's chat calls, even when the call itself has nothing new to read.
+func (s BatchStart) ObserveCSV(ctx context.Context, i orchestration.Identity) {
+	if q := csvQueue(ctx); q != nil && s.CSV.ReviewMeanings() && s.Authority == BatchAuthorityBinding(i) {
+		q.observe(s.ID, i, batchCallTime)
+	}
 }
 
 // The review worker owns only the catalog submachine. All proposal, review
@@ -71,6 +96,10 @@ func (w BatchWorker) runCSVLink(ctx context.Context, q *BatchDecisionAuthorities
 		return false, nil
 	}
 	next, worked, err := w.csvLinkTurn(ctx, id, i, expiry)
+	if errors.Is(err, errShortDelegation) {
+		// Drop only this permission. A newer one may already be queued.
+		next, worked, err = time.Time{}, false, nil
+	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

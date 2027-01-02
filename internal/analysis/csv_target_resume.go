@@ -55,6 +55,10 @@ func (w BatchWorker) runSavedTarget(ctx context.Context) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
+	if errors.Is(err, errShortDelegation) {
+		// Nothing was sent. The next claim gets a full permission of its own.
+		return true, store.FinishCSVTarget(ctx, wake, w.now().Add(5*time.Second))
+	}
 	due, wake.Failures = w.csvWakeResult(due, wake.Failures, err)
 	return true, store.FinishCSVTarget(ctx, wake, due)
 }

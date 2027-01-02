@@ -2,8 +2,10 @@ package kernel
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -15,6 +17,71 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type waitWakeStore struct {
+	analysis.Store
+	analysis.BatchWorkerStore
+	analysis.CSVStore
+	seen string
+}
+
+func (s *waitWakeStore) CSVSnapshot(_ context.Context, _ analysis.Scope, id, _ string) (analysis.TableDraft, []analysis.TableReviewItem, *analysis.CSVRevision, error) {
+	s.seen = id
+	return analysis.TableDraft{}, nil, nil, nil
+}
+
+// An admitted wait can spend its entire window before the first read.
+func TestWaitRenewsCSVBeforePoll(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range snapshot.ToolEligible() {
+			if c.ToolName == "source.analysis.read" {
+				registerAnalysisTool(s, c, snapshot, nil)
+			}
+		}
+		id := strings.Repeat("a", 64)
+		claims, _ := json.Marshal(nextstep.Object{"v": 1, "purpose": "mcp-execute", "exp": time.Now().Add(time.Minute).Unix()})
+		i := orchestration.Identity{ActorType: "HUMAN", PrincipalID: "reader", TenantID: "tenant", ServicePrincipalID: "mcp", Delegation: base64.RawURLEncoding.EncodeToString(claims) + ".mac"}
+		store := new(faultStore)
+		const ref = "00000000-0000-4000-8000-000000000033"
+		view := testActiveMandate(analysis.BatchMandateIssue{Ref: ref, AnalysisID: id})
+		store.start = analysis.BatchStart{ID: id, Profile: analysis.Profile{UnitRef: "table:0"}, CSV: &analysis.CSVBinding{MeaningReview: true}, Authority: analysis.BatchAuthorityBinding(i),
+			Mandate: analysis.BatchMandate{StartRef: ref, Ref: view.Ref, State: view.State, Generation: view.Generation, Binding: view.MandateBinding}}
+		s.analysisService = &orchestration.Service{Admission: store, FingerprintKey: make([]byte, 32)}
+		ctx := analysis.WithCSVLinks(context.WithValue(t.Context(), identityKey{}, requestIdentity{Identity: i}), new(analysis.BatchDecisionAuthorities))
+		next := s.engine(ctx).CSVSentWait(id, time.Now().Add(time.Minute), time.Now().Add(time.Hour))
+		args, _ := next["arguments"].(nextstep.Object)
+		token, _ := args["waitRef"].(string)
+		var req mcp.CallToolRequest
+		if token == "" || json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), &req) != nil {
+			t.Fatal("missing wait")
+		}
+		done := make(chan *mcp.CallToolResult, 1)
+		go func() { done <- s.wait(ctx, &req, token) }()
+		synctest.Wait()
+		probe := new(waitWakeStore)
+		worker := analysis.BatchWorker{Store: probe, Manifest: snapshot, Mandates: csvMandate{}}
+		run, cancel := context.WithCancel(ctx)
+		go worker.RunTableReviewEffects(run, slog.Default(), new(analysis.BatchDecisionAuthorities))
+		synctest.Wait()
+		cancel()
+		if probe.seen != id {
+			t.Fatal("no wake before scheduled read")
+		}
+		if r := <-done; r.IsError {
+			t.Fatal("wait failed")
+		}
+	})
+}
 
 // stoppedDatabase is a database that is restarting.
 type stoppedDatabase struct{}

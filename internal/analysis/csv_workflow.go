@@ -1550,7 +1550,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		})
 		// Only a known unsent refresh can be refused locally. Use the latest
 		// checkpoint, including any successful publication reads.
-		if err != nil && saveErr == nil && prev.State == CSVPrepared && prev.RefreshedBy != "" &&
+		if err != nil && !errors.Is(err, errShortDelegation) && saveErr == nil && prev.State == CSVPrepared && prev.RefreshedBy != "" &&
 			!prev.DispatchOpen && !prev.EarlierUnknown && ctx.Err() == nil &&
 			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
 			!errors.Is(err, ErrConflict) && mandateDecision(err).Action() != orchestration.Wait {
@@ -2717,6 +2717,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			}
 			return failure(err, orchestration.OwnerObservation{})
 		}
+	}
+	if (action != orchestration.Lookup || missing) && ctx.Value(targetWorkerKey{}) != nil && shortDelegation(ctx) {
+		return CSVRevision{}, errShortDelegation
 	}
 	// A crash can also occur after the local admission ledger has recorded
 	// a response. Reopen that slot first. A recorded pre-effect rejection

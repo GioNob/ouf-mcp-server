@@ -567,6 +567,7 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				if err := s.recordBatchChatCall(ctx, identity.Identity, id, "wait"); err != nil {
 					return unread("WAIT_ADMISSION_UNAVAILABLE", err, nil)
 				}
+				start.ObserveCSV(ctx, identity.Identity)
 			}
 		}
 	}

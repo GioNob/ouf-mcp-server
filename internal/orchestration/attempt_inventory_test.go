@@ -226,6 +226,7 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.CSVCatalogChoicePage":  `TableDraft`,
 	"analysis.CSVRevision.WatchUntil":       `BatchStart CSVRevision`,
 	"analysis.BatchStart.MandateOver":       `BatchStart`,
+	"analysis.BatchStart.ObserveCSV":        `BatchStart`,
 	"analysis.TableDraft.AskedOtherWords":   `TableDraft`,
 	"nextstep.Engine.otherWords":            `TableDraft`,
 	"nextstep.meaningMessage":               `CSVRevision`,
@@ -819,7 +820,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewReplacement": `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision Due`,
-	"analysis.Coordinator.deliverCSV":        `Action*5 BatchMandateError CSVRevision*33 Code DecideAttempt*5 Decision Diagnosis*7 Due*7 Observation*10 OwnerObservation*6 Result State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvAuthority csvCall*2 mandateDecision ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*5 BatchMandateError CSVRevision*34 Code DecideAttempt*5 Decision Diagnosis*7 Due*7 Observation*10 OwnerObservation*6 Result State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvAuthority csvCall*2 mandateDecision ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.

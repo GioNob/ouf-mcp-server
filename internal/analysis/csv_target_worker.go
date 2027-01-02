@@ -42,6 +42,9 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 	if time.Now().Before(r.Due) {
 		return r.Due, nil
 	}
+	if (r.State == CSVPrepared || r.TargetStop != "") && shortDelegation(ctx) {
+		return time.Time{}, errShortDelegation
+	}
 	if r.MeaningTargets == nil {
 		observed, err := c.CSVStep(context.WithValue(ctx, targetWorkerKey{}, CSVTargetWake{PracticeRef: d.Start.CSV.Pin.PracticeRef, RequestID: r.wakeRequest(), Serial: r.Serial, Revision: r.Revision}), i, d.Start, nil)
 		if err != nil || !observed.followCard() {
@@ -389,6 +392,9 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 	}
 	args := csvObject{"practiceRef": pin.PracticeRef, "analysisId": s.CSV.ModelID, "batchId": s.ID, "expectedVersion": r.OwnerVersion,
 		"commandKey": t.RequestID, "originRevision": t.OriginRevision, "originBasisHash": t.OriginBasisHash, "targetStop": r.TargetStop}
+	if shortDelegation(ctx) {
+		return time.Time{}, errShortDelegation
+	}
 	next := r
 	next.TargetDispatches++
 	next.Due = time.Now().UTC().Add(csvDispatchLease)
