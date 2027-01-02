@@ -172,6 +172,7 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 	}
 	next.Started = time.Now().UTC()
 	next.Reading = r.Reading
+	next.AssessmentRevision = r.AssessmentRevision
 	origin := r
 	origin.TargetOrigin, origin.TargetFits, origin.TargetReuse = nil, nil, nil
 	next.TargetOrigin = &origin
@@ -277,7 +278,9 @@ func (r CSVRevision) installTargets(d *TableDraft, items []TableReviewItem) erro
 		n := col.Ordinal
 		fit := r.TargetFits[k]
 		pub := PublishedMatch{SemanticID: col.SemanticID, RevisionID: col.RevisionID, SemanticVersion: col.SemanticVersion, PublicationSetID: r.MeaningTargets.PublicationSetID}
-		if n < 0 || n >= len(items) || items[n].Ordinal != n || fit.Candidate.TermRef != col.SemanticID || !time.Now().Before(fit.Candidate.ExpiresAt) || !d.Start.CSV.validTerms(fit.Candidate, &pub) || fit.Candidate.SubjectRef != d.RowClass.ClassRef || !slices.Equal(fit.Candidate.Path, []string{col.SemanticID}) || !d.Start.CSV.completeTerms(fit.Candidate) || fit.Candidate.Verdict != "FIT" || fit.Candidate.AssessmentBinding != tableAssessmentBinding(d.Start, p.Root, d.CatalogHash) {
+		// Freeze the destination even when the proof expired while waiting
+		// for another column. Delivery renews it before any dispatch.
+		if n < 0 || n >= len(items) || items[n].Ordinal != n || fit.Candidate.TermRef != col.SemanticID || !d.Start.CSV.validTerms(fit.Candidate, &pub) || fit.Candidate.SubjectRef != d.RowClass.ClassRef || !slices.Equal(fit.Candidate.Path, []string{col.SemanticID}) || !d.Start.CSV.completeTerms(fit.Candidate) || fit.Candidate.Verdict != "FIT" || fit.Candidate.AssessmentBinding != tableAssessmentBinding(d.Start, p.Root, d.CatalogHash) {
 			return ErrProfile
 		}
 		item := items[n]
@@ -393,7 +396,11 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 		return time.Time{}, err
 	}
 	next.Serial++
-	result, err := c.csvRequest(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, next.TargetDispatches, false, false, pin)
+	attempt := next.TargetDispatches
+	if next.CommandKey == t.RequestID {
+		attempt += next.Dispatches
+	}
+	result, err := c.csvRequest(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, attempt, false, false, pin)
 	if err != nil || result.Problem != nil || result.Replay || result.Observation.Status != 200 {
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Propose, Result: result, Err: passing(result, err)})
 		if decision.Action() == orchestration.Wait {

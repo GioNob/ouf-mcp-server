@@ -1555,6 +1555,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
 			!errors.Is(err, ErrConflict) && mandateDecision(err).Action() != orchestration.Wait {
 			next := *prev
+			// The person reads that the refreshed proposal could not be
+			// verified. The log keeps the actual cause.
+			slog.WarnContext(ctx, "CSV_REFRESH_REFUSED", "cause", SafeError(err))
 			next.refuse(CSVTermUnverifiable)
 			next.Serial++
 			return next, save(next)
@@ -2450,6 +2453,20 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	if err != nil || hash != rev.RequestHash {
 		return CSVRevision{}, ErrKeyReuse
 	}
+	stopTarget := func(err error) (CSVRevision, error) {
+		next := rev.stoppedTarget(targetProofStop(err))
+		return next, save(next)
+	}
+	// A negative receipt closes this dispatch, not the command. Persist
+	// that fact before touching the body or starting another admission.
+	absent := func() (CSVRevision, error) {
+		rev.State, rev.Delivery = CSVPrepared, DeliveryPrepared
+		rev.DispatchOpen, rev.EarlierUnknown, rev.Continuation = false, false, nil
+		rev.answered()
+		rev.Attempts++
+		rev.Due = time.Time{}
+		return persist()
+	}
 	if rev.State == CSVUncertain && rev.ServiceWait && !rev.DispatchOpen && liveCSV(s.CSV) && rev.Reading != nil {
 		next, decision, obs, e := c.settle(ctx, i, sum, s, rev)
 		if e != nil {
@@ -2543,6 +2560,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			return persist()
 		}
 		var unverified *csvUnverifiableTerm
+		if rev.RefreshedBy != "" && rev.unsentMeanings() && (errors.Is(err, ErrProfile) || errors.Is(err, ErrTableAssessmentExpired) || errors.As(err, &unverified)) {
+			return stopTarget(err)
+		}
 		if errors.As(err, &unverified) && rev.Reading != nil && !rev.DispatchOpen && !rev.EarlierUnknown {
 			rev.refuse(CSVTermUnverifiable)
 			key := csvCommandKey([]any{CSVTermUnverifiable, s.ID, rev.CommandKey, unverified.term})
@@ -2567,15 +2587,21 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	}
 	// Just one fresh pin after the read-only checks, including on resume.
 	verifyErr := err
-	if err = c.checkCSV(ctx, i, s, sum); err != nil {
+	// A receipt for an uncertain refresh is authoritative even if the
+	// catalog has moved. A negative answer returns through PREPARED.
+	if rev.State == CSVUncertain && rev.RefreshedBy != "" {
+		err = c.csvAuthority(ctx, i, s)
+	} else {
+		err = c.checkCSV(ctx, i, s, sum)
+	}
+	if err != nil {
 		if liveCSV(s.CSV) {
 			err = propagationDelay(err)
 		}
 		// A changed pin invalidates the prepared basis. Only an unsent
 		// proposal can be replaced without an owner receipt.
-		if errors.Is(err, ErrTableAssessBindingStale) && rev.RefreshedBy != "" && rev.State == CSVPrepared {
-			rev.refuse(TableAssessBindingStale)
-			return persist()
+		if errors.Is(err, ErrTableAssessBindingStale) && rev.RefreshedBy != "" && rev.unsentMeanings() {
+			return stopTarget(err)
 		}
 		if errors.Is(err, ErrTableAssessBindingStale) && liveCSV(s.CSV) && rev.Reading != nil && rev.State == CSVPrepared && !rev.DispatchOpen && !rev.EarlierUnknown {
 			rev.refuse(TableAssessBindingStale)
@@ -2594,6 +2620,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return failure(err, orchestration.OwnerObservation{})
 	}
 	if verifyErr != nil {
+		if rev.RefreshedBy != "" && rev.unsentMeanings() && errors.Is(verifyErr, errCSVPublicationGone) {
+			return stopTarget(verifyErr)
+		}
 		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
 	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals() || liveCSV(s.CSV) && rev.Reading != nil, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: csvDispatchLease, Deadline: rev.Deadline(s)}
@@ -2639,6 +2668,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			if time.Now().Before(rev.ResendAt) {
 				return pause(proof)
 			}
+			if rev.MeaningOffers != nil {
+				return absent()
+			}
 		default:
 			if proof.Diagnosis() == ErrCapacity {
 				return pause(proof)
@@ -2660,6 +2692,31 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	now := time.Now().UTC()
 	if action == orchestration.Stop {
 		return pause(dispatch)
+	}
+	if rev.unsentMeanings() && liveCSV(s.CSV) {
+		if n, old := rev.expiringProof(d, items, now); old != nil {
+			err = c.renewDeliveryProof(ctx, i, sum, d, items[n], &rev, *old)
+			if err == nil {
+				return persist()
+			}
+			if ctx.Err() != nil {
+				return CSVRevision{}, ctx.Err()
+			}
+			// A negative verdict is a completed assessment, not an outage.
+			if errors.Is(err, errTargetIncompatible) {
+				if rev.RefreshedBy != "" {
+					return stopTarget(err)
+				}
+				err = ErrProfile
+			}
+			if decision := mandateDecision(err); decision.Action() == orchestration.Wait {
+				return pause(decision)
+			}
+			if rev.RefreshedBy != "" && !errors.Is(err, orchestration.ErrUnauthorized) && !errors.Is(err, ErrScope) {
+				return stopTarget(err)
+			}
+			return failure(err, orchestration.OwnerObservation{})
+		}
 	}
 	// A crash can also occur after the local admission ledger has recorded
 	// a response. Reopen that slot first. A recorded pre-effect rejection
@@ -2750,9 +2807,18 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				rev.Due = decision.Due()
 				return failure(e, found.Observation)
 			}
-			if rev.reconcile(s, found.Body) == nil {
+			e = rev.reconcile(s, found.Body)
+			if e == nil {
 				rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
 				return refused()
+			}
+			if rev.RefreshedBy != "" {
+				if result.AttemptState == "SUCCEEDED" {
+					// Never release a successful slot on a contradictory read.
+					rev.DispatchOpen = true
+				} else if errors.Is(e, ErrUnavailable) && previewObject(found.Body)["status"] == "UNKNOWN" && !time.Now().Before(rev.ResendAt) {
+					return absent()
+				}
 			}
 		}
 		if decision.CSVWait() == orchestration.CSVAdmission && decision.Uncertain() {

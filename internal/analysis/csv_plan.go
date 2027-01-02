@@ -81,6 +81,7 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
+	RenewedProofs            []csvProofRenewal              `json:",omitempty"`
 	TargetReuse              *targetReuseProgress           `json:",omitempty"`
 	MeaningTargets           *meaningTargets                `json:",omitempty"`
 	TargetOrigin             *CSVRevision                   `json:",omitempty"`
@@ -189,7 +190,24 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
-	if r.Closed() || !r.validOffers() || !next.validOffers() || r.MeaningOffersHash != next.MeaningOffersHash {
+	if r.Closed() || !r.validOffers() || !next.validOffers() {
+		return false
+	}
+	if r.unsentMeanings() {
+		if next.State == "CHANGES_REQUESTED" && r.RefreshedBy != "" && orchestration.ValidTargetStop(next.TargetStop) {
+			return r.TargetOrigin != nil && Digest(r.stoppedTarget(next.TargetStop)) == Digest(next)
+		}
+		if len(next.RenewedProofs) == len(r.RenewedProofs)+1 && next.State == CSVPrepared {
+			if err := r.replaceProof(next.RenewedProofs[len(r.RenewedProofs)]); err != nil || !unitHash.MatchString(next.RequestHash) || next.RequestHash == r.RequestHash {
+				return false
+			}
+			// Delivery recomputes this digest with the locked practice binding.
+			r.RequestHash = next.RequestHash
+			r.Serial++
+			return Digest(r) == Digest(next)
+		}
+	}
+	if !slices.Equal(r.RenewedProofs, next.RenewedProofs) || r.MeaningOffersHash != next.MeaningOffersHash {
 		return false
 	}
 	if r.State == "HELD" && next.State == CSVRefused {

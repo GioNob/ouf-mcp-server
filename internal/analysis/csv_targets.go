@@ -40,7 +40,9 @@ func (r *CSVRevision) readTargets(raw json.RawMessage, state string, version int
 		!ValidBatchHash(t.OriginBasisHash) || t.OriginRevision < 1 || t.OriginRevision > 2147483647 || len(t.Columns) < 1 || len(t.Columns) > 100 || json.Unmarshal(f["columns"], &columns) != nil {
 		return ErrProfile
 	}
-	if state != "CHANGES_REQUESTED" || r.MeaningOffers == nil || r.Reading == nil || r.Delivery != CSVReceived || t.OriginRevision != r.Revision || t.OriginBasisHash != strings.TrimPrefix(r.BasisHash, "sha256:") || t.RequestID == r.CommandKey {
+	// A stop after preparation already owns requestId. Only rereading
+	// exactly the saved request at the same version is allowed below.
+	if state != "CHANGES_REQUESTED" || r.MeaningOffers == nil || r.Reading == nil || r.Delivery != CSVReceived || t.OriginRevision != r.Revision || t.OriginBasisHash != strings.TrimPrefix(r.BasisHash, "sha256:") || t.RequestID == r.CommandKey && (r.MeaningTargets == nil || r.TargetStop == "") {
 		return ErrConflict
 	}
 	seen := map[int]bool{}

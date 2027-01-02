@@ -1,11 +1,15 @@
 package analysis
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -36,11 +40,253 @@ type targetWorkerStore struct {
 	BatchWorkerStore
 }
 
+func waitingTarget(t *testing.T, o *cardOwner) func() {
+	t.Helper()
+	o.recheck(previewObject(o.origin.Basis), nil)
+	o.attest(t, "CHANGES_REQUESTED")
+	m := o.page["meaningRefresh"].(map[string]any)
+	o.alternateKey = "urn:test:requested"
+	term := PublishedMatch{SemanticID: o.alternateKey, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: o.serve()}
+	o.active[term.SemanticID] = term
+	o.page["meaningTargets"] = csvObject{"contract": "ouf.csv.meaning-targets.v1", "requestId": uuid.NewString(), "originRevision": 2, "originBasisHash": strings.TrimPrefix(m["basisHash"].(string), "sha256:"), "publicationSetId": term.PublicationSetID, "columns": []csvObject{{"ordinal": 2, "semanticId": term.SemanticID, "semanticVersion": term.SemanticVersion, "revisionId": term.RevisionID}}}
+	if _, err := o.step(nil); err != nil {
+		t.Fatal(err)
+	}
+	sum, _ := o.c.Manifest.Checksum()
+	return func() {
+		t.Helper()
+		o.store.restart(t)
+		if _, err := o.c.followTargets(o.ctx, o.i, sum, o.store.draft, o.store.items, *o.store.rev); err != nil {
+			t.Fatal(err, o.store.rev.State)
+		}
+	}
+}
+
+func TestTargetProofExpiry(t *testing.T) {
+	for _, mode := range []string{"before", "prepared", "near", "incompatible", "gone", "catalog", "unknown", "received", "pending", "running", "outage"} {
+		t.Run(mode, func(t *testing.T) {
+			o := newCardOwner(t, false)
+			step := waitingTarget(t, o)
+			step()
+			if mode == "before" {
+				o.store.rev.TargetFits[0].Candidate.ExpiresAt = time.Now().Add(-time.Hour)
+			}
+			step()
+			r := o.store.rev
+			if r.State != CSVPrepared {
+				t.Fatal("not prepared", r.State, r.TargetStop)
+			}
+			key, hash := r.CommandKey, r.RequestHash
+			initial := *r
+			old := offeredProofs(*r, 2)[o.alternateKey]
+			bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
+			send := bridge.execute
+			if mode == "running" || mode == "outage" {
+				ledger := &faultyLedger{tableAdoptionBridge: bridge}
+				o.c.Service.Admission = ledger
+				bridge.execute = func(q orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+					if q.RowOperation == orchestration.RowPropose {
+						if mode == "running" {
+							ledger.reconcile = lostCommit{}
+						}
+						return orchestration.GatewayResponse{Status: 503, RetryAfter: "3600"}, nil
+					}
+					return send(q)
+				}
+				step()
+				ledger.reconcile = nil
+				r = o.store.rev
+				if r.State != CSVUncertain || mode == "running" && !r.DispatchOpen || mode == "outage" && time.Until(r.Due) < 3599*time.Second {
+					t.Fatal("lost dispatch", r.State, r.DispatchOpen, r.Due)
+				}
+				r.Due, r.ResendAt = time.Time{}, time.Time{}
+			}
+			if mode == "catalog" {
+				o.publish()
+			}
+			if mode != "before" {
+				for n, fit := range o.store.draft.RowClass.Pipeline.Columns[2].Fits {
+					if fit.Requested {
+						expiry := time.Now().Add(-24 * time.Hour)
+						if mode == "near" {
+							expiry = time.Now().Add(PracticeTimeout / 2)
+						}
+						o.store.draft.RowClass.Pipeline.Columns[2].Fits[n].Candidate.ExpiresAt = expiry
+					}
+				}
+			}
+			uncertain := mode == "received" || mode == "unknown" || mode == "pending"
+			if uncertain {
+				r.State, r.Delivery, r.Dispatches = CSVUncertain, DeliveryUncertain, 1
+			}
+			reads, assessments := 0, 0
+			bridge.execute = func(q orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				args := previewObject(q.Arguments)
+				switch {
+				case q.RowOperation == orchestration.RowReconcile:
+					if args["commandKey"] != key || args["requestHash"] != hash {
+						t.Fatal("reconciled another command")
+					}
+					reads++
+					if mode == "received" {
+						return liveResponse(csvObject{"status": "SUCCEEDED", "requestHash": hash, "practiceRef": o.pin["practiceRef"], "version": r.OwnerVersion + 1, "state": "VERIFYING"}), nil
+					}
+					if mode == "pending" {
+						return liveResponse(csvObject{"status": "PENDING", "requestHash": hash}), nil
+					}
+					return liveResponse(csvObject{"status": "UNKNOWN", "requestHash": hash}), nil
+				case q.CapabilityID == "ouf.semantic.discovery.assess":
+					assessments++
+					if uncertain && reads == 0 || args["previousProof"] != nil {
+						t.Fatal("renewal without reconciliation or with old receipt")
+					}
+					if mode == "incompatible" {
+						return liveResponse(csvObject{"verdict": "INCOMPATIBLE", "reasonCodes": []string{"RANGE_MISMATCH"}}), nil
+					}
+					if mode == "gone" {
+						return semanticProblem(404, "SEM_ASSESS_PUBLISHED_TERM_NOT_FOUND"), nil
+					}
+				case q.RowOperation == orchestration.RowPropose:
+					if args["targetStop"] != nil {
+						if args["commandKey"] != key || args["targetStop"] != o.store.rev.TargetStop {
+							t.Fatal("wrong stop")
+						}
+						return liveResponse(csvObject{"state": "TARGET_STOPPED", "targetStop": args["targetStop"], "owner": "HUMAN_THS", "requestId": key, "replacementChallengeId": uuid.NewString()}), nil
+					}
+					h, err := mutationHash("PROPOSE", args)
+					if err != nil || h != o.store.rev.RequestHash || args["commandKey"] != key || o.store.rev.Revision != 3 {
+						t.Fatal("changed identity or wrong digest")
+					}
+				}
+				return send(q)
+			}
+			for range 6 {
+				step()
+				r = o.store.rev
+				if r.TargetStop != "" || r.State != CSVPrepared && r.State != CSVUncertain || mode == "pending" {
+					break
+				}
+				r.Due = time.Time{}
+			}
+			switch mode {
+			case "incompatible", "gone", "catalog":
+				want := "CATALOG_CHANGED"
+				if mode == "incompatible" {
+					want = "INCOMPATIBLE"
+				}
+				if r.TargetStop != want || !r.followCard() || o.proposals != 1 || assessments > 1 {
+					t.Fatal("lost stop", r.State, r.TargetStop, assessments)
+				}
+				step()
+				if o.store.rev.TargetReplacement == "" {
+					t.Fatal("stop not delivered")
+				}
+			case "received", "pending":
+				if reads != 1 || assessments != 0 || o.proposals != 1 || hash != r.RequestHash || mode == "received" && r.State != "VERIFYING" || mode == "pending" && r.State != CSVUncertain {
+					t.Fatal("lost original", r.State, reads, assessments)
+				}
+			default:
+				if assessments != 1 || r.State != "VERIFYING" || o.proposals != 2 || hash == r.RequestHash || old == "" || offeredProofs(*r, 2)[o.alternateKey] == old || (mode == "outage" || mode == "running") && (reads != 1 || r.Dispatches != 2) {
+					t.Fatal("not renewed", r.State, r.Reasons, r.TargetStop, assessments, reads, o.proposals)
+				}
+				for n, col := range initial.MeaningOffers.Columns {
+					for k, option := range col.Options {
+						if carriedMeaning(option) != carriedMeaning(r.MeaningOffers.Columns[n].Options[k]) {
+							t.Fatal("changed the person's choice", n, k)
+						}
+					}
+				}
+				if mode == "prepared" {
+					renewed := initial
+					if err := renewed.replaceProof(r.RenewedProofs[0]); err != nil {
+						t.Fatal(err)
+					}
+					renewed.Serial++
+					renewed.RequestHash = r.RequestHash
+					if !initial.CanAdvance(renewed) {
+						t.Fatal("unsent renewal rejected")
+					}
+					bad := renewed
+					bad.CommandKey = uuid.NewString()
+					if initial.CanAdvance(bad) {
+						t.Fatal("command key changed")
+					}
+					initial.State, initial.Delivery = CSVUncertain, DeliveryUncertain
+					if initial.CanAdvance(renewed) {
+						t.Fatal("rewrote uncertain delivery")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestTargetWideRenewal(t *testing.T) {
+	synctest.Test(t, testTargetWideRenewal)
+}
+
+func testTargetWideRenewal(t *testing.T) {
+	w := linkedWorld{root: "urn:geo:Office", key: "urn:geo:key"}
+	for n := range 59 {
+		property := fmt.Sprintf("urn:geo:p%d", n)
+		w.columns = append(w.columns, linkedColumn{fmt.Sprintf("field%d", n), addressLink, addressClass, []string{property}, []string{property}})
+	}
+	run := newLinkedRun(t, w, true)
+	run.cmd.Reading.Nodes, run.cmd.Reading.Fields = nil, nil
+	o := startCard(t, run, false, nil)
+	step := waitingTarget(t, o)
+	s := &o.store.draft.Start
+	s.Mandate.Binding = testCSVActiveBinding(s.Mandate, s.ID, time.Now().Add(48*time.Hour))
+	o.ctx = WithBatchMandateGateway(t.Context(), tableReviewMandateCheck{view: s.Mandate.BoundView(), onRead: func() {}})
+	step()
+	step()
+	time.Sleep(24 * time.Hour)
+	o.paths = nil
+	bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
+	send := bridge.execute
+	limited := false
+	bridge.execute = func(q orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if q.CapabilityID == "ouf.semantic.discovery.assess" && len(o.paths) == 30 && !limited {
+			limited = true
+			return orchestration.GatewayResponse{Status: 429, RetryAfter: "120", Problem: &orchestration.Problem{Status: 429, Code: "RATE_LIMITED"}}, nil
+		}
+		return send(q)
+	}
+	for range 65 {
+		before := len(o.paths)
+		step()
+		if len(o.paths) > before+1 {
+			t.Fatal("multiple assessments per turn")
+		}
+		if o.store.rev.State != CSVPrepared {
+			break
+		}
+		if limited && len(o.paths) == 30 {
+			if time.Until(o.store.rev.Due) < 120*time.Second {
+				t.Fatal("lost Retry-After")
+			}
+			time.Sleep(time.Until(o.store.rev.Due))
+			continue
+		}
+		time.Sleep(time.Minute)
+	}
+	// 60 original destinations and the requested alternative.
+	if !limited || len(o.paths) != 61 || o.proposals != 2 || o.store.rev.State != "VERIFYING" {
+		t.Fatal(o.store.rev.State, len(o.paths), o.proposals)
+	}
+}
+
 func TestTargetWorkerDelivery(t *testing.T) {
 	for _, mode := range []string{"current", "successor", "selective", "local", "alternative", "local-new", "local-restart", "wrong", "expired", "missing-target", "multi"} {
 		t.Run(mode, func(t *testing.T) {
-			refusal := mode == "wrong" || mode == "expired" || mode == "missing-target"
-			multi := strings.HasPrefix(mode, "local-") || refusal || mode == "multi"
+			refusal := mode == "wrong" || mode == "missing-target"
+			multi := strings.HasPrefix(mode, "local-") || refusal || mode == "multi" || mode == "expired"
+			var log bytes.Buffer
+			if refusal {
+				before := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+				defer slog.SetDefault(before)
+			}
 			renew := mode == "successor" || mode == "selective" || multi
 			var o *cardOwner
 			if mode == "local" || multi && mode != "multi" {
@@ -128,7 +374,7 @@ func TestTargetWorkerDelivery(t *testing.T) {
 				if multi && chosen == "" && w.Store.(*targetRenewStore).moved {
 					chosen = twoOpenMeanings(t, o)
 				}
-				if multi && o.store.rev.State == CSVPrepared {
+				if multi && !prepared && o.store.rev.State == CSVPrepared {
 					prepared = true
 					v := &o.store.items[1].Disposition
 					switch mode {
@@ -147,8 +393,8 @@ func TestTargetWorkerDelivery(t *testing.T) {
 				}
 				if refusal {
 					if o.store.rev.State == CSVRefused {
-						if !prepared || o.proposals != 1 || o.store.rev.followCard() || !slices.Equal(o.store.rev.Reasons, []string{CSVTermUnverifiable}) {
-							t.Fatal("invalid refusal", o.store.rev.Reasons)
+						if !prepared || o.proposals != 1 || o.store.rev.followCard() || !slices.Equal(o.store.rev.Reasons, []string{CSVTermUnverifiable}) || !strings.Contains(log.String(), "cause="+ErrProfile.Error()) || strings.Contains(log.String(), chosen) {
+							t.Fatal("invalid refusal", o.store.rev.Reasons, log.String())
 						}
 						return
 					}
@@ -173,7 +419,11 @@ func TestTargetWorkerDelivery(t *testing.T) {
 			if multi && (!prepared || !checked || !targetChecked || probes == 0 || refusal) {
 				t.Fatal("missing verification", prepared, checked, targetChecked, probes, got.State)
 			}
-			if !multi && probes != map[string]int{"current": 0, "local": 0, "alternative": 0, "successor": 2, "selective": len(o.store.items)}[mode] || o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
+			wantPaths := 1
+			if mode == "expired" {
+				wantPaths++
+			}
+			if !multi && probes != map[string]int{"current": 0, "local": 0, "alternative": 0, "successor": 2, "selective": len(o.store.items)}[mode] || o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != wantPaths || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
 				t.Fatalf("delivery: %d %s %d %d probes=%d", o.proposals, got.State, got.Revision, len(o.paths), probes)
 			}
 			carried := *got
@@ -724,6 +974,7 @@ func TestFirstPreparedMeaningRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.store.rev, o.store.draft = &rev, d
+	o.store.items[1].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Hour)
 	o.store.restart(t)
 	bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
 	send := bridge.execute
@@ -736,6 +987,10 @@ func TestFirstPreparedMeaningRestart(t *testing.T) {
 	}
 	before := o.proposals
 	got, err := o.step(nil)
+	if err != nil || got.State != CSVPrepared || got.RequestHash == rev.RequestHash || got.CommandKey != rev.CommandKey || o.proposals != before {
+		t.Fatal("ordinary renewal", err, got.State)
+	}
+	got, err = o.step(nil)
 	if err != nil || got.State != "VERIFYING" || o.proposals != before+1 || !checked {
 		t.Fatal(err, got.State, o.proposals, checked)
 	}

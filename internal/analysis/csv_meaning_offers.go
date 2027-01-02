@@ -574,7 +574,7 @@ func (d TableDraft) deliveryMeanings(items []TableReviewItem, rev CSVRevision, f
 			return nil, ErrProfile
 		}
 		// SaveCSV keeps the requested FITs on the draft, outside TargetOrigin.
-		// Reuse installTargets to check their revision, binding and expiry.
+		// Reuse installTargets to check their revision and binding.
 		origin := *prev
 		origin.TargetFits = nil
 		for k, col := range origin.MeaningTargets.Columns {
@@ -604,7 +604,6 @@ func (d TableDraft) deliveryMeanings(items []TableReviewItem, rev CSVRevision, f
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	for n, leaf := range frozen.Plan.Leaves {
 		if leaf.Action != "INCLUDE" {
 			continue
@@ -612,9 +611,6 @@ func (d TableDraft) deliveryMeanings(items []TableReviewItem, rev CSVRevision, f
 		option, ok := plan.selected[n]
 		if !ok || Digest(previewObject(option.Leaf)["target"]) != Digest(leaf.Target) {
 			return nil, ErrProfile
-		}
-		if c := plan.items[n].Disposition.Preferred; leaf.Target["role"] != "LOCAL_KEY" && c != nil && !now.Before(c.ExpiresAt) {
-			return nil, ErrTableAssessmentExpired
 		}
 	}
 	return plan.items, nil

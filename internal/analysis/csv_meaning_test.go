@@ -48,7 +48,7 @@ func TestCSVMeaningExpired(t *testing.T) {
 
 func requireMeaningDelivery(t *testing.T, r *linkedRun, count int) {
 	t.Helper()
-	for range 15 {
+	for range len(r.store.items) + 15 {
 		step, err := r.step(nil)
 		if err != nil {
 			t.Fatal(err, step.State)

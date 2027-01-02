@@ -193,7 +193,8 @@ func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum s
 		if time.Now().Before(rev.ResendAt) {
 			return rev, later, obs, nil // The answer may still arrive, see csv_receipt.go.
 		}
-	} else if result.Observation.Status != 409 {
+	} else if result.Observation.Status != 409 || rev.MeaningOffers != nil {
+		// A conflict cannot authorize changing the evidence under this key.
 		return rev, wait, result.Observation, err
 	}
 	// No receipt proves the delivery. The practice tells whether the command
@@ -249,6 +250,9 @@ func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum s
 		}
 		if free {
 			rev.State, rev.Delivery, rev.EarlierUnknown = CSVPrepared, DeliveryPrepared, false
+			if rev.RefreshedBy != "" {
+				rev.Continuation = nil
+			}
 			rev.answered()
 			return rev, later, obs, nil
 		}

@@ -103,12 +103,19 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.proofRecheckKey": `CSVRevision`,
 	"analysis.CSVRevision.RecheckProofs":   `CSVRevision DecideAttempt Due*2 TableDraft`,
 	"analysis.CSVRevision.StaleProof":      `CSVRevision`,
-	"analysis.CSVTerms.StaleAgain":         `Due`,
-	"analysis.CSVTerms.assessmentOf":       `TableDraft`,
-	"analysis.CSVTerms.installFits":        `TableDraft`,
-	"analysis.CSVTerms.renewFit":           `AssessTableTarget TableDraft`,
-	"analysis.CSVTerms.renewFits":          `TableDraft`,
-	"analysis.serviceFault":                `Action Code Decision`,
+	// TestTargetProofExpiry and TestTargetWideRenewal. The existing Semantic
+	// assessment renews one destination on a fenced, unsent command.
+	"analysis.CSVRevision.unsentMeanings":     `CSVRevision`,
+	"analysis.CSVRevision.expiringProof":      `CSVRevision TableDraft`,
+	"analysis.Coordinator.renewDeliveryProof": `BatchMandateError CSVRevision DecideAttempt SavedDue TableDraft`,
+	"analysis.CSVRevision.replaceProof":       `CSVRevision Due`,
+	"analysis.CSVRevision.stoppedTarget":      `CSVRevision*2 Due`,
+	"analysis.CSVTerms.StaleAgain":            `Due`,
+	"analysis.CSVTerms.assessmentOf":          `TableDraft`,
+	"analysis.CSVTerms.installFits":           `TableDraft`,
+	"analysis.CSVTerms.renewFit":              `AssessTableTarget TableDraft`,
+	"analysis.CSVTerms.renewFits":             `TableDraft`,
+	"analysis.serviceFault":                   `Action Code Decision`,
 	// Due is the moment of the stop: a failed check of our own opens again after a fixed pause. column_retry_test.go.
 	"analysis.CSVMeaningRetry.reopen":    `BatchStart Due`,
 	"analysis.CSVRevision.sameAgain":     `CSVRevision`,
@@ -777,7 +784,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
 	"analysis.CSVRevision.isolateSummary": "CSVRevision",
-	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVObserve CSVRevision*12 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SaveCSV*10 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*3 ownerDecision`,
+	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVObserve CSVRevision*12 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SafeError SaveCSV*10 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*3 ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,
@@ -812,7 +819,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewReplacement": `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision Due`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*30 Code DecideAttempt*5 Decision Diagnosis*7 Due*6 Observation*10 OwnerObservation*5 Result State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*5 BatchMandateError CSVRevision*33 Code DecideAttempt*5 Decision Diagnosis*7 Due*7 Observation*10 OwnerObservation*6 Result State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvAuthority csvCall*2 mandateDecision ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.
