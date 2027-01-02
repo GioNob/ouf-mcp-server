@@ -184,8 +184,8 @@ func (s *workflowServer) recoverAnalysis(ctx context.Context, c analysis.Coordin
 			body["confirmation"] = nextstep.Object{"analysisId": id, "confirmUntil": until, "commandKey": s.stopKey(ctx, w, until)}
 			break
 		}
-		// The next-step contract permits at most five alternatives.
-		if len(items) == 5 {
+		// The next-step contract permits four choices. A fifth is only for the source API.
+		if len(items) == 4 {
 			if n < len(page.Items)-1 || page.Truncated {
 				body["nextAfterAnalysisId"] = w.ID
 			}

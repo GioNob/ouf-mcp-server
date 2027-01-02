@@ -819,7 +819,7 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			// Name the arguments to correct, keeping the rule's ways to recover them.
 			corrected := Correction(code, c.ToolName, problems)
 			alts, _ := next["alternatives"].([]Object)
-			corrected["alternatives"] = append(corrected["alternatives"].([]Object), alts[:min(len(alts), 4)]...)
+			corrected["alternatives"] = append(corrected["alternatives"].([]Object), alts[:min(len(alts), 3)]...)
 			return corrected
 		}
 		return next

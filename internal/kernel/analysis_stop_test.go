@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,9 +25,15 @@ type recoveryFixture struct {
 	calls, reads               int
 	finished, deliver, missing bool
 	second                     *analysis.BatchStart
+	many                       []analysis.BatchStart
 }
 
 func (f *recoveryFixture) RecoveryWork(_ context.Context, scope analysis.Scope, sum, ref, id string) (analysis.RecoveryWork, error) {
+	for _, start := range f.many {
+		if f.scope == scope && (id == start.ID || ref == start.Mandate.Ref) {
+			return analysis.RecoveryWork{BatchStart: start, Progress: "Bozza"}, nil
+		}
+	}
 	if f.scope == scope && f.second != nil && (id == f.second.ID || ref == f.second.Mandate.Ref) {
 		return analysis.RecoveryWork{BatchStart: *f.second, Progress: "Apertura"}, nil
 	}
@@ -51,6 +58,18 @@ func (g recoveryTestGateway) Mine(_ context.Context, b string, c analysis.MineCu
 	}
 	if f.missing {
 		return analysis.MinePage{Items: []analysis.MineItem{}}, nil
+	}
+	if f.many != nil {
+		p := analysis.MinePage{Items: []analysis.MineItem{}}
+		found := c.After == ""
+		for _, start := range f.many {
+			v := start.Mandate.BoundView()
+			if found {
+				p.Items = append(p.Items, analysis.MineItem{ID: v.Ref, Generation: v.Generation, Version: v.Version, AssetID: start.Profile.AssetID, ProfileID: start.Profile.ProfileID, ExpiresAtMs: v.ExpiresAtMs})
+			}
+			found = found || v.Ref == c.After
+		}
+		return p, nil
 	}
 	v := f.start.Mandate.BoundView()
 	p := analysis.MinePage{Items: []analysis.MineItem{{ID: v.Ref, Generation: v.Generation, Version: v.Version, AssetID: f.start.Profile.AssetID, ProfileID: f.start.Profile.ProfileID, ExpiresAtMs: v.ExpiresAtMs}}}
@@ -85,6 +104,55 @@ func (g recoveryTestGateway) Read(_ context.Context, k analysis.BatchMandateKey)
 	v.Version++
 	v.State = "REVOKED"
 	return v, nil
+}
+
+// Every number of open analyses must be listed. Five on the last page broke the
+// next-step contract, which reserves a fifth alternative for the source API.
+func TestMineListsAnyNumber(t *testing.T) {
+	epochSettings(t)
+	j := newJourney(t, "tutti", 1)
+	f := &recoveryFixture{journeyStore: j.store}
+	j.svc.Admission = f
+	h, err := NewGovernedHTTPHandlerWithFilePicker(slog.New(slog.NewTextHandler(io.Discard, nil)), j.svc, "https://picker.invalid/trusted-human/managed-files/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted := strings.Join(j.scopes, " ")
+	handler := governedTestHandler(h, j.scope, granted, mandateTestIngress(t, recoveryTestGateway{&mandateTestIssuer{}, f}, j.scope, granted, true), func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(analysis.RecoveryHeader, "Bearer fixture")
+			next.ServeHTTP(w, r)
+		})
+	})
+	session := connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{handler}})
+	defer session.Close()
+	defer func() { journeyFile = "" }()
+	for n := 1; n <= 11; n++ {
+		journeyFile = fmt.Sprintf("11111111-1111-4111-8111-%012d", n)
+		f.many = append(f.many, newJourney(t, "tutti", 1).store.start)
+		seen := map[string]bool{}
+		args := map[string]any{"view": "MINE"}
+		for pages := 0; ; pages++ {
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.read", Arguments: args})
+			if err != nil || pages > n {
+				t.Fatal(n, pages, err)
+			}
+			body := ownerObject(res)
+			if res.IsError || body["outcome"] != "LIST" && body["outcome"] != "MORE" {
+				t.Fatalf("%d open analyses, page %d: %v", n, pages, body)
+			}
+			for _, item := range body["items"].([]any) {
+				seen[item.(map[string]any)["analysisId"].(string)] = true
+			}
+			if body["outcome"] == "LIST" {
+				break
+			}
+			args = body["next"].(map[string]any)["arguments"].(map[string]any)
+		}
+		if len(seen) != n {
+			t.Fatalf("%d open analyses, %d listed", n, len(seen))
+		}
+	}
 }
 
 func TestNewChatAnalysisStop(t *testing.T) {
