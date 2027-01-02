@@ -1,0 +1,49 @@
+{
+  "analysisId" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "basisHash" : "sha256:f8f56b1cd29c80e02b4197b0fc46bb97bae15bf888b290c324b3591a3871ae37",
+  "challengeStatus" : "NONE",
+  "codelistSummaries" : [ {
+    "contract" : "ouf.codelist.summary.v3",
+    "field" : "titolo",
+    "schemeIri" : "urn:ouf:test:s",
+    "status" : "VERIFIED"
+  } ],
+  "evidenceVerified" : true,
+  "next" : {
+    "action" : "CALL_TOOL",
+    "arguments" : {
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "prisma-csv"
+    },
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_READ_PRACTICE",
+    "tool" : "source.onboarding.read",
+    "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+  },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:576ed35e076b50ea1b5315fc8f6b60baa2460f7360a1842abc1f381a39d02022",
+  "receiptRef" : "1e11b989-ba2f-3e16-9cda-d604bf3de90b",
+  "resume" : {
+    "action" : "CALL_TOOL",
+    "arguments" : {
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "prisma-csv"
+    },
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_READ_PRACTICE",
+    "tool" : "source.onboarding.read",
+    "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+  },
+  "revision" : 2,
+  "sourceId" : "prisma-csv",
+  "state" : "PASS",
+  "terminal" : false,
+  "verifiedCatalog" : {
+    "hash" : "sha256:799fa903e029862c209fa3c1176fdf958c20789e766777dc930998d597794628",
+    "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+    "version" : "prisma-2"
+  },
+  "verifiedReceiptRef" : "1e11b989-ba2f-3e16-9cda-d604bf3de90b",
+  "version" : 3
+}

@@ -1,0 +1,198 @@
+{
+  "read": {
+    "contract": "ouf.row-model.v2",
+    "view": "MEANING_METADATA_V2",
+    "analysisId": "00000000-0000-4000-8000-000000000003",
+    "batchId": "b116198c72b68f9341ae7521951ea1e7c9cc05c62c3675142ba057bb9c65fdae",
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "unitProfileRef": {
+      "profileId": "00000000-0000-4000-8000-000000000005",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:6222c1175a5941de44982392edfe8304b490f07cfe6b5721aa90b21076bb8cb1"
+    },
+    "revision": 2,
+    "ordinal": 1
+  },
+  "metadata": {
+    "contract": "MeaningMetadataV2",
+    "state": "ALLOWED",
+    "tenant": "t1",
+    "sourceId": "csv-00000000-0000-4000-8000-000000000001",
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "assetId": "00000000-0000-4000-8000-000000000004",
+    "unitProfileRef": {
+      "profileId": "00000000-0000-4000-8000-000000000005",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:6222c1175a5941de44982392edfe8304b490f07cfe6b5721aa90b21076bb8cb1"
+    },
+    "revision": 2,
+    "ordinal": 1,
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "classificationGeneration": 3,
+    "policyVersion": "CSV_DISCOVERY_POLICY_V2",
+    "lexiconVersion": "2026-12-01",
+    "field": "APPROVED_LEXICON_TERM",
+    "meaningTerms": [
+      "colore"
+    ],
+    "classTerms": [
+      "oggetto"
+    ],
+    "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202"
+  },
+  "classification": {
+    "contract": "MeaningMetadataV2",
+    "state": "WAIT_CLASSIFICATION",
+    "reasonCode": "PROFILE_CLASSIFICATION_PENDING",
+    "retryAfterSeconds": 15
+  },
+  "human": {
+    "contract": "MeaningMetadataV2",
+    "state": "WAIT_HUMAN",
+    "reasonCode": "NO_APPROVED_MEANING"
+  },
+  "local": {
+    "contract": "MeaningMetadataV2",
+    "state": "LOCAL_ONLY",
+    "reasonCode": "COLUMN_RESTRICTED"
+  },
+  "request": {
+    "requestedArtifactType": "PROPERTY",
+    "intent": "colore",
+    "preferredLanguages": [
+      "it"
+    ],
+    "idempotencyKey": "batch:72ea0851f5368a189acfa2830298b7d080cc560abb3dbdef12951013e86c2f8d",
+    "meaningTerms": [
+      "colore"
+    ],
+    "classTerms": [
+      "oggetto"
+    ],
+    "meaningEvidence": {
+      "contract": "MeaningEvidenceV2",
+      "practiceRef": "00000000-0000-4000-8000-000000000002",
+      "revision": 2,
+      "ordinal": 1,
+      "operationId": "00000000-0000-4000-8000-000000000010",
+      "classificationGeneration": 3,
+      "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202"
+    }
+  },
+  "config": {
+    "challengeId": "00000000-0000-4000-8000-000000000006",
+    "revision": 2,
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "expectedVersion": 7
+  },
+  "delivery": {
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "analysisId": "00000000-0000-4000-8000-000000000003",
+    "batchId": "b116198c72b68f9341ae7521951ea1e7c9cc05c62c3675142ba057bb9c65fdae",
+    "expectedVersion": 7,
+    "commandKey": "00000000-0000-4000-8000-000000000050",
+    "discoveryUpdate": {
+      "contract": "ouf.csv.discovery-update.v1",
+      "operationId": "00000000-0000-4000-8000-000000000010",
+      "revision": 2,
+      "challengeId": "00000000-0000-4000-8000-000000000006",
+      "configurationHash": "sha256:18b4b2d354f169bf6eff80efee2fd984bca404a3d7d059f6e597c1231029059b",
+      "publicationSetId": "00000000-0000-4000-8000-000000000042",
+      "ordinal": 1,
+      "classificationGeneration": 3,
+      "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202",
+      "sequence": 4,
+      "state": "CANDIDATE_AVAILABLE",
+      "offer": {
+        "requestId": "00000000-0000-4000-8000-000000000032",
+        "candidateId": "00000000-0000-4000-8000-000000000036",
+        "providerId": "catalog-a",
+        "semanticId": "https://v.invalid/ns/colore",
+        "assessRef": "00000000-0000-4000-8000-000000000040",
+        "bindingHash": "cb094fd5962a6315196e5ceb5c9ec0b54060e14fc1e2e406fb6d33edd6217105",
+        "expiresAt": "2026-12-30T10:20:00Z",
+        "published": null
+      }
+    }
+  },
+  "recorded": {
+    "contract": "ouf.csv.discovery-update.v1",
+    "state": "RECORDED",
+    "commandKey": "00000000-0000-4000-8000-000000000050",
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "offerId": "00000000-0000-4000-8000-000000000051",
+    "sequence": 4,
+    "discoveryVersion": 12,
+    "practiceVersion": 7,
+    "revision": 2
+  },
+  "noMatch": {
+    "contract": "ouf.csv.discovery-update.v1",
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "revision": 2,
+    "challengeId": "00000000-0000-4000-8000-000000000006",
+    "configurationHash": "sha256:18b4b2d354f169bf6eff80efee2fd984bca404a3d7d059f6e597c1231029059b",
+    "publicationSetId": "00000000-0000-4000-8000-000000000042",
+    "ordinal": 1,
+    "classificationGeneration": 3,
+    "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202",
+    "sequence": 5,
+    "state": "NO_MATCH",
+    "reasonCode": "SEARCH_COMPLETE"
+  },
+  "reconcile": {
+    "batchId": "b116198c72b68f9341ae7521951ea1e7c9cc05c62c3675142ba057bb9c65fdae",
+    "analysisId": "00000000-0000-4000-8000-000000000003",
+    "operation": "PROPOSE",
+    "commandKey": "00000000-0000-4000-8000-000000000050",
+    "requestHash": "sha256:25a6875b5c9a5086ead4cb5876d4501b7bc9c09f3faf9f7ecceb9e3e3bac7d2f",
+    "practiceRef": "00000000-0000-4000-8000-000000000002"
+  },
+  "batchBasis": [
+    "CSV_EXTERNAL_DISCOVERY_V2",
+    "00000000-0000-4000-8000-000000000003"
+  ],
+  "originBasis": {
+    "revision": 2,
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "catalog": {
+      "version": "1",
+      "publicationSetId": "00000000-0000-4000-8000-000000000042",
+      "members": [
+        {
+          "semanticId": "https://v.invalid/ns/Oggetto",
+          "revisionId": "00000000-0000-4000-8000-000000000041"
+        }
+      ]
+    }
+  },
+  "targets": {
+    "contract": "ouf.csv.meaning-targets.v1",
+    "requestId": "00000000-0000-4000-8000-000000000053",
+    "originRevision": 2,
+    "originBasisHash": "61383e3535e22f6135fc75c0b4b2e55968c3b29f48eec47bcc3fe416a32dcc12",
+    "publicationSetId": "00000000-0000-4000-8000-000000000055",
+    "columns": [
+      {
+        "ordinal": 1,
+        "semanticId": "https://v.invalid/ns/colore",
+        "semanticVersion": "1.0.0",
+        "revisionId": "00000000-0000-4000-8000-000000000056"
+      }
+    ]
+  },
+  "unknown": {
+    "contract": "ouf.csv.discovery-update.v1",
+    "state": "UNKNOWN",
+    "commandKey": "00000000-0000-4000-8000-000000000050",
+    "requestHash": "sha256:25a6875b5c9a5086ead4cb5876d4501b7bc9c09f3faf9f7ecceb9e3e3bac7d2f"
+  },
+  "waiting": {
+    "status": "WAITING",
+    "code": "MEANING_VERIFICATION_UNAVAILABLE",
+    "retryable": true,
+    "retryAfterSeconds": 60
+  }
+}

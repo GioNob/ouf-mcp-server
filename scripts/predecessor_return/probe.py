@@ -22,6 +22,10 @@ IDENTITY = {
 }
 
 
+class NotReady(RuntimeError):
+    """The server answers, but its own startup checks have not passed yet."""
+
+
 def request(port, path, data=None, headers=None, expected=200):
     conn = HTTPConnection("127.0.0.1", port, timeout=5)
     try:
@@ -29,6 +33,8 @@ def request(port, path, data=None, headers=None, expected=200):
         conn.request("POST" if body is not None else "GET", path, body=body,
                      headers={"Content-Type": "application/json", **(headers or {})})
         response = conn.getresponse()
+        if path == "/health/ready" and response.status == 503:
+            raise NotReady(f"{path}: expected {expected}, received 503")
         if response.status != expected:
             raise RuntimeError(f"{path}: expected {expected}, received {response.status}")
         return json.load(response) if expected == 200 else None
@@ -44,7 +50,7 @@ def wait_ready(owner):
             else:
                 request(8080, "/health/ready", expected=204)
             return
-        except ConnectionRefusedError:
+        except (ConnectionRefusedError, NotReady):
             if attempt == 29:
                 raise
             time.sleep(1)
@@ -112,11 +118,25 @@ def read_analysis(analysis_id):
     return refused, payload
 
 
+def compatible(candidate, predecessor, projection):
+    contract = Path(__file__).resolve().parent.parent.parent / "contracts/ouf-next-step-v1.json"
+    observation = json.loads(contract.read_text(encoding="utf-8"))["x-ouf-analysis-observation"]
+    additions = observation["x-ouf-d080-additive-fields"][projection]
+    return candidate == {**additions, **predecessor} == {**predecessor, **additions}
+
+
 def verify_analysis(written_by, read_by):
     saved = json.loads(Path(f"/tmp/{written_by}.json").read_text())
     refused, view = read_analysis(saved["view"]["analysisId"])
     assert not refused, f"{read_by} refused {written_by} legacy analysis: {view}"
-    assert view == saved["view"], f"changed {written_by} legacy analysis on {read_by}"
+    original = saved["view"]
+    if read_by == "candidate":
+        matches = compatible(view, original, "legacyView")
+    elif saved.get("viewWriter", written_by) == "candidate":
+        matches = compatible(original, view, "legacyView")
+    else:
+        matches = view == original
+    assert matches, f"changed {written_by} legacy analysis on {read_by}"
     return saved
 
 
@@ -189,7 +209,9 @@ def verify_batch_return(compatibility):
         head = batch_payload(read)
         assert head["analysisId"] == analysis_id and head["mode"] == "BATCH_V1"
         assert head["revision"] == saved["receipt"]["revision"] and head["counts"]["total"] == 2
-        assert not decision.get("isError") and batch_payload(decision) == saved["receipt"], decision
+        assert not decision.get("isError") and compatible(
+            saved["receipt"], batch_payload(decision), "batchDecisionReceipt"
+        ), decision
         changed = {**command, "decisions": [{"ordinal": 0, "action": "EXCLUDE", "reason": "changed intent"}]}
         refusal = rpc("tools/call", name="source.analysis.decide", arguments=changed)
         verify_batch_refusal(refusal, analysis_id, "IDEMPOTENCY_KEY_REUSE")
@@ -261,10 +283,18 @@ if __name__ == "__main__":
             assert task["state"] == "SUCCEEDED" and task["result"] == {"items": []}
             # The predecessor must see the same newly committed step after return.
             saved["view"] = tool("source.analysis.read", analysisId=view["analysisId"])
+            saved["viewWriter"] = "candidate"
             assert saved["view"]["tasks"][0]["state"] == "SUCCEEDED"
             Path("/tmp/predecessor.json").write_text(json.dumps(saved))
         case ["read-predecessor"]:
             verify_analysis("predecessor", "candidate")
+        case ["row-denied", analysis_id]:
+            # The historical principal must never read the isolated v2 scope.
+            result = rpc("tools/call", name="source.analysis.read",
+                         arguments={"analysisId": analysis_id})
+            assert result.get("isError") is True
+            response = json.dumps(result)
+            assert all(key not in response for key in ("practiceRef", "reviewUrl", "readingHash", "receiptRef"))
         case ["return"]:
             verify_return()
         case ["seed-batch", analysis_id]:

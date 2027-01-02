@@ -23,6 +23,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -135,6 +136,8 @@ func TestEveryAdvertisedToolReturnsGovernedValidation(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("X-OUF-Gateway-Verified", "true")
+		r.Header.Set("X-OUF-Actor-Type", "HUMAN")
+		r.Header.Set("X-OUF-Granted-Scopes", "mcp.connect ouf.semantic.discovery")
 		h.ServeHTTP(w, r)
 	}))
 	defer server.Close()
@@ -528,9 +531,8 @@ func TestTHSLinkFailureClassification(t *testing.T) {
 	}
 }
 
-// PET-mcp-058/097/099. Use the cursor supplied for the second column, then
-// execute the generated plan against the owner's immutable profile metadata.
-func TestNextOnlyFromPreviewCursorToAnalysis(t *testing.T) {
+// CSV values and their cursor must never reach the generated plan.
+func TestNextOnlyFromCSVPreviewToAnalysisWithoutValues(t *testing.T) {
 	asset, profile := uuid.NewString(), uuid.NewString()
 	const cursor = "opaque-column-values"
 	values := make([]string, 1600)
@@ -548,24 +550,20 @@ func TestNextOnlyFromPreviewCursorToAnalysis(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		obs := nextstep.Object{"assetId": asset, "profileId": profile, "format": "CSV", "view": "COLUMNS", "workflowState": "PROFILE_COLUMNS",
-			"profileVersion": 1, "columnCount": 2, "schemaHash": "sha256:" + strings.Repeat("a", 64), "hasMore": false, "offset": 0}
-		column := nextstep.Object{"name": "categoria", "distinctValuesComplete": true}
+		preview := onboarding.Flat(asset, profile, 1, []string{"id", "categoria"})
+		obs := preview.Page(0, 2)
+		column := preview.Columns[1]
+		column["distinctValuesComplete"] = true
 		switch calls.Add(1) {
 		case 1:
 			column["distinctValuesComplete"], column["distinctValuesCursor"] = false, cursor
 			column["distinctValues"] = values
-			obs["columns"] = []any{nextstep.Object{"name": "id"}, column}
+
 		case 2:
-			if len(args) != 4 || args["view"] != "COLUMNS" || args["distinctValuesCursor"] != cursor {
-				t.Error("cursor was not replayed exactly", args)
-			}
-			obs["offset"], obs["columns"] = 1, []any{column}
-		case 3:
 			if args["offset"] != float64(0) || args["limit"] != float64(128) {
 				t.Error("plan did not verify the immutable profile", args)
 			}
-			obs["columns"] = []any{nextstep.Object{"name": "id"}, column}
+
 		default:
 			t.Error("unexpected preview dispatch")
 		}
@@ -581,7 +579,7 @@ func TestNextOnlyFromPreviewCursorToAnalysis(t *testing.T) {
 	contract := nextContract(t)
 	name := "source.file.preview"
 	args := nextstep.Object{"view": "COLUMNS", "assetId": asset, "profileId": profile}
-	for _, target := range []string{"source.file.preview", "source.analysis.plan", "source.analysis.step"} {
+	for _, target := range []string{"source.analysis.plan", "source.analysis.step"} {
 		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
 		if err != nil {
 			t.Fatal(err)
@@ -590,22 +588,15 @@ func TestNextOnlyFromPreviewCursorToAnalysis(t *testing.T) {
 		if result.IsError || next["action"] != "CALL_TOOL" || next["tool"] != target {
 			t.Fatal(name, next)
 		}
-		if target == "source.file.preview" {
+		if name == "source.file.preview" {
 			wire, err := json.Marshal(result)
-			columns := result.StructuredContent.(nextstep.Object)["columns"].([]any)
-			got := columns[1].(nextstep.Object)["distinctValues"].([]any)
-			if err != nil || len(wire) > 1<<20 || len(got) != len(values) {
-				t.Fatal("large column page lost values or exceeded the result budget")
-			}
-			for i, value := range values {
-				if got[i] != value {
-					t.Fatalf("changed distinct value at %d", i)
-				}
+			if err != nil || strings.Contains(string(wire), "distinctValues") || strings.Contains(string(wire), cursor) || strings.Contains(string(wire), values[0]) {
+				t.Fatal("CSV values leaked")
 			}
 		}
 		name, args = target, next["arguments"].(nextstep.Object)
 	}
-	if calls.Load() != 3 || store.plans != 1 {
+	if calls.Load() != 2 || store.plans != 1 {
 		t.Fatal("missing governed plan or owner read")
 	}
 	args["taskId"] = strings.Repeat("0", 64)

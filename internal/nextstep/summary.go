@@ -138,7 +138,8 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 					return next
 				}
 			}
-			alts = append(alts, alternative("source.onboarding.create", create, "MAPPING_DECISION_REQUIRED", message))
+			// The contract permits four choices. The preview is the one the chat can do without.
+			alts = append(alts[:min(len(alts), 3)], alternative("source.onboarding.create", create, "MAPPING_DECISION_REQUIRED", message))
 		}
 		next["alternatives"] = alts
 		return next

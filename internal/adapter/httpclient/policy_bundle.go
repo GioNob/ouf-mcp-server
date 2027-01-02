@@ -11,7 +11,10 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
+	"github.com/google/uuid"
 )
 
 type PolicyBundleClient struct {
@@ -40,18 +43,22 @@ func (c *PolicyBundleClient) FetchActive(ctx context.Context) (authorization.Act
 	if err != nil {
 		return authorization.ActivePolicyBundle{}, err
 	}
-	token, err := c.TokenSource.Token(ctx)
+	correlation := uuid.NewString()
+	res, err := doWorkload(req, c.Client, c.TokenSource, correlation)
 	if err != nil {
-		return authorization.ActivePolicyBundle{}, err
-	}
-	headers(req, token, "", "", "")
-	res, err := c.Client.Do(req)
-	if err != nil {
+		var rejected credentialRejection
+		if errors.As(err, &rejected) {
+			logRejection(ctx, BundleScope, c.Endpoint.Path, correlation, rejected.status, analysis.ErrServiceCredential)
+		}
 		return authorization.ActivePolicyBundle{}, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == 401 || res.StatusCode == 403 {
+		logRejection(ctx, BundleScope, c.Endpoint.Path, correlation, res.StatusCode, analysis.ErrServiceCredential)
+		return authorization.ActivePolicyBundle{}, analysis.ErrServiceCredential
+	}
 	if res.StatusCode/100 != 2 {
-		return authorization.ActivePolicyBundle{}, errors.New("authorization policy bundle fetch rejected")
+		return authorization.ActivePolicyBundle{}, probe.Failed(errors.New("authorization policy bundle fetch rejected"), res.Header)
 	}
 	const maximum = 5*1024*1024 + 65536
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maximum+1))

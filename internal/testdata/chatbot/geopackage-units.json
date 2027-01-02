@@ -1,0 +1,29 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "hasMore" : false,
+  "inventoryComplete" : true,
+  "nextOffset" : null,
+  "origin" : {
+    "assetId" : "62078cba-2f36-3b13-a8e0-f2803687bdf1",
+    "mediaType" : "application/geopackage+sqlite3"
+  },
+  "profileId" : "dcb319cd-ac6e-3465-8aee-be3047fe2684",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "schema" : "ouf.source-unit-inventory.v1",
+  "sourceKind" : "FILE",
+  "unitSummary" : {
+    "readyUnits" : 1,
+    "singleReadyUnitRef" : "layer:0",
+    "unitCount" : 1
+  },
+  "units" : [ {
+    "columnCount" : 3,
+    "hasGeometry" : true,
+    "hidden" : false,
+    "status" : "READY",
+    "unitKind" : "LAYER",
+    "unitRef" : "layer:0"
+  } ],
+  "workflowState" : "PROFILE_COLUMNS"
+}

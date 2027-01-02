@@ -1,0 +1,38 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "assetId" : "4828d858-866c-3e1c-bea4-b4862dacad5c",
+  "columns" : [ ],
+  "format" : "GEOPACKAGE",
+  "jobId" : "caa3531b-5e96-3ec3-b90f-056ee37c1e1e",
+  "metadata" : {
+    "layers" : [ {
+      "columns" : [ {
+        "dataAccessLabel" : "RESTRICTED",
+        "dataType" : "LONG",
+        "name" : "fid"
+      }, {
+        "dataAccessLabel" : "RESTRICTED",
+        "dataType" : "GEOMETRY",
+        "name" : "geom"
+      }, {
+        "dataAccessLabel" : "RESTRICTED",
+        "dataType" : "STRING",
+        "name" : "CODE"
+      } ],
+      "unitRef" : "layer:0"
+    } ]
+  },
+  "profileId" : "1449e3cd-e235-3bd8-b854-2e8f374dd1b5",
+  "profileVersion" : 1,
+  "reasonCode" : "PROFILE_READY",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "resultRef" : "1449e3cd-e235-3bd8-b854-2e8f374dd1b5",
+  "schemaHash" : "sha256:100438bf2f6ceaba7b0223af7b97c5176608151d75ab455b9b7b950e66209909",
+  "status" : "SUCCEEDED",
+  "unitSummary" : {
+    "readyUnits" : 1,
+    "singleReadyUnitRef" : "layer:0",
+    "unitCount" : 1
+  },
+  "workflowState" : "SUCCEEDED"
+}

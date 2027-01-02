@@ -6,6 +6,17 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestRowModelProjectReplayReference(t *testing.T) {
+	id := uuid.New()
+	body := []byte(`{"practiceRef":"` + id.String() + `"}`)
+	for _, op := range []RowOperation{0, RowProject, RowPropose} {
+		got := replayResultID(Invocation{CapabilityID: "ouf.source.api.prepare", RowOperation: op, RowProjectRef: func([]byte) *uuid.UUID { return &id }}, body)
+		if (op == RowProject) != (got != nil) || got != nil && *got != id {
+			t.Fatal(op, got)
+		}
+	}
+}
+
 func TestOwnerReplayReferenceRetainsOnlyPublicUUID(t *testing.T) {
 	id := uuid.New()
 	for _, tc := range []struct {

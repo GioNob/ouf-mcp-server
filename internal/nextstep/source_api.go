@@ -154,6 +154,9 @@ func (e Engine) apiResult(tool string, input, obs Object) Object {
 			args := Object{"view": "UNIT", "profileId": ref["profileId"], "unitRef": ref["unitRef"]}
 			if input["practiceRef"] != nil {
 				args["practiceRef"] = input["practiceRef"]
+				if manifest.RowModelEnabled() {
+					args["limit"] = analysis.BatchMaxItems
+				}
 			}
 			return e.apiCall("SOURCE_API_UNIT_REQUIRED", apiRead, args)
 		}
@@ -163,6 +166,9 @@ func (e Engine) apiResult(tool string, input, obs Object) Object {
 			}
 			const plan = "source.analysis.plan"
 			args := Object{"mode": analysis.BatchMode, "unitProfileRef": ref}
+			if manifest.RowModelEnabled() {
+				args["discoveryKind"], args["discoveryVersion"] = analysis.SchemaDiscovery, 1
+			}
 			if e.CommandKey == nil {
 				return invalidAPIResult()
 			}

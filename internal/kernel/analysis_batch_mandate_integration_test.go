@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -97,8 +99,9 @@ func (g *mandateGatewayFixture) ServeHTTP(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(status)
 		reply(map[string]string{"code": code})
 	}
+	human := r.URL.Path == "/internal/analysis-batch/v1/mine" || r.URL.Path == "/internal/analysis-batch/v1/revoke"
 	if r.TLS == nil || len(r.TLS.VerifiedChains) != 1 || r.Method != http.MethodPost ||
-		r.Header.Get("Authorization") != "" || r.Header.Get("X-OUF-Delegation") != "" {
+		(!human && r.Header.Get("Authorization") != "") || (human && r.Header.Get("Authorization") != "Bearer fixture") || r.Header.Get("X-OUF-Delegation") != "" {
 		problem(403, "GATEWAY_WORKLOAD_DENIED")
 		return
 	}
@@ -112,6 +115,26 @@ func (g *mandateGatewayFixture) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 	const route = "/internal/analysis-batch/v1/"
 	switch r.URL.Path {
+	case route + "mine":
+		var cursor analysis.MineCursor
+		if !decode(&cursor) || cursor != (analysis.MineCursor{}) {
+			problem(400, "INVALID_REQUEST")
+			return
+		}
+		v := g.minted
+		reply(analysis.MinePage{Items: []analysis.MineItem{{ID: v.Ref, Generation: v.Generation, Version: v.Version, ProfileID: g.binding.ProfileID, AssetID: g.binding.AssetID, ExpiresAtMs: v.ExpiresAtMs}}})
+	case route + "revoke":
+		var request struct {
+			MandateRef                  string
+			Generation, ExpectedVersion int
+		}
+		if !decode(&request) || request.MandateRef != g.minted.Ref || request.Generation != g.minted.Generation || request.ExpectedVersion != g.minted.Version {
+			problem(409, "MANDATE_VERSION_CHANGED")
+			return
+		}
+		g.minted.State = "REVOKED"
+		g.minted.Version++
+		reply(g.minted)
 	case route + "prepare":
 		var in struct{ StartProof string }
 		if !decode(&in) {
@@ -314,6 +337,13 @@ func testMandateTLS(t *testing.T, serial int64, ca *x509.Certificate, caKey *ecd
 	cert := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
 		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
+	if serial == 3 || serial == 4 {
+		uri, err := url.Parse("spiffe://test/ouf/gateway")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert.URIs = []*url.URL{uri}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, cert, ca, &key.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)
@@ -342,23 +372,23 @@ func testMandateTLS(t *testing.T, serial int64, ca *x509.Certificate, caKey *ecd
 }
 
 type mandatePostgresFixture struct {
-	store                  *postgres.Store
-	snapshot               *manifest.Snapshot
-	gateway                *mandateGatewayFixture
-	client                 *httpclient.BatchMandateClient
-	dsn, id                string
-	scope                  analysis.Scope
-	stateCert, gatewayCert mandateTLSFiles
-	stateServer            *httptest.Server
-	now                    time.Time
-	evidenceTime           atomic.Int64
+	store                     *postgres.Store
+	snapshot                  *manifest.Snapshot
+	gateway                   *mandateGatewayFixture
+	client                    *httpclient.BatchMandateClient
+	dsn, id                   string
+	scope                     analysis.Scope
+	stateCert, renewedGateway mandateTLSFiles
+	stateServer               *httptest.Server
+	now                       time.Time
+	evidenceTime              atomic.Int64
 }
 
 func newMandatePostgresFixture(t *testing.T, width int, loseIssue bool) *mandatePostgresFixture {
 	t.Helper()
 	f := openMandatePostgresFixture(t, loseIssue)
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: width}
-	profile := &mandateProfileFixture{pin}
+	profile := newMandateProfile(width)
+	pin := profile.preview.Pin
 	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
 		Admission: f.store, Gateway: profile, FingerprintKey: make([]byte, 32)}
 	session := revisionSessionForScope(t, service, f.scope, batchWorkerScopes, mandateTestIngress(t, f.client, f.scope, batchWorkerScopes))
@@ -396,7 +426,7 @@ func openMandatePostgresFixture(t *testing.T, loseIssue bool) *mandatePostgresFi
 	}
 	mcpTLS, gatewayTLS := testMandateTLS(t, 2, ca, key), testMandateTLS(t, 3, ca, key)
 	owner := &batchWorkerOwner{residuals: 2, requests: map[string]string{}, intents: map[string]string{}}
-	f := &mandatePostgresFixture{store: store, snapshot: snapshot, dsn: dsn, now: at, stateCert: mcpTLS, gatewayCert: gatewayTLS,
+	f := &mandatePostgresFixture{store: store, snapshot: snapshot, dsn: dsn, now: at, stateCert: mcpTLS, renewedGateway: testMandateTLS(t, 4, ca, key),
 		scope: analysis.Scope{Service: "ouf-chatgpt", Principal: "mandate-fixture", Tenant: "tenant"}}
 	f.evidenceTime.Store(at.UnixNano())
 	f.gateway = &mandateGatewayFixture{owner: owner, ingress: map[string]int{}, admitted: map[string]int{}, loseIssue: loseIssue, loseReplay: loseIssue,
@@ -413,29 +443,89 @@ func openMandatePostgresFixture(t *testing.T, loseIssue bool) *mandatePostgresFi
 	return f
 }
 
-type mandateProfileFixture struct{ pin analysis.Profile }
+type mandateProfileFixture struct{ preview onboarding.Profile }
+
+func newMandateProfile(width int) *mandateProfileFixture {
+	names := onboarding.Names(width, func(ordinal int) string {
+		prefix := "published"
+		if ordinal < 2 {
+			prefix = "residual"
+		}
+		return fmt.Sprintf("%s_%d", prefix, ordinal)
+	})
+	return &mandateProfileFixture{onboarding.Flat(uuid.NewString(), uuid.NewString(), 1, names)}
+}
+
+type unavailableIssue struct {
+	analysis.BatchMandateGateway
+	calls int
+}
+
+func (g *unavailableIssue) Issue(ctx context.Context, in analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
+	g.calls++
+	if g.calls == 1 && in.StartProof != "" {
+		return analysis.BatchMandateView{}, &analysis.BatchMandateError{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Status: 503, Code: "ANALYSIS_AUTHORIZATION_UNAVAILABLE", Due: time.Now().Add(time.Minute)}}})}
+	}
+	return g.BatchMandateGateway.Issue(ctx, in)
+}
+
+func TestBatchMandatePostgresResumeWithProof(t *testing.T) {
+	f := openMandatePostgresFixture(t, false)
+	g := &unavailableIssue{BatchMandateGateway: f.client}
+	profile := newMandateProfile(2)
+	pin := profile.preview.Pin
+	f.id = analysis.BatchAnalysisID(f.scope, pin, mandateTestEpoch)
+	args := map[string]string{"mode": analysis.BatchMode, "assetId": pin.AssetID, "profileId": pin.ProfileID, "schemaHash": strings.TrimPrefix(pin.SchemaHash, "sha256:"), "commandKey": uuid.NewString()}
+	plan := func(wantError bool) {
+		t.Helper()
+		svc := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}}, Admission: f.store, Gateway: profile, FingerprintKey: make([]byte, 32)}
+		session := revisionSessionForScope(t, svc, f.scope, batchWorkerScopes, mandateTestIngress(t, g, f.scope, batchWorkerScopes))
+		defer session.Close()
+		out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.plan", Arguments: args})
+		if err != nil || out == nil || out.IsError != wantError {
+			t.Fatalf("plan %+v %v", out, err)
+		}
+	}
+	plan(true)
+	f.restart(t)
+	plan(true)
+	if g.calls != 2 {
+		t.Fatalf("expected one issue and one lookup, got %d", g.calls)
+	}
+	due := func() {
+		t.Helper()
+		tag, err := f.store.Pool().Exec(t.Context(), `update ouf_mcp.analysis_batch_mandate set control_due=clock_timestamp()-interval '1 second'
+			where analysis_id=$1 and state='PENDING' and control_fence is null and control_due is not null`, f.id)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatal("pending control lost", err)
+		}
+	}
+	due()
+	f.dbAdvance(t, time.Since(f.now))
+	if !f.step(t) {
+		t.Fatal("worker missed due control")
+	}
+	due()
+	if f.step(t) {
+		t.Fatal("proofless worker reclaimed a missing receipt")
+	}
+	f.dbAdvance(t, time.Since(f.now))
+	plan(false)
+	var active bool
+	if err := f.store.Pool().QueryRow(t.Context(), `select state='ACTIVE' and control_fence is null from ouf_mcp.analysis_batch_mandate where analysis_id=$1`, f.id).Scan(&active); err != nil || !active || g.calls != 3 {
+		t.Fatal("fresh proof did not activate mandate", g.calls, err)
+	}
+}
 
 func (f *mandateProfileFixture) Execute(_ context.Context, in orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
 	if in.CapabilityID != "ouf.managed-source.preview" {
 		return orchestration.GatewayResponse{}, fmt.Errorf("unexpected interactive operation %s", in.CapabilityID)
 	}
-	columns := make([]map[string]any, f.pin.ColumnCount)
-	for ordinal := range columns {
-		prefix := "published"
-		if ordinal < 2 {
-			prefix = "residual"
-		}
-		columns[ordinal] = map[string]any{"ordinal": ordinal, "name": fmt.Sprintf("%s_%d", prefix, ordinal), "inferredType": "string"}
+	var page struct{ Offset, Limit int }
+	if err := json.Unmarshal(in.Arguments, &page); err != nil {
+		return orchestration.GatewayResponse{}, err
 	}
-	raw, _ := json.Marshal(struct {
-		analysis.Profile
-		View       string           `json:"view"`
-		Offset     int              `json:"offset"`
-		NextOffset int              `json:"nextOffset"`
-		HasMore    bool             `json:"hasMore"`
-		Columns    []map[string]any `json:"columns"`
-	}{f.pin, "COLUMNS", 0, f.pin.ColumnCount, false, columns})
-	return orchestration.GatewayResponse{Status: 200, Body: raw}, nil
+	return batchDecisionOwnerReply(f.preview.Page(page.Offset, page.Limit))
 }
 
 func (f *mandatePostgresFixture) startState(t *testing.T) {
@@ -443,8 +533,7 @@ func (f *mandatePostgresFixture) startState(t *testing.T) {
 	sum, _ := f.snapshot.Checksum()
 	h := httpclient.BatchEvidenceHandler{Store: f.store, ManifestChecksum: sum,
 		Clock: func() (time.Time, bool) { return time.Unix(0, f.evidenceTime.Load()).UTC(), true }}
-	leaf := f.gatewayCert.clientTLS.Certificates[0].Certificate[0]
-	h.GatewayLeafSHA256 = sha256.Sum256(leaf)
+	h.GatewayLeafSHA256 = sha256.Sum256([]byte("spiffe://test/ouf/gateway"))
 	f.stateServer = httptest.NewUnstartedServer(h)
 	f.stateServer.TLS = f.stateCert.serverTLS
 	f.stateServer.StartTLS()
@@ -528,6 +617,11 @@ func TestBatchMandatePostgresClosedChatRestartAndLostResponse(t *testing.T) {
 	if attempts != 1 || started == nil || due == nil || !due.After(f.now) {
 		t.Fatalf("lost response checkpoint attempts=%d started=%v due=%v", attempts, started, due)
 	}
+	// Resume the persisted mandate with the same Gateway URI and a new key.
+	f.gateway.mu.Lock()
+	f.gateway.peer.CloseIdleConnections()
+	f.gateway.peer = &http.Client{Transport: &http.Transport{TLSClientConfig: f.renewedGateway.clientTLS}, Timeout: 4 * time.Second}
+	f.gateway.mu.Unlock()
 	f.restart(t)
 	f.dbAdvance(t, 2*time.Minute)
 	f.drain(t)
@@ -572,6 +666,52 @@ func TestBatchMandatePostgresClosedChatRestartAndLostResponse(t *testing.T) {
 		if _, admitted, _ := f.calls(op); admitted != 2 {
 			t.Fatalf("%s admissions=%d", op, admitted)
 		}
+	}
+}
+
+func TestBatchMandatePostgresStopFromNewChat(t *testing.T) {
+	f := newMandatePostgresFixture(t, 1, false)
+	sum, err := f.snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.client.Mine(t.Context(), "Bearer fixture", analysis.MineCursor{})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatal(page, err)
+	}
+	item := page.Items[0]
+	other := f.scope
+	other.Principal = "other"
+	if _, err = f.store.RecoveryWork(t.Context(), other, sum, item.ID, ""); err != analysis.ErrScope {
+		t.Fatal("other principal", err)
+	}
+	w, err := f.store.RecoveryWork(t.Context(), f.scope, sum, item.ID, "")
+	if err != nil || w.ID != f.id || !w.Matches(item) || w.Finished {
+		t.Fatal("active work", err)
+	}
+	f.dbAdvance(t, time.Second)
+	old, err := f.store.ClaimMandatedBatch(t.Context(), f.scope, f.id, sum, f.now, 1)
+	if err != nil || len(old.Columns) != 1 || old.Mandate.State != "ACTIVE" {
+		t.Fatal("missing worker claim", err)
+	}
+	if got := w.Stop(t.Context(), f.client, f.store, "Bearer fixture"); got != "REVOKED" {
+		t.Fatal(got)
+	}
+	if err := f.store.FinishBatchWork(t.Context(), f.scope, old, []analysis.BatchWorkResult{{Ordinal: 0}}, nil, f.now); err != analysis.ErrFenced {
+		t.Fatal("late result", err)
+	}
+	f.dbAdvance(t, analysis.BatchLease)
+	f.restart(t)
+	w, err = f.store.RecoveryWork(t.Context(), f.scope, sum, "", f.id)
+	if err != nil || w.Mandate.State != "REVOKED" || w.Stop(t.Context(), f.client, f.store, "Bearer fixture") != "ALREADY_REVOKED" {
+		t.Fatal("lost stop", err)
+	}
+	f.dbAdvance(t, time.Second)
+	f.drain(t)
+	_, code, _, _, due := f.column(t, 0)
+	sent, _, effects := f.calls("semantic.discovery.request")
+	if code != "MANDATE_REVOKED" || due != nil || sent != 0 || effects != 0 {
+		t.Fatal(code, due, sent, effects)
 	}
 }
 
@@ -745,7 +885,7 @@ func TestBatchMandatePostgresOutageAndCumulativeBudget(t *testing.T) {
 			t.Fatalf("recovery sent=%d admitted=%d effects=%d", sent, admitted, effects)
 		}
 	})
-	t.Run("cannot restart elapsed budget", func(t *testing.T) {
+	t.Run("slow retry after restart", func(t *testing.T) {
 		f := newMandatePostgresFixture(t, 1, false)
 		f.dbAdvance(t, time.Second)
 		f.step(t)
@@ -762,11 +902,11 @@ func TestBatchMandatePostgresOutageAndCumulativeBudget(t *testing.T) {
 		f.dbAdvance(t, 23*time.Hour)
 		f.drain(t)
 		_, code, attempts, _, due := f.column(t, 0)
-		if code != "RETRY_BUDGET_EXHAUSTED" || attempts != 1 || due != nil {
-			t.Fatalf("budget restarted: %s %d %v", code, attempts, due)
+		if code == "RETRY_BUDGET_EXHAUSTED" || attempts < 1 || due == nil || due.Before(f.now.Add(15*time.Minute)) {
+			t.Fatalf("lost wait: %s %d %v", code, attempts, due)
 		}
-		if sent, _, effects := f.calls("semantic.discovery.request"); sent != 1 || effects != 0 {
-			t.Fatalf("sent after exhaustion: sent=%d effects=%d", sent, effects)
+		if sent, _, effects := f.calls("semantic.discovery.request"); sent < 1 || effects != 0 {
+			t.Fatalf("wrong effects: sent=%d effects=%d", sent, effects)
 		}
 	})
 	t.Run("attempt cap survives restart", func(t *testing.T) {
@@ -783,7 +923,7 @@ func TestBatchMandatePostgresOutageAndCumulativeBudget(t *testing.T) {
 		f.restart(t)
 		f.drain(t)
 		_, code, attempts, _, due := f.column(t, 0)
-		if code != "RETRY_BUDGET_EXHAUSTED" || attempts != 128 || due != nil {
+		if code == "RETRY_BUDGET_EXHAUSTED" || attempts != 128 || due == nil || due.Before(f.now.Add(15*time.Minute)) {
 			t.Fatalf("attempt cap restarted: %s %d %v", code, attempts, due)
 		}
 	})

@@ -16,6 +16,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -53,8 +54,12 @@ func (analysisSDKAuth) Authorize(context.Context, orchestration.AuthorizationReq
 }
 
 type analysisSDKGateway struct {
-	asset, profile string
-	calls          int
+	preview onboarding.Profile
+	calls   int
+}
+
+func analysisSDKProfile(asset, profile string) onboarding.Profile {
+	return onboarding.Flat(asset, profile, 1, onboarding.Names(1024, func(int) string { return "tipologia" }))
 }
 
 func (g *analysisSDKGateway) Execute(_ context.Context, r orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
@@ -63,12 +68,7 @@ func (g *analysisSDKGateway) Execute(_ context.Context, r orchestration.GatewayR
 	if err := json.Unmarshal(r.Arguments, &page); err != nil {
 		return orchestration.GatewayResponse{}, err
 	}
-	columns := make([]map[string]any, min(page.Limit, 1024-page.Offset))
-	for i := range columns {
-		columns[i] = map[string]any{"name": "tipologia", "ordinal": page.Offset + i}
-	}
-	end := page.Offset + len(columns)
-	body, _ := json.Marshal(map[string]any{"assetId": g.asset, "profileId": g.profile, "profileVersion": 1, "columnCount": 1024, "schemaHash": "sha256:" + strings.Repeat("a", 64), "view": "COLUMNS", "offset": page.Offset, "nextOffset": end, "hasMore": end < 1024, "columns": columns})
+	body, _ := json.Marshal(g.preview.Page(page.Offset, page.Limit))
 	return orchestration.GatewayResponse{Status: 200, Body: body}, nil
 }
 func TestProfileAnalysisSDKClosedInputAndAuthoritativeProfile(t *testing.T) {
@@ -81,7 +81,7 @@ func TestProfileAnalysisSDKClosedInputAndAuthoritativeProfile(t *testing.T) {
 		t.Fatal("analysis tool not published")
 	}
 	store := &analysisSDKStore{}
-	gateway := &analysisSDKGateway{asset: uuid.NewString(), profile: uuid.NewString()}
+	gateway := &analysisSDKGateway{preview: analysisSDKProfile(uuid.NewString(), uuid.NewString())}
 	service := &orchestration.Service{RequireDelegation: true, Auth: analysisSDKAuth{}, Admission: store, Gateway: gateway, FingerprintKey: make([]byte, 32)}
 	handler, e := NewGovernedHTTPHandlerWithFilePicker(slog.New(slog.NewTextHandler(io.Discard, nil)), service, "https://example.test/trusted-human/managed-files/")
 	if e != nil {
@@ -100,7 +100,7 @@ func TestProfileAnalysisSDKClosedInputAndAuthoritativeProfile(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer session.Close()
-	args := map[string]any{"assetId": gateway.asset, "profileId": gateway.profile, "expectedRevision": 0, "work": []any{map[string]any{"tool": "semantic.search", "arguments": map[string]any{"q": "tipologia", "type": "PROPERTY"}, "columns": []int{1023}}}}
+	args := map[string]any{"assetId": gateway.preview.Pin.AssetID, "profileId": gateway.preview.Pin.ProfileID, "expectedRevision": 0, "work": []any{map[string]any{"tool": "semantic.search", "arguments": map[string]any{"q": "tipologia", "type": "PROPERTY"}, "columns": []int{1023}}}}
 	result, e := session.CallTool(context.Background(), &mcp.CallToolParams{Name: cap.ToolName, Arguments: args})
 	if e != nil || result.IsError || store.plans != 1 || gateway.calls != 8 {
 		t.Fatal(result, e, store.plans, gateway.calls)

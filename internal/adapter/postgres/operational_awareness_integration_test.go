@@ -10,9 +10,73 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
+
+func TestTargetIncident48HoursTenantHeadAndRecovery(t *testing.T) {
+	ctx, store, scope, _, id, _, _, _ := csvDraftFixture(t, true, true)
+	since := time.Now().UTC().Add(-48 * time.Hour)
+	check := func(tenant string, want int) {
+		t.Helper()
+		raw, err := store.SystemStatus(ctx, orchestration.Identity{TenantID: tenant})
+		var status selfStatus
+		if err != nil || json.Unmarshal(raw, &status) != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, item := range status.Incidents {
+			if item.DetailCode == "CSV_TARGET_WAIT" {
+				count++
+			}
+		}
+		if count != want || want > 0 && (!status.ActionRequired || status.Status != "DEGRADED") || status.SecurityIncidentCount != 0 {
+			t.Fatal(string(raw))
+		}
+	}
+	for n := 1; n <= 2; n++ {
+		if _, err := store.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint)
+  values($1,$2,$3,jsonb_build_object('State','RUNNING','TargetWaitSince',$4::timestamptz,'TargetIncident',true))`, id, n, uuid.New(), since); err != nil {
+			t.Fatal(err)
+		}
+		check(scope.Tenant, 1)
+		check(uuid.NewString(), 0)
+	}
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.csv_row_revision set checkpoint='{}' where analysis_id=$1 and revision=2`, id); err != nil {
+		t.Fatal(err)
+	}
+	check(scope.Tenant, 0)
+}
+
+func TestProviderSlowSlotSurvivesRestart(t *testing.T) {
+	ctx, store, _, _, id, _, _, _ := csvDraftFixture(t, true, true)
+	if _, err := store.pool.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage(analysis_id,provider_limit)
+		values($1,1) on conflict(analysis_id) do update set provider_limit=1,provider_dispatches=0,provider_after=null`, id); err != nil {
+		t.Fatal(err)
+	}
+	try := func(want error) {
+		t.Helper()
+		tx, err := store.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if got := reserveProvider(ctx, tx, id); got != want {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if err = tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	try(nil)
+	try(analysis.ErrBatchDispatchBudget)
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_usage set provider_after=clock_timestamp()-interval '48 hours' where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	try(nil)
+	try(analysis.ErrBatchDispatchBudget)
+}
 
 func TestSystemStatusIsTenantScopedAndSafe(t *testing.T) {
 	dsn := os.Getenv("MCP_TEST_DATABASE_URL")
@@ -87,5 +151,89 @@ func TestSystemStatusIsTenantScopedAndSafe(t *testing.T) {
 	}
 	if otherStatus["status"] != "HEALTHY" || otherStatus["securityIncidentCount"] != float64(0) {
 		t.Fatalf("tenant isolation failed: %s", other)
+	}
+}
+
+func TestDraftRetryIncidentWithoutWorker(t *testing.T) {
+	ctx, store, scope, _, id, _, _, _ := csvDraftFixture(t, true, true)
+	since := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	check := func(row analysis.TableRowClass, want int) {
+		t.Helper()
+		if _, err := store.pool.Exec(ctx, "update ouf_mcp.analysis_table_draft set row_class=$2,due_at=null where analysis_id=$1", id, row); err != nil {
+			t.Fatal(err)
+		}
+		for _, tenant := range []string{scope.Tenant, uuid.NewString()} {
+			raw, err := store.SystemStatus(ctx, orchestration.Identity{TenantID: tenant})
+			var status selfStatus
+			if err != nil || json.Unmarshal(raw, &status) != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, item := range status.Incidents {
+				if item.DetailCode == "MCP_ANALYSIS_WAIT" {
+					count++
+					if !item.CreatedAt.Equal(since) {
+						t.Fatal(item)
+					}
+				}
+			}
+			if tenant != scope.Tenant {
+				want = 0
+			}
+			if count != want || count > 0 && !status.ActionRequired {
+				t.Fatal(string(raw))
+			}
+		}
+	}
+	retry := analysis.CSVMeaningRetry{Started: since, Due: time.Now().Add(-time.Minute), Attempts: 9}
+	p := &analysis.CSVPipeline{Stage: 4, Retry: retry}
+	check(analysis.TableRowClass{Pipeline: p}, 1)
+	check(analysis.TableRowClass{ClassRetry: &retry}, 1)
+	check(analysis.TableRowClass{MeaningRetry: &retry}, 1)
+	check(analysis.TableRowClass{Pipeline: p, ClassRetry: &retry, MeaningRetry: &retry}, 1)
+	p.Stage = 8
+	retry.Stop = "MANDATE_REVOKED"
+	check(analysis.TableRowClass{Pipeline: p, ClassRetry: &retry}, 0)
+	p.Stage = 4
+	p.Retry.Attempts = 0
+	check(analysis.TableRowClass{Pipeline: p}, 0)
+	p.Retry.Started = since.Add(-time.Hour)
+	p.Retry.Due = time.Now().Add(48 * time.Hour)
+	p.Retry.WaitSince = since
+	check(analysis.TableRowClass{Pipeline: p}, 1)
+	p.Retry.WaitSince = time.Time{}
+	check(analysis.TableRowClass{Pipeline: p}, 0)
+}
+
+func TestCSVLiveIncidentScopeAndRecovery(t *testing.T) {
+	ctx, store, scope, _, id, _, _, _ := csvDraftFixture(t, true, true)
+	incident := uuid.NewString()
+	if _, err := store.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,'{"State":"IN_REVIEW"}')`, id, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []bool{true, false} {
+		payload := map[string]any{}
+		if active {
+			payload["METADATA"] = map[string]any{"ID": incident, "Since": time.Now().UTC().Add(-48 * time.Hour), "Failures": 192, "Affected": 512}
+		}
+		if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=jsonb_build_object('pipeline',jsonb_build_object('LiveIncidents',$2::jsonb)) where analysis_id=$1`, id, payload); err != nil {
+			t.Fatal(err)
+		}
+		for _, tenant := range []string{scope.Tenant, uuid.NewString()} {
+			raw, err := store.SystemStatus(ctx, orchestration.Identity{TenantID: tenant})
+			var status selfStatus
+			if err != nil || json.Unmarshal(raw, &status) != nil {
+				t.Fatal(err)
+			}
+			found := 0
+			for _, i := range status.Incidents {
+				if i.IncidentKey == "mcp:"+incident && i.DetailCode == "CSV_DISCOVERY_WAIT" {
+					found++
+				}
+			}
+			if (found == 1) != (active && tenant == scope.Tenant) {
+				t.Fatal("incident scope", found)
+			}
+		}
 	}
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -42,7 +41,7 @@ func configureBatchMandates(ctx context.Context, logger *slog.Logger, store http
 	if err != nil {
 		return nil, err
 	}
-	stateTLS, err := httpadapter.BatchMutualTLS(stateCA, stateCert, stateKey)
+	stateTLS, err := listenerTLS(stateCA, stateCert, stateKey, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +49,6 @@ func configureBatchMandates(ctx context.Context, logger *slog.Logger, store http
 	if err != nil || len(leaf) != sha256.Size {
 		return nil, errors.New("invalid batch mandate state Gateway leaf pin")
 	}
-	stateTLS.ClientAuth, stateTLS.ClientCAs, stateTLS.RootCAs = tls.RequireAndVerifyClientCert, stateTLS.RootCAs, nil
 	evidence := httpadapter.BatchEvidenceHandler{Store: store, ManifestChecksum: checksum, Clock: batchEvidenceClock}
 	copy(evidence.GatewayLeafSHA256[:], leaf)
 	mux := http.NewServeMux()
@@ -63,6 +61,8 @@ func configureBatchMandates(ctx context.Context, logger *slog.Logger, store http
 		Handler: mux, TLSConfig: stateTLS, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second,
 		WriteTimeout: 4 * time.Second, IdleTimeout: 15 * time.Second,
 	}
+	// Each state proof requires a fresh handshake against the current CA.
+	srv.SetKeepAlivesEnabled(false)
 	go func() {
 		<-ctx.Done()
 		shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)

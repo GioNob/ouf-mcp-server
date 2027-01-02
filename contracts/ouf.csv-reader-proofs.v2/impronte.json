@@ -1,0 +1,30 @@
+{
+  "fileHash": "sha256:ea2c43aba96bb32cb56cee5b44dc8ebc905ac8cea56200d00953431676b6fdef",
+  "schemaHash": "sha256:98671695b8e381e0475617ff6b5be93a1c3ccfa1c30c22acc1352d56922a7798",
+  "profileHash": "sha256:a77676a65b1fccc705cd67ee20774ab99dc0dc4a43640e7d721263c8c084be0e",
+  "columnHashes": [
+    "sha256:020cf2ecd91d9a03d2ab362f61f947551c61db04bc40d4cda53627d3a9bae008",
+    "sha256:82396d6dfd8a5425919db2397cc2335d4e1989901f52a104ec6364e77dc4947d",
+    "sha256:74c92191fde6a8b3db1f295fb0b287e9c9a5cba6b6c616669422c5f66230ce77",
+    "sha256:632d2acceb3d6a0003ac3ac6fd80b13a71e8fb8019da7af1b079179d9c1cc25f",
+    "sha256:e05894f6afc732da1f16cd8e0e37a1dc00fb788224d89b290dc9fd56a6db6ad9",
+    "sha256:f06b5b351d079c5717163c9e272836922096d1cd337893d29042b0143013114c",
+    "sha256:b1b7c5983b07343325bdd85a7e90d709f5d108022d5213b249fdacab19d41436",
+    "sha256:e75bb2a07810191fbee8f288346875bca19ec13577f2cb6b068a6b5e597844a0"
+  ],
+  "fullHash": "sha256:a25a4132ac25808060d500ae11cd97c2f11398e90a03f4c5e32d9a66308cb85c",
+  "proofHash": "sha256:dc40cbb00904452dc92cf70dcdbb7b2aeeaa6fba83792d86bf7c992200ad7557",
+  "files": {
+    "binding.schema.json": "sha256:7edceddc0cf3fcced0f7cea1756d2e39b5acd717b24a5888ece274ee5f9a6f46",
+    "proofs.schema.json": "sha256:7afbb469f1946bfaf82b2f71306153c16a7fa39c3a108ebf74648cc81a7eeaa4",
+    "transport.schema.json": "sha256:73ba2e7eb739b4cb68d5231e2d9716684222ac15c1a96312c07cb66e17e2b1af",
+    "01.json": "sha256:9783d9d239b6918ea0b8a5c2c093ececa5d3c42aabe2f0e700bc491f6cbd2503",
+    "vectors/01-intero-data.csv": "sha256:ea2c43aba96bb32cb56cee5b44dc8ebc905ac8cea56200d00953431676b6fdef",
+    "vectors/01-proofs.json": "sha256:4e0898172cb4886e1bacec5ad7a1336ef3f5eb92c7958ea884cbe9ee27b5a8e3",
+    "vectors/01-source.json": "sha256:4d8234fd4088144d7a1e07d7ad2d9a3562dfd48f06ee93f9cf13ca57f15ac015",
+    "vectors/01-transport.json": "sha256:1df69fee96ef6528ca93003e4b826d6a439aa28e2cb7359518865c5de8e06bba",
+    "vectors/02-binding.json": "sha256:c525eedeef159786cd5495aae5bb8cd71027b92cd9feb7e9d02997283c0852b3",
+    "vectors/date.json": "sha256:cb87cc527d56ade97f614ec031705ebccb17a658d8462eab999dc3fd98fc9fd7",
+    "vectors/v1-01.json": "sha256:eafa90c6a3246340dbf78dd7cf2b416c8816c97ef710c0481bcd984eb1e5f2cd"
+  }
+}

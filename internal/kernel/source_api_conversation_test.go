@@ -20,6 +20,16 @@ import (
 )
 
 func TestD109CredentialBoundarySDK(t *testing.T) {
+	for _, setting := range []string{"false", "true"} {
+		t.Run(setting, func(t *testing.T) {
+			enableCodelist255(t)
+			t.Setenv(manifest.CodelistSetting, setting)
+			checkCredentialBoundarySDK(t)
+		})
+	}
+}
+
+func checkCredentialBoundarySDK(t *testing.T) {
 	ctx := context.Background()
 	const read, registration, selectTool = "source.api.read", "source.api.registration.prepare", "source.api.collections.select"
 	const practice, binding = "practice-a", "gateway://sources/d109-fixture"
@@ -127,7 +137,7 @@ func TestD109CredentialBoundarySDK(t *testing.T) {
 		t.Fatal(next)
 	}
 	_, next = call(registration, railObject{"endpoint": endpoint, "commandKey": original}, true)
-	if next["reasonCode"] != "SOURCE_API_RECEIPT_REQUIRED" || next["tool"] != read {
+	if next["reasonCode"] != "SOURCE_API_RECEIPT_REQUIRED" || next["tool"] != read || next["arguments"].(railObject)["commandKey"] != original {
 		t.Fatal(next)
 	}
 	_, next = call(read, next["arguments"].(railObject), false)
@@ -138,6 +148,18 @@ func TestD109CredentialBoundarySDK(t *testing.T) {
 	_, next = call("ouf.wait", next["arguments"].(railObject), false)
 	if next["reasonCode"] != "SOURCE_API_BINDING_AVAILABLE" || next["tool"] != "source.api.collections.read" || commands.Load() != 1 {
 		t.Fatal(next)
+	}
+}
+
+func TestAPIQuarantineProjection(t *testing.T) {
+	for _, key := range []string{"quarantinedRows", "unidentifiedRows"} {
+		for _, v := range []any{nil, "1", true, -1.0, 1.5, float64(1 << 53), json.Number("9007199254740991.1"), 0.0, json.Number("9007199254740991")} {
+			out := projectAPIConversation(railObject{"schema": sourceAPIConversation, "state": "DELTA_COMPLETE", key: v, "message": "private", "heldRows": "private"})
+			_, present := out[key]
+			if out == nil || present != (v == 0.0 || v == json.Number("9007199254740991")) || out["message"] != nil || out["heldRows"] != nil {
+				t.Errorf("%s %v: %v", key, v, out)
+			}
+		}
 	}
 }
 

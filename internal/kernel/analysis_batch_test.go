@@ -60,7 +60,7 @@ func (s *batchSDKStore) LookupBatchStartCommand(_ context.Context, scope analysi
 func (s *batchSDKStore) SaveBatchStart(_ context.Context, scope analysis.Scope, _, key, digest string, start analysis.BatchStart) (analysis.BatchStart, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	start.Seeded = true
+	start.Seeded = !start.ReaderOpening
 	start.CreatedAt = time.Now()
 	s.scope, s.key, s.digest, s.start = scope, key, digest, start
 	return start, nil
@@ -79,8 +79,16 @@ func (s *batchSDKStore) CommitBatchMandate(_ context.Context, _ string, _ analys
 	return nil
 }
 
-func (*batchSDKStore) HoldBatchMandateStart(context.Context, string, analysis.BatchMandate, string) error {
+func (*batchSDKStore) ReserveBatchMandateReceipt(context.Context, analysis.BatchMandateControl) error {
+	return analysis.ErrFenced
+}
+
+func (*batchSDKStore) FinishBatchMandateControl(context.Context, analysis.BatchMandateControl, orchestration.Decision) error {
 	return nil
+}
+
+func (*batchSDKStore) ClaimPendingMandate(context.Context, analysis.BatchStart, time.Time, string) (analysis.BatchMandateControl, error) {
+	return analysis.BatchMandateControl{}, analysis.ErrFenced
 }
 
 func (*batchSDKStore) BatchPreviewProgress(context.Context, analysis.Scope, string, string, string) (analysis.Profile, int, error) {
@@ -106,11 +114,12 @@ func TestBatchPreviewStartAndLegacyWire(t *testing.T) {
 	const profile = "22222222-2222-4222-8222-222222222222"
 	const granted = "ouf.managed-source.preview"
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
-	pin := analysis.Profile{AssetID: asset, ProfileID: profile, Version: 1, SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: 1024}
+	owner := analysisSDKProfile(asset, profile)
+	pin := owner.Pin
 	legacyID := analysis.AnalysisID(scope, pin)
 	store := &batchSDKStore{legacy: analysis.View{ID: legacyID, Profile: pin, Budget: analysis.Budget{PlannedCalls: 1}, Tasks: []analysis.Task{}}}
 	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store,
-		FingerprintKey: make([]byte, 32), Gateway: &analysisSDKGateway{asset: asset, profile: profile}}
+		FingerprintKey: make([]byte, 32), Gateway: &analysisSDKGateway{preview: owner}}
 	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted))
 	contract := nextContract(t)
 	call := func(session *mcp.ClientSession, tool string, args nextstep.Object) *mcp.CallToolResult {
@@ -133,7 +142,7 @@ func TestBatchPreviewStartAndLegacyWire(t *testing.T) {
 	plan := call(session, "source.analysis.plan", args)
 	body = assertBatchWire(t, contract, plan)
 	id := analysis.BatchAnalysisID(scope, pin, mandateTestEpoch)
-	if plan.IsError || id == legacyID || body["analysisId"] != id || body["phase"] != "RUNNING" || body["mode"] != analysis.BatchMode {
+	if plan.IsError || body["revisionScope"] != "ANALYSIS" || id == legacyID || body["analysisId"] != id || body["phase"] != "RUNNING" || body["mode"] != analysis.BatchMode {
 		t.Fatal("batch start was not retained independently", body)
 	}
 	planWire, _ := json.Marshal(plan)
@@ -260,13 +269,72 @@ func assertBatchWire(t *testing.T, contract *jsonschema.Resolved, result *mcp.Ca
 	if err := contract.Validate(envelope.StructuredContent.Next); err != nil {
 		t.Fatal("invalid next", err)
 	}
-	if text, ok := result.Content[0].(*mcp.TextContent); !ok || text.Text != batchResultText {
+	if text, ok := result.Content[0].(*mcp.TextContent); !ok || !result.IsError && text.Text != batchResultText {
 		t.Fatal("batch result contained an unfixed text projection")
 	}
 	return ownerObject(result)
 }
 
-func TestPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.T) {
+func TestBatchTextDetailChatProjection(t *testing.T) {
+	enableCodelist255(t)
+	text := strings.Repeat("<>&è🌍", 1000)
+	const candidateID = "33333333-3333-4333-8333-333333333333"
+	for kind, field := range map[int]string{
+		batchNameDetail: "name", batchIntentDetail: "intent", batchLabelDetail: "label", batchTermDetail: "term",
+		batchPageLabelDetail: "label", batchPageTermDetail: "term",
+	} {
+		candidate := analysis.BatchCandidate{ID: candidateID, Label: text, Term: "urn:fixture"}
+		if field == "term" {
+			candidate.Term = text
+		}
+		item := analysis.BatchItem{Name: text, Intent: text, Candidates: []analysis.BatchCandidate{candidate}}
+		pos := batchColumnPosition{kind: kind}
+		var got strings.Builder
+		offset := 0
+		for more := true; more; {
+			body := nextstep.Object{"view": "CANDIDATES", "mode": analysis.BatchMode}
+			_, err := batchDetailPage(body, item, analysis.BatchItem{}, pos, func(p batchColumnPosition, again bool) nextstep.Object {
+				pos, more = p, again
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := localBatchResult(body, nil)
+			projectCachedChat(result)
+			page := ownerObject(result)
+			// The observation and the final structured reply are both projected.
+			projectChatPage(page, false)
+			projectChatPage(page, false)
+			wire, err := json.Marshal(page)
+			var reply struct{ Detail batchTextDetail }
+			if err != nil || json.Unmarshal(wire, &reply) != nil || reply.Detail.Field != field ||
+				reply.Detail.Offset != offset || reply.Detail.Text == "" ||
+				(kind >= batchLabelDetail && reply.Detail.CandidateID != candidateID) {
+				t.Fatalf("invalid %s fragment at %d", field, offset)
+			}
+			offset += len([]rune(reply.Detail.Text))
+			got.WriteString(reply.Detail.Text)
+			if offset > len([]rune(text)) {
+				t.Fatal("repeated fragment", field)
+			}
+			// Decoded JSON cannot attest to the origin of a fragment.
+			var cached nextstep.Object
+			if json.Unmarshal(wire, &cached) != nil {
+				t.Fatal("invalid wire")
+			}
+			chatProjection(cached)
+			if cached["detail"] != nil {
+				t.Fatal("untrusted detail survived")
+			}
+		}
+		if got.String() != text {
+			t.Fatal("changed text", field)
+		}
+	}
+}
+
+func TestPackBatchOfferWithoutVocabularyDropsHistoricalExamples(t *testing.T) {
 	s := &workflowServer{key: make([]byte, 32)}
 	engine := nextstep.Engine{}
 	scope := analysis.Scope{Service: "test", Principal: "user", Tenant: "tenant"}
@@ -307,19 +375,19 @@ func TestPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.T) {
 		}
 		return len(wire)
 	}
-	if size := wireSize(full); size <= analysis.BatchMaxResultBytes {
-		t.Fatalf("fixture unexpectedly fits with both examples: %d bytes", size)
+	if size := wireSize(full); size > analysis.BatchMaxResultBytes {
+		t.Fatalf("historical samples consumed the wire budget: %d bytes", size)
 	}
 	packed, err := s.packBatchOffer(engine, scope, full, expires)
 	if err != nil || len(packed) != 1 {
 		t.Fatalf("pack batch offer: items=%d err=%v", len(packed), err)
 	}
 	item := packed[0].Item
-	if len(item.Examples) != 1 || !bytes.Equal(item.Examples[0], first) || item.Candidates[0].Label != label {
+	if len(item.Examples) != 0 || item.Candidates[0].Label != label {
 		t.Fatalf("unexpected packed examples or candidate label: examples=%d labelBytes=%d", len(item.Examples), len(item.Candidates[0].Label))
 	}
-	if pos, more := batchColumnStart(item); !more || pos != (batchColumnPosition{kind: batchExampleDetail, index: 1}) {
-		t.Fatalf("continuation did not point to the omitted example: %+v, %t", pos, more)
+	if pos, more := batchColumnStart(item); more && pos.kind == batchExampleDetail {
+		t.Fatalf("continuation points to an example: %+v", pos)
 	}
 	full.Items = packed
 	if size := wireSize(full); size > analysis.BatchMaxResultBytes {
@@ -327,7 +395,7 @@ func TestPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.T) {
 	}
 }
 
-func TestPackBatchOfferUsesSpaceReleasedByExampleCursor(t *testing.T) {
+func TestBatchOfferHistoricalCursorDoesNotChangeProjection(t *testing.T) {
 	server := &workflowServer{key: make([]byte, 32)}
 	scope := analysis.Scope{Service: "s", Principal: "p", Tenant: "t"}
 	expires := time.Now().Add(time.Hour).Unix()
@@ -344,33 +412,86 @@ func TestPackBatchOfferUsesSpaceReleasedByExampleCursor(t *testing.T) {
 			Candidates:          []analysis.BatchCandidate{{ID: "44444444-4444-4444-8444-444444444444", Label: "label", Term: "urn:item", Score: 0.8}},
 		}}}}
 	item := &offer.Items[0].Item
-	all := item.Examples
-	fits := func() bool {
-		body, next := server.batchOfferBody(engine, scope, offer, expires)
-		return batchFits(body, next)
+	body, next := server.batchOfferBody(engine, scope, offer, expires)
+	before, _ := json.Marshal([]any{body, next})
+	item.TruncatedFields = []string{"examples"}
+	item.CandidateCursor = "SENT_900"
+	item.Examples = nil
+	body, next = server.batchOfferBody(engine, scope, offer, expires)
+	after, _ := json.Marshal([]any{body, next})
+	if !bytes.Equal(before, after) || bytes.Contains(after, []byte("SENT_900")) {
+		t.Fatal("historical example cursor changed the public offer")
 	}
-	for labelSize := 900; labelSize <= 1300; labelSize++ {
-		item.Candidates[0].Label = strings.Repeat("&", labelSize)
-		item.Examples, item.TruncatedFields = all, nil
-		if !fits() {
-			continue
-		}
-		item.Examples, item.TruncatedFields = all[:1], []string{"examples"}
-		if fits() {
-			continue
-		}
-		item.Examples = all[:0]
-		if !fits() {
-			continue
-		}
-		item.Examples, item.TruncatedFields = all, nil
-		packed, err := server.packBatchOffer(engine, scope, offer, expires)
-		if err != nil || len(packed) != 1 || len(packed[0].Item.Examples) != 2 {
-			t.Fatalf("the released cursor budget did not fit both examples: %v %v", len(packed), err)
-		}
-		return
+}
+func TestPackBatchOfferOmitsAllExamples(t *testing.T) {
+	enableCodelist255(t)
+	s := &workflowServer{key: make([]byte, 32)}
+	engine := nextstep.Engine{}
+	scope := analysis.Scope{Service: "test", Principal: "user", Tenant: "tenant"}
+	expires := time.Now().Add(time.Minute).Unix()
+	first := json.RawMessage(`"via Roma 1"`)
+	second, err := json.Marshal(strings.Repeat("<", 256))
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("failed to find the cursor boundary")
+	label := strings.Repeat("x", 5800)
+	full := analysis.BatchOffer{
+		ID: "11111111-1111-4111-8111-111111111111", AnalysisID: strings.Repeat("a", 64),
+		Items: []analysis.BatchOfferItem{{Item: analysis.BatchItem{
+			Name: "Address", Intent: "address", Attempt: 1, RemainingAttempts: 7,
+			RequestID: "22222222-2222-4222-8222-222222222222", CandidateCount: 1,
+			BatchColumnMetadata: analysis.BatchColumnMetadata{
+				DataType: "string",
+				Examples: []json.RawMessage{first, second},
+			},
+			Candidates: []analysis.BatchCandidate{{
+				ID: "33333333-3333-4333-8333-333333333333", Label: label, Term: "urn:example:address", Score: 0.9,
+			}},
+			Allowed: []string{"ADOPT", "REFORMULATE", "EXCLUDE", "PROPOSE"},
+		}}},
+	}
+	wireSize := func(offer analysis.BatchOffer) int {
+		t.Helper()
+		body, next := s.batchOfferBody(engine, scope, offer, expires)
+		body["next"] = next
+		wire, err := json.Marshal(nextstep.Object{
+			"_meta":             mcp.Meta{mcp.MetaKeyServerInfo: &mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}},
+			"content":           []mcp.Content{&mcp.TextContent{Text: batchResultText}},
+			"structuredContent": body,
+			"resultType":        "complete",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(wire)
+	}
+
+	packed, err := s.packBatchOffer(engine, scope, full, expires)
+	if err != nil || len(packed) != 1 {
+		t.Fatalf("pack batch offer: items=%d err=%v", len(packed), err)
+	}
+	item := packed[0].Item
+	if len(item.Examples) != 0 || item.Candidates[0].Label != label {
+		t.Fatalf("unexpected packed examples or candidate label: examples=%d labelBytes=%d", len(item.Examples), len(item.Candidates[0].Label))
+	}
+	if pos, more := batchColumnStart(item); more && pos.kind == batchExampleDetail {
+		t.Fatalf("continuation did not point to the omitted example: %+v, %t", pos, more)
+	}
+	full.Items = packed
+	if size := wireSize(full); size > analysis.BatchMaxResultBytes {
+		t.Fatalf("packed result exceeds the batch budget: %d bytes", size)
+	}
+}
+
+func TestBatchNoHistoricalExampleCursor(t *testing.T) {
+	enableCodelist255(t)
+	item := analysis.BatchItem{TruncatedFields: []string{"examples"}}
+	if _, more := batchColumnStart(item); more {
+		t.Fatal("example cursor")
+	}
+	if _, err := batchDetailPage(nextstep.Object{}, item, item, batchColumnPosition{kind: batchExampleDetail}, nil); err != analysis.ErrCursor {
+		t.Fatal(err)
+	}
 }
 
 func TestBatchResultBudgetCountsEscapingAndWaitEnvelope(t *testing.T) {
@@ -394,7 +515,7 @@ func TestBatchResultBudgetCountsEscapingAndWaitEnvelope(t *testing.T) {
 		nextstep.WaitRef{Read: "source.analysis.read", Args: selectors, Terminal: []string{"COMPLETE"}, Reason: reason},
 		time.Now(), time.Now().Add(time.Hour))
 	raw := func(padding string) *mcp.CallToolResult {
-		return &mcp.CallToolResult{StructuredContent: nextstep.Object{"analysisId": id, "padding": padding, "next": next}}
+		return &mcp.CallToolResult{StructuredContent: nextstep.Object{"analysisId": id, "name": padding, "next": next}}
 	}
 	var waitPadding string
 	for _, capability := range snapshot.ToolEligible() {
@@ -434,6 +555,7 @@ func TestBatchResultBudgetCountsEscapingAndWaitEnvelope(t *testing.T) {
 	waitEnvelope := func(padding string) *mcp.CallToolResult {
 		observation := nextstep.Observation("source.analysis.read", selectors, ownerObject(raw(padding)))
 		result := waitResult(true, observation, next)
+		projectCachedChat(result)
 		result.StructuredContent.(nextstep.Object)["analysisId"] = id
 		return s.finalizeBatch("ouf.wait", result)
 	}

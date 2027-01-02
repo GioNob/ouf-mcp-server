@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -70,9 +71,16 @@ type previewColumn struct {
 	Raw  json.RawMessage
 }
 
+// The owner decides the header in the picker. An uncertain proposal must
+// never supply column names to either chat or discovery.
+func HeaderPending(page map[string]any) bool {
+	return fileprivacy.HeaderPending(page)
+}
+
 func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int, batch ...bool) (Profile, []previewColumn, error) {
 	var page profilePage
-	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil {
+	obj := previewObject(body)
+	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil || (unit == nil || unit.UnitRef != "collection:0") && HeaderPending(obj) {
 		return Profile{}, nil, ErrProfile
 	}
 	view, err := page.normalize(unit, len(batch) > 0 && batch[0])
@@ -102,6 +110,13 @@ func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRe
 		var name string
 		if json.Unmarshal(col.Name, &name) == nil && UsableColumnName(name) {
 			columns[i].Name = name
+		}
+		if page.UnitRef != "collection:0" && obj["reasonCode"] == "COLUMN_PAGE" {
+			safe := fileprivacy.Column(previewObject(raw))
+			if safe["name"] == nil || safe["dataType"] == nil {
+				return Profile{}, nil, ErrProfile
+			}
+			raw, _ = json.Marshal(safe)
 		}
 		columns[i].Raw = raw
 	}

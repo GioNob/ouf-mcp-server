@@ -126,6 +126,20 @@ func (s Service) SavedObservation(ctx context.Context, id Identity, capability, 
 
 var observationCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
+const DiscoveryFrameWait = "SEM_DISCOVERY_FRAME_NOT_DRAINED"
+
+// ColumnAnswerInvalid names an answer that broke its contract. It is not an
+// outage: the same question would receive it again, so waiting never helps.
+const ColumnAnswerInvalid = "SEM_BATCH_RESPONSE_INVALID"
+
+func DiscoveryMaintenance(status int, code string) bool {
+	return code == DiscoveryFrameWait && (status == 400 || status == 409 || status == 422)
+}
+
+const callerDeadline = "CALLER_DEADLINE"
+
+var errCallerDeadline = errors.New("caller deadline reached")
+
 func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerObservation {
 	o := OwnerObservation{At: now, Status: response.Status, Code: "SUCCEEDED", Reason: "OWNER_OBSERVATION"}
 	header := response.RetryAfter
@@ -147,14 +161,21 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 	var floor time.Time
 	var timeout net.Error
 	switch {
+	case errors.Is(callErr, ErrTransportPermanent):
+		o.Code = ErrTransportPermanent.Error()
 	case errors.As(callErr, &timeout) && timeout.Timeout():
 		o.Code, o.Reason = "OWNER_NETWORK_INTERRUPTED", "OWNER_TIMEOUT"
 		floor = now.Add(time.Duration(PollIntervalSeconds) * time.Second)
-	case o.Status == 429 || o.Status == 503 || o.Status == 408:
+	case o.Status == 429 || o.Status == 503 || o.Status == 408 || DiscoveryMaintenance(o.Status, o.Code):
 		o.Reason = "TRANSIENT_OWNER_WAIT"
 		floor = now.Add(time.Duration(PollIntervalSeconds) * time.Second)
+	case callErr == errCallerDeadline:
+		o.Code, o.Reason = "OWNER_NETWORK_INTERRUPTED", callerDeadline
 	case callErr != nil:
 		o.Code = "OWNER_OUTCOME_UNCERTAIN"
+	}
+	if response.CredentialWait {
+		o.Reason = CredentialWait
 	}
 	var body map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(response.Body))
@@ -163,6 +184,9 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 	due, valid := OwnerDue(body, now, floor, header)
 	if !valid {
 		o.Reason = "RETRY_WINDOW_UNAVAILABLE"
+		if response.CredentialWait {
+			o.Reason = CredentialClockInvalid
+		}
 		return o
 	}
 	// Round up once at observation time to PostgreSQL timestamp precision.
@@ -173,6 +197,16 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 		}
 	}
 	return o
+}
+
+// OwnerDelay adds whole seconds without overflowing time.Duration. A checkpoint
+// must round-trip as an RFC3339 timestamp even for a very distant deadline.
+func OwnerDelay(origin time.Time, seconds int64) (time.Time, bool) {
+	last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
+	if seconds < 0 || seconds > last-origin.Unix() {
+		return time.Time{}, false
+	}
+	return time.Unix(origin.Unix()+seconds, int64(origin.Nanosecond())).UTC(), true
 }
 
 // OwnerDue returns the latest lower bound for the next observation. A stored
@@ -188,8 +222,8 @@ func OwnerDue(body map[string]any, now, floor time.Time, retryAfter string) (tim
 	relative := func(value any, origin time.Time, header bool) bool {
 		raw := fmt.Sprint(value)
 		seconds, err := strconv.ParseInt(raw, 10, 64)
-		if err == nil && seconds >= 0 && seconds <= int64(time.Duration(1<<63-1)/time.Second) {
-			later(origin.Add(time.Duration(seconds) * time.Second))
+		if at, ok := OwnerDelay(origin, seconds); err == nil && ok {
+			later(at)
 			return true
 		}
 		if header {
@@ -224,7 +258,7 @@ func OwnerDue(body map[string]any, now, floor time.Time, retryAfter string) (tim
 				}
 			}
 		}
-		for _, key := range []string{"pollAfterSeconds", "retryAfterSeconds", "Retry-After", "RetryAfter"} {
+		for _, key := range []string{"pollAfterSeconds", "retryAfterSeconds", "retryAfter", "Retry-After", "RetryAfter"} {
 			if v := obs[key]; v != nil && v != "" {
 				if !relative(v, origin, key == "RetryAfter" || key == "Retry-After") {
 					return time.Time{}, false

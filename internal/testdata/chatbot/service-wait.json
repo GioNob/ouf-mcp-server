@@ -1,0 +1,14 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "code" : "CSV_SERVICE_WAIT",
+  "next" : {
+    "action" : "POLL",
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_SERVICE_WAIT",
+    "userMessage" : "Un servizio è in attesa. La richiesta è conservata."
+  },
+  "reasonCode" : "OWNER_ERROR",
+  "retryAfter" : 15,
+  "retryable" : true,
+  "workflowState" : "ERROR"
+}

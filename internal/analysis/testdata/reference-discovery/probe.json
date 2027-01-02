@@ -1,0 +1,105 @@
+{
+  "nonce": "00000000-0000-4000-8000-000000000036",
+  "selection": {
+    "contract": "ReferenceLocalPreviewV1",
+    "expectedVersion": 8,
+    "revision": 1,
+    "ruleId": "00000000-0000-4000-8000-000000000009",
+    "optionId": "00000000-0000-4000-8000-000000000041",
+    "profileId": "p1",
+    "separator": ";",
+    "placeholders": [
+      "??"
+    ],
+    "visibility": "RESTRICTED",
+    "precisionConfirmed": false
+  },
+  "binding": {
+    "contract": "ReferenceBindingV1",
+    "tenant": "t1",
+    "sourceId": "csv-00000000-0000-4000-8000-000000000001",
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "revision": 1,
+    "configurationHash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "ruleId": "00000000-0000-4000-8000-000000000009",
+    "expectedVersion": 0,
+    "spec": {
+      "definitionId": "00000000-0000-4000-8000-000000000006",
+      "definitionVersion": 1,
+      "definitionHash": "sha256:834f84e1e98a2c230ea5416d7ec805281ef572dd428fd24c527f022da94fa484",
+      "direction": "OUTBOUND",
+      "target": {
+        "sourceId": "csv-00000000-0000-4000-8000-000000000008",
+        "type": "https://v.invalid/cabinet"
+      },
+      "profileId": "p1",
+      "components": [
+        {
+          "ordinal": 3,
+          "from": "https://v.invalid/powerCabinetCode",
+          "to": "https://v.invalid/cabinetCode"
+        }
+      ],
+      "separator": ";",
+      "placeholders": [
+        "??"
+      ],
+      "visibility": "RESTRICTED",
+      "precisionConfirmed": false
+    }
+  },
+  "examples": [
+    {
+      "row": 0,
+      "values": [
+        "T17; T23; ??"
+      ],
+      "citations": [
+        {
+          "parts": [
+            "T17"
+          ],
+          "effect": "LOOKUP"
+        },
+        {
+          "parts": [
+            "T23"
+          ],
+          "effect": "LOOKUP"
+        },
+        {
+          "parts": [
+            "??"
+          ],
+          "effect": "IGNORED"
+        }
+      ]
+    }
+  ],
+  "snapshotHash": "sha256:38af03cf18e1ff9a331b4007ec5a6e7559e4f078961f6587e2aa3f104fdaa6bf",
+  "definition": {
+    "contract": "ReferenceDefinitionV1",
+    "origin": "ouf",
+    "iri": "https://v.invalid/suppliedBy",
+    "inverseIri": "https://v.invalid/supplies",
+    "domain": "https://v.invalid/camera",
+    "range": "https://v.invalid/cabinet",
+    "maxOut": null,
+    "maxIn": null,
+    "profiles": [
+      {
+        "id": "p1",
+        "modes": [
+          "identico"
+        ],
+        "context": [],
+        "aliases": [],
+        "precise": false
+      }
+    ],
+    "definitionId": "00000000-0000-4000-8000-000000000006",
+    "version": 1,
+    "revisionId": "00000000-0000-4000-8000-000000000007"
+  },
+  "publication": null
+}

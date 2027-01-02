@@ -1,0 +1,33 @@
+{
+  "semanticId": "https://v.invalid/definitions/cameraCabinet",
+  "artifactType": "RELATIONSHIP",
+  "namespace": "https://v.invalid/definitions/",
+  "localName": "cameraCabinet",
+  "ownerRef": "municipality",
+  "authorityRef": "semantic-office",
+  "semanticVersion": "1.0.0",
+  "labels": {
+    "it": "Telecamera alimentata da un armadio"
+  },
+  "definition": {
+    "contract": "ReferenceDefinitionV1",
+    "origin": "ouf",
+    "iri": "https://v.invalid/suppliedBy",
+    "inverseIri": "https://v.invalid/supplies",
+    "domain": "https://v.invalid/camera",
+    "range": "https://v.invalid/cabinet",
+    "maxOut": null,
+    "maxIn": null,
+    "profiles": [
+      {
+        "id": "p1",
+        "modes": [
+          "identico"
+        ],
+        "context": [],
+        "aliases": [],
+        "precise": false
+      }
+    ]
+  }
+}

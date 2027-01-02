@@ -48,6 +48,30 @@ func TestMigrationHistory(t *testing.T) {
 		"1967fcda39e506d09fac3d3b78565a1daf6eb39d512642541c4a63c182535ccc",
 		// 031: D-129 table discovery draft and review effects.
 		"be8660f6f526943ed6c5bbe0ec718477ad30e5e6945195c6a1c3553efac71319",
+		// 032: owner-bound CSV proposals and revision checkpoints.
+		"b997c990425955dcaf92aa75b3c504245b39cad9bd4ffaa497785640855ccf98",
+		// 033: missing-terms journal from af7b3a7.
+		"a8957517f23c86e5331298f3808e011de435046e8f0e35bebe22f3357f00da9a",
+		// 034: proposals of a practice (voce 110).
+		"530fb3abe96f4d2fe4f978db9cf7e62341e2de0309ad447c6ff6f3e4915ed1bd",
+		// 035: safe historical batch projections.
+		"9319508dc2c45a56a5478a882adfc4f58a647c1686526cbafe71ac4200a378d0",
+		// 036: aggregate refusal on restart.
+		"97ec19b9c1eac88e5cd595d1262d4249a35876eeae4fe17d17e6f1e8e5247ab0",
+		// 037: one open data invitation per person and practice.
+		"f2c0fdf2f6d95127dd1dd78ac9f9dc1b4ed2d45909994af21bc76df4f7f0f0df",
+		// 038: filtered CSV refusal on restart.
+		"c4cda7ffaee5fef5a61b465328f0c9040ed064fed1c07e3a827912e48b116896",
+		// 039: separate claim and recovery clocks.
+		"05580d81f8d2da55ced7499c2dcda1eadc973488ad93d6fd693fe898cb92b695",
+		// 040: share a slow provider slot across transport fences.
+		"9fe8556bdc313fa29b5f32e5b78af959e01e18e9d0cf9da559a5dac698e54407",
+		// 041: reconcile recovered source reads without releasing newer attempts.
+		"c97d2b451ae7b3741989777e0e102b2bdab095a2f6ef4b66e4dc9a6342cf3468",
+		// 042: shared IAM outage clock and check fence.
+		"8e3d3138f17a2d54227095679101b9dde4b026089fd8d78daa886b0f3242732e",
+		// 043: first observation of an undated wait.
+		"c06082de5d67941a4be16aff0ffdafa17c0314fbb10c03301ad9b20a1dc8f66f",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

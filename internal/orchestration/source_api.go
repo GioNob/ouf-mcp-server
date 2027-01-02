@@ -15,16 +15,37 @@ import (
 	"github.com/google/uuid"
 )
 
+// RowOperation selects a private transport route. It never comes from
+// public source.api tool arguments or leaves MCP in the request envelope.
+type RowOperation uint8
+
+const (
+	RowProject RowOperation = iota + 1
+	RowRead
+	RowPropose
+	RowReconcile
+	RowPin
+	RowSource
+	RowDestinations
+	RowDestinationSelection
+)
+
+func (op RowOperation) DestinationRead() bool {
+	return op == RowDestinations || op == RowDestinationSelection
+}
+
 // The owner deduplicates commandKey. A fresh admission key is allowed only
 // after a typed transient refusal or an authorized negative receipt lookup.
 type SourceAPIIntent struct {
-	Arguments    json.RawMessage
-	AdmissionKey string
-	Deadline     time.Time
-	NotBefore    time.Time
-	Generation   int
-	HasAttempt   bool
-	Recoverable  bool
+	CodelistAbstention []byte
+	Arguments          json.RawMessage
+	AdmissionKey       string
+	Deadline           time.Time
+	NotBefore          time.Time
+	Generation         int
+	HasAttempt         bool
+	Recoverable        bool
+	Refused            bool // The owner answered this generation with a definitive refusal.
 }
 
 var ErrSourceAPIBudget = errors.New("source API command recovery budget exhausted")
@@ -38,7 +59,13 @@ type SourceAPIIntents interface {
 // A broken intermediary may have forwarded prepare before losing its response.
 // Typed owner refusals have a known outcome, even with a 5xx status.
 func sourceAPIReceiptUncertain(response GatewayResponse) bool {
-	if response.Status < 500 && response.Status != 429 {
+	if response.CredentialWait {
+		return false
+	}
+	if response.Problem != nil && response.Problem.exchange && response.Status != 429 && SourceAPITransient(response.Problem) {
+		return true
+	}
+	if !ExchangeTransient(response.Status, nil) {
 		return false
 	}
 	if response.Problem == nil {
@@ -91,11 +118,14 @@ func SourceAPITransient(p *Problem) bool {
 	if p == nil {
 		return false
 	}
+	if p.exchange {
+		return ExchangeTransient(p.Status, nil)
+	}
 	switch p.Code {
-	case "ONB_API_SOURCE_UNAVAILABLE", "SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED":
+	case "SOURCE_UNAVAILABLE", "ONB_API_SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED":
 		return p.Status == 429 || p.Status == 503
 	}
-	return !typedSourceAPIProblem(p.Code) && (p.Status == 429 || p.Status == 502 || p.Status == 503 || p.Status == 504)
+	return !typedSourceAPIProblem(p.Code) && ExchangeTransient(p.Status, nil)
 }
 
 func IsSourceAPIRead(capability string) bool {
@@ -159,12 +189,12 @@ func (b *SourceAPIReadBudget) Schedule(now time.Time, timeout time.Duration, p *
 		b.Exhausted = true
 		return
 	}
-	if timing.Deadline != nil && timing.Deadline.Before(b.Deadline) {
-		b.Deadline = *timing.Deadline
-	}
 	base := [...]int{5, 15, 60, 300, 900}
 	seconds := base[min(max(b.Attempts, 1), len(base))-1]
-	delay := max(PollIntervalSeconds, seconds+rand.IntN(seconds/5+1))
+	delay := max(PollIntervalSeconds, min(900, seconds+rand.IntN(seconds/5+1)))
+	if (AttemptEvent{Number: b.Attempts, Limit: 128, Deadline: b.Deadline, Timeout: timeout}).Slow(now) {
+		delay = 900
+	}
 	if timing.RetryAfter != nil {
 		if *timing.RetryAfter < 0 {
 			b.Exhausted = true
@@ -178,15 +208,16 @@ func (b *SourceAPIReadBudget) Schedule(now time.Time, timeout time.Duration, p *
 			delay = max(delay, n)
 		} else if at, err := http.ParseTime(p.RetryAfter); err == nil {
 			delay = max(delay, int((at.Sub(now)+time.Second-1)/time.Second))
-		} else {
-			b.Exhausted = true
-			return
-		}
+		} // A malformed delay says nothing: keep our own pace.
 	}
-	if delay > 86400 {
-		b.Exhausted = true
-		return
+	b.NotBefore = now.Add(time.Duration(min(delay, int((1<<63-1)/time.Second))) * time.Second)
+	b.Exhausted = timing.Retryable != nil && !*timing.Retryable || timing.Deadline != nil && !b.NotBefore.Add(timeout).Before(*timing.Deadline)
+	// The stored escalation clock never moves. Give this signed read enough
+	// time to observe the checkpoint after a long Retry-After.
+	if !b.NotBefore.Add(timeout).Before(b.Deadline) {
+		b.Deadline = b.NotBefore.Add(24 * time.Hour)
 	}
-	b.NotBefore = now.Add(time.Duration(delay) * time.Second)
-	b.Exhausted = b.Attempts >= 128 || timing.Retryable != nil && !*timing.Retryable || !b.NotBefore.Add(timeout).Before(b.Deadline)
+	if timing.Deadline != nil && timing.Deadline.Before(b.Deadline) {
+		b.Deadline = *timing.Deadline
+	}
 }

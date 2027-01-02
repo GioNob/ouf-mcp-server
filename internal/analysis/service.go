@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math/rand/v2"
 	"net/http"
 	"slices"
 	"time"
@@ -16,6 +15,10 @@ import (
 )
 
 type Coordinator struct {
+	CSVReviewArgs              func(version int64, releases int) map[string]any
+	CSVChoice                  string
+	savedOpening               bool // Read the ledger of the create, never send it.
+	CSVPage                    *CSVDestination
 	MaxColumnReformulations    *int
 	CommandKey                 string
 	Store                      Store
@@ -73,6 +76,11 @@ func (c Coordinator) authorization(ctx context.Context, i orchestration.Identity
 }
 
 func (c Coordinator) decision(ctx context.Context, i orchestration.Identity, cap manifest.Capability) (orchestration.AuthorizationDecision, error) {
+	return c.decisionOn(ctx, i, cap, orchestration.ResourceContext{})
+}
+
+// decisionOn asks about one resource. Empty means the capability as a whole.
+func (c Coordinator) decisionOn(ctx context.Context, i orchestration.Identity, cap manifest.Capability, resource orchestration.ResourceContext) (orchestration.AuthorizationDecision, error) {
 	if i.Delegation == "" {
 		return orchestration.AuthorizationDecision{}, &orchestration.AuthorizationDeniedError{ReasonCode: "DELEGATION_REQUIRED"}
 	}
@@ -82,8 +90,14 @@ func (c Coordinator) decision(ctx context.Context, i orchestration.Identity, cap
 	if !IdentityScope(i).Valid() {
 		return orchestration.AuthorizationDecision{}, orchestration.ErrUnauthorized
 	}
-	d, e := c.Service.Auth.Authorize(ctx, orchestration.AuthorizationRequest{Identity: i, Resource: orchestration.ResourceContext{ResourceType: "capability", TenantID: i.TenantID}, CapabilityID: cap.RequiredAuthorization, Owner: cap.Owner, OperationClass: cap.OperationClass})
+	if resource.ResourceType == "" {
+		resource = orchestration.ResourceContext{ResourceType: "capability", TenantID: i.TenantID}
+	}
+	d, e := c.Service.Auth.Authorize(ctx, orchestration.AuthorizationRequest{Identity: i, Resource: resource, CapabilityID: cap.RequiredAuthorization, Owner: cap.Owner, OperationClass: cap.OperationClass})
 	if e != nil {
+		if manifest.CodelistEnabled() && orchestration.ExchangeTransient(0, e) {
+			return orchestration.AuthorizationDecision{}, attemptFailure(mandateDecision(e), e)
+		}
 		return orchestration.AuthorizationDecision{}, e
 	}
 	if !d.Allowed || d.DecisionRef == "" {
@@ -116,7 +130,7 @@ func (c Coordinator) Epoch(ctx context.Context, i orchestration.Identity, unitRe
 func (c Coordinator) epochFor(ctx context.Context, i orchestration.Identity, tool string) (string, error) {
 	preview, ok := Find(c.Manifest, tool)
 	if !ok || preview.PublicationState != "ACTIVE" {
-		return "", ErrUnavailable
+		return "", ErrPreviewBinding
 	}
 	d, err := c.decision(ctx, i, preview)
 	return decisionEpoch(d), err
@@ -207,14 +221,39 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 		}
 	}
 	logicalID := AnalysisID(scope, pin, epoch)
+	// The predecessor stored a flat CSV profile even for table:0. Its
+	// digest covers COLUMNS, not the unit. Re-read that view under the same
+	// authority instead of trusting an excluded columnsHash on the UNIT.
+	flatCSV := func() error {
+		flat, names, err := c.readProfilePage(ctx, i, checksum, asset, profile, nil, Profile{}, 0, pageSize)
+		if err != nil {
+			return err
+		}
+		if flat.Version != first.Version || flat.ColumnCount != first.ColumnCount || !slices.Equal(names, firstHeaders) {
+			return ErrProfile
+		}
+		first, firstHeaders = flat, names
+		return nil
+	}
+	// Retained plans and fully checkpointed collections both need fresh
+	// visibility evidence. A table already resolved its UNIT above.
+	readFirstUnit := func() error {
+		if firstHeaders == nil {
+			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, asset, profile, unit, Profile{}, 0, pageSize)
+			return e
+		}
+		return nil
+	}
 	verifyRetained := func(v View) error {
 		if unit == nil {
 			return nil
 		}
-		if firstHeaders == nil {
-			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, asset, profile, unit, Profile{}, 0, pageSize)
-			if e != nil {
-				return e
+		if err := readFirstUnit(); err != nil {
+			return err
+		}
+		if unit.UnitRef == "table:0" && v.Profile.UnitRef == "" {
+			if err := flatCSV(); err != nil {
+				return err
 			}
 		}
 		if first != v.Profile {
@@ -332,12 +371,20 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 			return View{}, e
 		}
 	}
+	// Keep the flat identity for new CSV plans and interrupted flat
+	// previews. A checkpoint already pinned to UNIT stays on that view.
+	pageUnit := unit
+	if unit != nil && unit.UnitRef == "table:0" && profilePin.UnitRef == "" {
+		if err := flatCSV(); err != nil {
+			return View{}, err
+		}
+		pageUnit = nil
+	}
 	if len(headers) > 0 && unit != nil {
 		// Even a fully checkpointed collection must still be visible to its owner.
 		if unit.UnitRef == "collection:0" && len(headers) == profilePin.ColumnCount {
-			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, "", profile, unit, Profile{}, 0, pageSize)
-			if e != nil {
-				return View{}, e
+			if err := readFirstUnit(); err != nil {
+				return View{}, err
 			}
 		}
 		if firstHeaders != nil && first != profilePin {
@@ -360,7 +407,7 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 		page, names := first, firstHeaders
 		var err error
 		if offset != 0 || names == nil {
-			page, names, err = c.readProfilePage(ctx, i, checksum, asset, profile, unit, profilePin, offset, pageSize)
+			page, names, err = c.readProfilePage(ctx, i, checksum, asset, profile, pageUnit, profilePin, offset, pageSize)
 		}
 		if err != nil {
 			return View{}, err
@@ -491,7 +538,7 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 		AuthorizationCapabilityID: cap.RequiredAuthorization, GatewayBindingRef: cap.GatewayBindingRef,
 		MaxRequestBytes: maxRequest, CheckDecision: checkDecision, ManifestChecksum: checksum,
 		Arguments: task.Arguments, IdempotencyKey: dispatchKey, CorrelationID: uuid.NewString(),
-		Window: orchestration.AdmissionWindow, Timeout: time.Duration(task.MaxTimeMS) * time.Millisecond,
+		Window: orchestration.AdmissionWindow, Timeout: cap.OwnerTimeout(),
 		RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum:        orchestration.Cost{ToolCalls: 1, DistinctObjects: task.MaxObjects, ResultBytes: task.MaxBytes},
 	})
@@ -532,28 +579,38 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 			f.State, f.Code, f.Body = "HELD", InvalidOwner, nil
 		}
 	}
-	transient := r.Observation.Reason == "OWNER_TIMEOUT" || (r.Problem != nil &&
-		(r.Problem.Status == 429 || r.Problem.Status == 503 || r.Problem.Status == 408 || transientPolicyDenial(r.Problem, bundleVersion)))
-	if cap.OperationClass == "READ" && !r.Replay && r.AttemptID != uuid.Nil && transient {
-		delay := []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}[min(task.Attempts-1, 4)]
-		delay += time.Duration(rand.Int64N(int64(delay)/5 + 1))
-		f.Calls = 1
+	transient := r.Observation.Reason == "OWNER_TIMEOUT" || orchestration.ExchangeTransient(r.Observation.Status, callErr) ||
+		errors.Is(callErr, orchestration.ErrPolicyUnavailable) ||
+		r.Problem != nil && (orchestration.ExchangeTransient(r.Problem.Status, nil) || orchestration.DiscoveryMaintenance(r.Problem.Status, r.Problem.Code) || transientPolicyDenial(r.Problem, bundleVersion))
+	// The admission ledger refused before anything was sent, or a read lost its record.
+	fault, uncertain := orchestration.StoreFault(callErr)
+	fault = fault && (cap.OperationClass == "READ" || r.AttemptID == uuid.Nil && !uncertain)
+	if cap.OperationClass == "READ" && !r.Replay && transient || fault {
+		delay := batchBackoff(task.Attempts)
+		if r.AttemptID != uuid.Nil {
+			f.Calls = 1
+		}
 		var header string
 		if r.Problem != nil {
 			header = r.Problem.RetryAfter
 		}
 		var valid bool
-		f.NotBefore, valid = readRetryTime(r.Observation.At, delay, header, r.Body)
+		observed := r.Observation.At
+		if observed.IsZero() {
+			observed = time.Now()
+		}
+		f.NotBefore, valid = readRetryTime(observed, delay, header, r.Body)
 		if r.Observation.Due.After(f.NotBefore) {
 			f.NotBefore = r.Observation.Due
 		}
-		switch {
-		case !valid || r.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE":
+		if !valid || r.Observation.Reason == orchestration.InvalidWindow {
 			f.Code = InvalidOwner
-		case task.Attempts < MaxRetryAttempts && f.NotBefore.Before(task.FirstAttemptAt.Add(24*time.Hour)):
+		} else {
 			f.State, f.Code = "WAITING", "TRANSIENT_OWNER_WAIT"
-		default:
-			f.Code = "RETRY_BUDGET_EXHAUSTED"
+			event := orchestration.AttemptEvent{Number: task.Attempts, Limit: MaxRetryAttempts, Deadline: task.FirstAttemptAt.Add(batchBudget)}
+			if event.Slow(observed) {
+				f.NotBefore = maxTime(f.NotBefore, observed.Add(orchestration.SlowRetry))
+			}
 		}
 	}
 	if task.Tool == BatchTool {
@@ -595,8 +652,10 @@ func (c Coordinator) withAnalysisSuccessor(ctx context.Context, scope Scope, id,
 	return task
 }
 
+// PermissionReasons includes the exact answers of the owners: work stopped by
+// one of them resumes after the rights return.
 func PermissionReasons() []string {
-	return []string{"NO_APPLICABLE_GRANT", "CAPABILITY_NOT_DECLARED", "SCOPE_MISSING", "ACTOR_NOT_ALLOWED", "EXPLICIT_DENY", "OWNER_AUTHORIZATION_DENIED"}
+	return append(orchestration.OwnerDenials(), "NO_APPLICABLE_GRANT", "CAPABILITY_NOT_DECLARED", "SCOPE_MISSING", "ACTOR_NOT_ALLOWED", "EXPLICIT_DENY", "OWNER_AUTHORIZATION_DENIED")
 }
 
 func PermissionHold(code string) bool {

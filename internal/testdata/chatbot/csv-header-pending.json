@@ -1,0 +1,31 @@
+{
+  "actor" : "HUMAN_THS",
+  "allowedActions" : [ "WAIT_HUMAN_REVIEW", "READ_AGAIN" ],
+  "assetId" : "7eb480a2-5bf1-3e28-9414-6e8a15380cc4",
+  "format" : "CSV",
+  "headerConfirmationRequired" : true,
+  "next" : {
+    "action" : "WAIT_FOR_HUMAN",
+    "actor" : "HUMAN_THS",
+    "arguments" : {
+      "assetId" : "7eb480a2-5bf1-3e28-9414-6e8a15380cc4",
+      "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea"
+    },
+    "contract" : "ouf.next-step.v1",
+    "deadline" : "2026-01-01T10:15:00Z",
+    "human" : {
+      "decisionKind" : "CHOOSE_FILE",
+      "reviewUrl" : "https://ouf.example/trusted-human/managed-files/?assetId=7eb480a2-5bf1-3e28-9414-6e8a15380cc4&profileId=498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea"
+    },
+    "reasonCode" : "CSV_HEADER_CONFIRMATION_REQUIRED",
+    "tool" : "ouf.wait",
+    "userMessage" : "Tocca a te. Controlla in OUF che la prima riga del CSV contenga solo nomi di colonne e conferma."
+  },
+  "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+  "profileVersion" : 1,
+  "reasonCode" : "HUMAN_DECISION_PENDING",
+  "reviewUrl" : "https://ouf.example/trusted-human/managed-files/?assetId=7eb480a2-5bf1-3e28-9414-6e8a15380cc4&profileId=498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+  "userMessage" : "Tocca a te. Controlla in OUF che la prima riga del CSV contenga solo nomi di colonne e conferma.",
+  "waitUntil" : "2026-01-01T10:15:00Z",
+  "workflowState" : "PROFILE_AVAILABLE"
+}

@@ -96,8 +96,8 @@ func TestPublishedDiscoveryMCPDispatchUsesOwnerBindingAndScope(t *testing.T) {
 						}
 					}
 				}
-				if !found {
-					t.Fatal("published discovery tool missing")
+				if found != (scope == "ouf.semantic.discovery") {
+					t.Fatal("discovery visibility differs from scope")
 				}
 				args := map[string]any{"requestId": "11111111-1111-4111-8111-111111111111"}
 				if operation == "request" {

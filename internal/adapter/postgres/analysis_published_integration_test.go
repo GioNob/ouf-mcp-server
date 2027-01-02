@@ -56,7 +56,7 @@ func TestPublishedDurableFailuresAndCompatibility(t *testing.T) { // MCP-50T-07
 		{429, "SEM_BATCH_RATE_LIMITED", "WAITING", "TRANSIENT_OWNER_WAIT", 0, nil},
 		{503, "SEM_BATCH_UNAVAILABLE", "WAITING", "TRANSIENT_OWNER_WAIT", 0, nil},
 		{200, "", "HELD", analysis.InvalidOwner, 0, nil},
-		{403, "SEM_READ_RECEIPT_OR_POLICY_DENIED", "HELD", "OWNER_AUTHORIZATION_DENIED", 0, nil},
+		{403, "SEM_READ_RECEIPT_OR_POLICY_DENIED", "HELD", "SEM_READ_RECEIPT_OR_POLICY_DENIED", 0, nil},
 		{403, "NO_APPLICABLE_GRANT", "HELD", "NO_APPLICABLE_GRANT", 0, nil},
 		{403, "NO_APPLICABLE_GRANT", "WAITING", "TRANSIENT_OWNER_WAIT", 0, &older},
 		{403, "NO_APPLICABLE_GRANT", "HELD", "NO_APPLICABLE_GRANT", 0, &current},
@@ -154,7 +154,7 @@ func TestPublishedDurableFailuresAndCompatibility(t *testing.T) { // MCP-50T-07
 					t.Fatal(err)
 				}
 				exhausted, err := c.Step(ctx, i, v.ID, task.ID)
-				if err != nil || exhausted.Code != "RETRY_BUDGET_EXHAUSTED" || owner.batches != 1 {
+				if err != nil || exhausted.State != "WAITING" || exhausted.NotBefore.Before(time.Now().Add(14*time.Minute)) || owner.batches != 2 {
 					t.Fatal(exhausted, err)
 				}
 			}

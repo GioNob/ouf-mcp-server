@@ -1,0 +1,32 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "columnCount" : 3,
+  "columns" : [ {
+    "baseType" : "string",
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "STRING",
+    "dateReader" : "DATE_DMY_V1",
+    "name" : "Data",
+    "ordinal" : 2,
+    "role" : "ATTRIBUTE"
+  } ],
+  "hasMore" : false,
+  "nextOffset" : null,
+  "offset" : 2,
+  "origin" : {
+    "assetId" : "7eb480a2-5bf1-3e28-9414-6e8a15380cc4",
+    "mediaType" : "text/csv"
+  },
+  "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "schema" : "ouf.source-unit-profile.v1",
+  "schemaHash" : "sha256:708e376875453441f3cd8046e2f26d88f6797d521b1298751771ce34e851671d",
+  "sourceKind" : "FILE",
+  "status" : "READY",
+  "unitKind" : "TABLE",
+  "unitRef" : "table:0",
+  "view" : "UNIT",
+  "workflowState" : "PROFILE_COLUMNS"
+}

@@ -1,9 +1,12 @@
 package nextstep
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -134,6 +137,54 @@ func (e Engine) apiPractices(input, obs Object) Object {
 	return next
 }
 
+// APIRowCount accepts integers that survive a JSON round trip exactly.
+func APIRowCount(value any) (int64, bool) {
+	const maxRows = 1<<53 - 1
+	switch v := value.(type) {
+	case json.Number:
+		n, err := v.Int64()
+		return n, err == nil && n >= 0 && n <= maxRows
+	case float64:
+		return int64(v), v >= 0 && v <= maxRows && v == float64(int64(v))
+	case int:
+		return int64(v), v >= 0 && int64(v) <= maxRows
+	case int64:
+		return v, v >= 0 && v <= maxRows
+	}
+	return 0, false
+}
+
+// apiQuarantineMessage adds the rows left out to the message. When there is no
+// room for the whole explanation the words become fewer, never the numbers.
+func apiQuarantineMessage(msg string, obs Object) string {
+	rows, validRows := APIRowCount(obs["quarantinedRows"])
+	unknown, validUnknown := APIRowCount(obs["unidentifiedRows"])
+	if !validRows || !validUnknown || rows == 0 || unknown > rows {
+		return msg
+	}
+	long, short := " 1 riga è in quarantena perché contiene errori. Se quell’oggetto era già pubblicato, resta visibile la sua ultima versione valida. Quando la fonte la manderà corretta entrerà da sola.",
+		" 1 riga è in quarantena perché contiene errori: resta visibile l’ultima versione valida e, quando la fonte la corregge, entra da sola."
+	if rows > 1 {
+		long = fmt.Sprintf(" %d righe sono in quarantena perché contengono errori. Se quegli oggetti erano già pubblicati, resta visibile la loro ultima versione valida. Quando la fonte le manderà corrette entreranno da sole.", rows)
+		short = fmt.Sprintf(" %d righe sono in quarantena perché contengono errori: resta visibile l’ultima versione valida e, quando la fonte le corregge, entrano da sole.", rows)
+	}
+	which := ""
+	switch unknown {
+	case 0:
+	case 1:
+		which = " Di 1 riga non si capisce a quale oggetto si riferisce."
+	default:
+		which = fmt.Sprintf(" Di %d righe non si capisce a quali oggetti si riferiscono.", unknown)
+	}
+	if unknown > 0 {
+		which += " Per prudenza restano visibili anche gli oggetti che oggi non sono arrivati: alcuni potrebbero non esistere più."
+	}
+	if runes(msg+long+which) <= messageMax {
+		return msg + long + which
+	}
+	return msg + short + which
+}
+
 func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	if obs["schema"] != apiConversation {
 		return invalidAPIResult()
@@ -186,7 +237,11 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 		args["practiceRef"] = obs["practiceRef"]
 		return e.apiOwnerCommand(reason, apiPrepare, args, obs)
 	case "UNIT_REQUIRED":
-		return e.apiCall("SOURCE_API_UNIT_REQUIRED", apiRead, Object{"view": "UNIT", "practiceRef": obs["practiceRef"], "profileId": lookup(obs, "unitProfileRef.profileId"), "unitRef": "collection:0"})
+		args := Object{"view": "UNIT", "practiceRef": obs["practiceRef"], "profileId": lookup(obs, "unitProfileRef.profileId"), "unitRef": "collection:0"}
+		if manifest.RowModelEnabled() {
+			args["limit"] = analysis.BatchMaxItems
+		}
+		return e.apiCall("SOURCE_API_UNIT_REQUIRED", apiRead, args)
 	case "ANALYSIS_PENDING", "CHANGES_REQUESTED":
 		return e.apiCall("ANALYSIS_SUMMARY", "source.analysis.read", Object{"analysisId": obs["analysisId"], "view": "SUMMARY"})
 	case "REVIEW_REQUIRED":
@@ -212,7 +267,11 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	case "TIME_ZERO_COMPLETE":
 		if obs["positionConfirmed"] == true && obs["udpHandoffConfirmed"] == true && run["sourceId"] != nil && run["publicationRef"] != nil && run["runId"] != nil {
 			args := Object{"type": obs["canonicalType"], "publicationRef": obs["publicationRef"], "practiceRef": obs["practiceRef"]}
-			return e.apiCall("SOURCE_API_TIME_ZERO_COMPLETE", "urban.object.search", args)
+			next := e.apiCall("SOURCE_API_TIME_ZERO_COMPLETE", "urban.object.search", args)
+			if next["action"] == "CALL_TOOL" {
+				next["userMessage"] = apiQuarantineMessage(next["userMessage"].(string), obs)
+			}
+			return next
 		}
 	case "SELECTION_COMPLETE":
 		return apiDone("SOURCE_API_SELECTION_COMPLETE", "La lettura delle collezioni selezionate è completata.", "SUCCEEDED")
@@ -224,7 +283,7 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 			return e.apiReadSchemaIncident(obs)
 		}
 		if obs["definitive"] == true {
-			return apiDone("SOURCE_API_DELTA_COMPLETE", "L’acquisizione periodica ha un esito definitivo.", "SUCCEEDED")
+			return apiDone("SOURCE_API_DELTA_COMPLETE", apiQuarantineMessage("L’acquisizione periodica ha un esito definitivo.", obs), "SUCCEEDED")
 		}
 	case "SCHEMA_NOTICE_AVAILABLE":
 		return e.apiReadSchemaIncident(obs)

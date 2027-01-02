@@ -32,6 +32,7 @@ type Engine struct {
 	Signer              *Signer
 	Binding             []byte
 	CanPropose          func() bool
+	CanDecideDoubts     func() bool
 	DecisionKeys        func(string, string) (string, string, error)
 	ReformulationColumn func(string, string) (int, bool)
 	WaitRead            bool // Evaluating the result of a signed internal wait read.
@@ -46,7 +47,13 @@ type Engine struct {
 	Now                 func() time.Time
 	AnalysisID          func(string, string) string
 	CommandKey          func(string, Object, Object, Object) string
+	Summary             *SummaryRetry
+	RetryAttempt        int       // Retries of the same step already waited (D-155).
+	RetryDeadline       time.Time // Original cutoff from the signed read.
 	batchPollStart      time.Time
+	WaitStarted         time.Time // Recorded start of a replayable command.
+	FirstWaitStart      func([32]byte, time.Time) (time.Time, error)
+	waitStartFailed     bool
 }
 
 func step(action, reason, message string) Object {
@@ -92,30 +99,6 @@ func lookup(obj Object, path string) any {
 	return value
 }
 
-func incompleteColumn(obs Object) Object {
-	find := func(container Object) Object {
-		columns, _ := container["columns"].([]any)
-		for _, item := range columns {
-			column, _ := item.(Object)
-			if column["distinctValuesComplete"] == false {
-				return column
-			}
-		}
-		return nil
-	}
-	if column := find(obs); column != nil {
-		return column
-	}
-	layers, _ := lookup(obs, "metadata.layers").([]any)
-	for _, item := range layers {
-		layer, _ := item.(Object)
-		if column := find(layer); column != nil {
-			return column
-		}
-	}
-	return nil
-}
-
 func resumablePlanTask(item any) Object {
 	task, _ := item.(Object)
 	if predecessor, blocked := task["predecessor"].(Object); blocked {
@@ -144,24 +127,13 @@ func get(obs, input Object, paths string) any {
 		raw, err := json.Marshal(obs)
 		return err == nil && analysis.EmptyCandidatePage(request, raw)
 	case "#incompleteColumn":
-		return incompleteColumn(obs) != nil
+		return false // Historical manifest rule for cell pages.
 	case "#fileUnitBatchEnabled":
 		return analysis.FileUnitBatchEnabled()
 	case "#tableDiscoveryEnabled":
-		return analysis.ValidTableCatalogHash(analysis.TableCatalogHash()) && analysis.TableReviewOrigin() != ""
-	case "#distinctCursor":
-		// An absent continuation must fail the cursor branch even though
-		// a fresh COLUMNS request would otherwise validate without it.
-		cursor, _ := incompleteColumn(obs)["distinctValuesCursor"].(string)
-		return cursor
-	case "#afterCursorColumn":
-		// A distinct-values page always reports hasMore=false, even when
-		// subsequent columns remain in the immutable flat profile.
-		offset, e1 := strconv.Atoi(fmt.Sprint(obs["offset"]))
-		count, e2 := strconv.Atoi(fmt.Sprint(obs["columnCount"]))
-		if e1 == nil && e2 == nil && offset >= 0 && count > 0 && count <= 1024 && offset < count-1 {
-			return offset + 1
-		}
+		unit, _ := obs["unitRef"].(string)
+		return (analysis.CSVTable(unit) || analysis.TableReviewEnabled() && analysis.ValidTableCatalogHash(analysis.TableCatalogHash())) && analysis.TableReviewOrigin() != ""
+	case "#distinctCursor", "#afterCursorColumn":
 		return nil
 	case "#readyTask", "#timedTask":
 		tasks, _ := obs["tasks"].([]any)
@@ -389,17 +361,126 @@ func call(action, reason, tool string, args Object) Object {
 // AnalysisPlanPageSize bounds the first public task page of source.analysis.plan.
 const AnalysisPlanPageSize = 8
 
+// UDP verifies the publication only when it can show an object. An empty
+// partial page provides a continuation, never a receipt for the publication.
+func MatchesPublicationPage(page Object, publication, current string) bool {
+	if ref, present := page["publicationRef"]; present {
+		return ref == publication
+	}
+	items, ok := page["items"].([]any)
+	cursor, _ := page["nextCursor"].(string)
+	return ok && len(items) == 0 && page["partial"] == true && cursor != "" && cursor != current
+}
+
 func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, owner Object, failed bool) Object {
 	obs := owner
 	if !failed {
+		e = e.commandWait(c.ToolName, input, owner)
 		obs = observationAt(c.ToolName, input, owner, e.clock())
 		if c.ToolName == "ouf.ingestion.status" {
 			obs = recoveryObservation(obs)
 		}
 	}
+	if !failed && (c.ToolName == "urban.object.search" || c.ToolName == "semantic.search") {
+		if items, ok := owner["items"].([]any); ok && len(items) == 0 && (owner["nextCursor"] != nil && owner["nextCursor"] != "" || owner["hasMore"] == true || owner["truncated"] == true) {
+			cursor, _ := owner["nextCursor"].(string)
+			publication, _ := input["publicationRef"].(string)
+			current, _ := input["cursor"].(string)
+			if c.ToolName == "urban.object.search" && input != nil && input["canonicalType"] == nil && cursor != "" && cursor != current && (publication == "" || MatchesPublicationPage(owner, publication, current)) {
+				args := maps.Clone(input)
+				args["cursor"] = cursor
+				if e.Valid != nil && e.Valid(c.ToolName, args) {
+					return ensureProgress(c.ToolName, input, e.ownerNext(e.apiCall("UDP_NEXT_PAGE", c.ToolName, args), policy.Read, obs))
+				}
+			}
+			return e.ownerNext(ManualBlock("OWNER_RESULT_INVALID", "La ricerca è incompleta. La pagina è vuota, ma non posso verificare tutti i risultati.", "AGENT"), policy.Read, obs)
+		}
+	}
 	next := e.evaluate(c, policy, input, obs, failed)
-	if !failed && c.ToolName == "urban.object.search" {
+	if !failed && manifest.LiveCatalogsEnabled() && c.ToolName == "semantic.discovery.candidates" {
+		if choice := e.discoveryChoice(input, owner); choice != nil {
+			next = choice
+		}
+	}
+	if !failed && input["analysisId"] == nil && (c.ToolName == "semantic.discovery.status" || c.ToolName == "semantic.discovery.request") {
+		if continuation := e.discoveryContinuation(input, owner); continuation != nil {
+			next = continuation
+		}
+	}
+	if failed && obs["code"] == analysis.ErrCSVShape.Error() {
+		next = BatchBlock(analysis.ErrCSVShape.Error())
+	}
+	if c.ToolName == "urban.object.related_search" && input["canonicalType"] != nil && manifest.CSVPublicLinksEnabled() {
+		if !failed {
+			number, ok := owner["count"].(json.Number)
+			count, err := number.Int64()
+			if !ok || err != nil || count < 0 || owner["unit"] != "LINKS" {
+				next = ManualBlock("OWNER_RESULT_INVALID", "Non posso verificare il numero di collegamenti.", "OPERATOR")
+			} else {
+				msg := csvLinksPlace
+				switch {
+				case owner["truncated"] == true && count == 0:
+					msg += "L'elenco dei collegamenti pubblici è incompleto."
+				case owner["truncated"] == true && count == 1:
+					msg += "C'è almeno un collegamento pubblico."
+				case owner["truncated"] == true:
+					msg += fmt.Sprintf("Ci sono almeno %d collegamenti pubblici.", count)
+				case count == 0:
+					msg += "Non ci sono collegamenti pubblici." + csvLinksAdvice
+				case count == 1:
+					msg += "C’è un collegamento pubblico."
+				default:
+					msg += fmt.Sprintf("Ci sono %d collegamenti pubblici.", count)
+				}
+				next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
+			}
+		}
+	} else if c.ToolName == "urban.object.search" && input["canonicalType"] != nil {
+		if !failed && owner["publicationRef"] == input["publicationRef"] && owner["state"] == "VISIBLE" {
+			count := fmt.Sprint(owner["count"])
+			noun := " elementi."
+			if count == "1" {
+				noun = " elemento."
+			}
+			amount := count
+			if owner["truncated"] == true {
+				amount = "almeno " + count
+			}
+			msg := "I dati appena caricati sono consultabili. " + csvReadable + amount + noun
+			if held := CSVHeldTold(owner); held > 0 {
+				// The count is what this person can read, not all the data.
+				objects := "oggetti"
+				if count == "1" {
+					objects = "oggetto"
+				}
+				msg = csvReadable + amount + " " + objects + heldReceipt(held) + csvUpdateAdvice()
+			}
+			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
+		}
+	} else if !failed && c.ToolName == "urban.object.search" {
 		next = e.apiSearchNext(input, owner, next)
+		if next["reasonCode"] == "NO_OBJECTS" && manifest.RowModelV2Enabled() {
+			// Say the same for every empty search. It must not reveal data
+			// that the person cannot see.
+			next["userMessage"] = csvEmptySearch
+		}
+	}
+	if !failed && manifest.ReferencesEnabled() && c.ToolName == "semantic.get" && input["analysisId"] == nil {
+		if directions := referenceDirections(input, owner); directions != nil {
+			next = directions
+		}
+	}
+	if manifest.ReferencesEnabled() && c.ToolName == "urban.object.related_search" && input["canonicalType"] == nil {
+		if !failed {
+			next = e.relatedPage(c.ToolName, input, owner)
+		} else if FailureCode(obs) == "REFERENCE_CURSOR_STALE" {
+			next = ManualBlock("REFERENCE_CURSOR_STALE", "I collegamenti sono cambiati. Riparti dalla prima pagina con i permessi correnti.", "AGENT")
+		}
+	}
+	if !failed && c.ToolName == "source.file.upload.status" && owner["status"] == "REJECTED" {
+		if refused := uploadRefused(owner["code"]); refused != nil {
+			next = refused
+		}
 	}
 	if !failed && obs["schema"] == apiConversation && obs["state"] == "TIME_ZERO_COMPLETE" &&
 		next["action"] == "CALL_TOOL" && next["tool"] == "urban.object.search" {
@@ -408,7 +489,43 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		obs = nil
 		e.Observed = orchestration.OwnerObservation{}
 	}
-	return ensureProgress(c.ToolName, input, e.ownerNext(next, policy.Read, obs))
+	if manifest.RowModelV2Enabled() && next["action"] == "CALL_TOOL" {
+		switch next["reasonCode"] {
+		case "ASSET_AVAILABLE":
+			next["userMessage"] = "Ho ricevuto il file. Ne controllo la struttura."
+		case "SOURCE_UNIT_READY":
+			next["userMessage"] = "La tabella è pronta. Leggo le colonne del file."
+		case "PLAN_COLUMN_DISCOVERY":
+			if input["unitRef"] == "table:0" {
+				next["userMessage"] = "Avvio l’analisi della tabella e apro la pratica per questo file."
+			}
+		}
+	}
+	return ensureProgress(c.ToolName, input, pickerPending(e.ownerNext(next, policy.Read, obs)))
+}
+
+// uploadRefused gives the reason recorded with the refusal. The upload page has already shown the exact limit.
+func uploadRefused(code any) Object {
+	var reason, message string
+	switch code {
+	case "SIZE_INVALID":
+		reason, message = "FILE_SIZE_REFUSED", "Il file è vuoto oppure supera un limite di questa installazione: la pagina di caricamento dice quale. "+
+			"Se è troppo grande, dividilo in file più piccoli oppure chiedi all’amministratore di aumentare il limite. Poi carica il nuovo file."
+	case "FORMAT_UNSUPPORTED":
+		reason, message = "FILE_FORMAT_REFUSED", "Il formato del file non è fra quelli accettati: la pagina di caricamento li elenca. "+
+			"Salva il file in uno di quei formati, poi caricalo di nuovo."
+	default:
+		return nil
+	}
+	return Block(reason, "source.file.upload", message)
+}
+
+// pickerPending tells the person that the chat keeps checking by itself.
+func pickerPending(next Object) Object {
+	if next["action"] == "POLL" && next["reasonCode"] == "FILE_SELECTION_PENDING" {
+		next["userMessage"] = "La scelta del file è ancora aperta. Continuo a controllare finché arriva il file o scade il tempo."
+	}
+	return next
 }
 
 func (e Engine) AnalysisSuccessorFallback(id string) Object {
@@ -473,7 +590,7 @@ func ensureProgress(tool string, input, next Object) Object {
 			return false
 		}
 		if target["arguments"] == nil {
-			if next["action"] == "BLOCKED" && next["actor"] == "AGENT" && apiInteractiveRetry(next["reasonCode"], tool) {
+			if next["action"] == "BLOCKED" && next["actor"] == "AGENT" && (apiInteractiveRetry(next["reasonCode"], tool) || correctionRetry(next)) {
 				return false
 			}
 			return true
@@ -503,6 +620,7 @@ func ManualBlock(reason, message, actor string) Object {
 	s := Block(reason, "", message)
 	s["actor"] = actor
 	s["alternatives"] = []Object{{"action": "WAIT_FOR_HUMAN", "reasonCode": reason, "userMessage": message}}
+	FitMessages(s)
 	return s
 }
 
@@ -551,7 +669,7 @@ func (e Engine) blockTarget(reason, tool string, args Object, message, actor str
 // grant ID or intended role changes. Read the complete role catalogue before
 // preparing a role proposal, preserving unrelated entries and assignments.
 func PermissionDenied(capability, reason string) Object {
-	message := "Manca il permesso per " + capability + ". Verifica la configurazione dei permessi nella THS."
+	message := "Manca il permesso " + capability + ". Chiedilo all’amministratore dei permessi."
 	s := Block(reason, "", message)
 	s["actor"] = "HUMAN_THS"
 	read := func(view, instruction string) Object {
@@ -658,8 +776,24 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
+	// Only an explicit human wait may precede the header privacy barrier.
+	// Older owners and unconfirmed sheets still need manual confirmation.
+	if !failed && (c.NextPolicy == "profile" || c.NextPolicy == "preview") && analysis.HeaderPending(obs) &&
+		(len(policy.Rules) == 0 || policy.Rules[0].Action != "WAIT_FOR_HUMAN" || !matches(policy.Rules[0].When, obs, input)) {
+		if obs["reasonCode"] == "WAIT_DEADLINE_EXPIRED" {
+			return ManualBlock("WAIT_DEADLINE_EXPIRED", "L’attesa automatica è terminata. Se il file è ancora disponibile, puoi controllarlo in OUF.", "HUMAN_THS")
+		}
+		msg := "Conferma le intestazioni nella pagina di caricamento di ouf prima di continuare."
+		if obs["format"] == "XLSX" || obs["unitKind"] == "SHEET" || obs["units"] != nil {
+			msg = "Seleziona il foglio e conferma le intestazioni nella scheda THS. Riprendi dal nuovo profilo CSV della tabella."
+		}
+		return ManualBlock("HEADER_CONFIRMATION_REQUIRED", msg, "HUMAN_THS")
+	}
 	if c.ToolName == apiNotices && !failed {
 		return e.apiNoticePage(input, obs)
+	}
+	if c.ToolName == manifest.CodelistDoubtsTool && !failed {
+		return e.doubtsNext(input, obs)
 	}
 	if conversation := apiConversationObservation(c.ToolName, input, obs); conversation != nil {
 		next := e.apiConversationResult(c.ToolName, input, conversation)
@@ -669,7 +803,26 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		return next
 	}
 	if failed {
-		return e.failure(c, policy, input, obs)
+		// D-155 (voce 111): a refusal reaches the operator only for a fault
+		// that a person must repair. See failureTable.
+		code := FailureCode(obs)
+		class, repair, _ := ClassifyFailure(code)
+		next := e.failure(c, policy, input, obs)
+		switch failureRoute(code, next) {
+		case FailureCorrect:
+			problems, _ := obs["invalidArguments"].(Object)
+			return Correction(code, c.ToolName, problems)
+		case FailureRepair:
+			return ManualBlock(code, repair, "OPERATOR")
+		}
+		if problems, ok := obs["invalidArguments"].(Object); ok && class == FailureCorrect && next["action"] == "BLOCKED" && next["actor"] == "AGENT" {
+			// Name the arguments to correct, keeping the rule's ways to recover them.
+			corrected := Correction(code, c.ToolName, problems)
+			alts, _ := next["alternatives"].([]Object)
+			corrected["alternatives"] = append(corrected["alternatives"].([]Object), alts[:min(len(alts), 3)]...)
+			return corrected
+		}
+		return next
 	}
 	if c.ToolName == "source.analysis.step" && e.AnalysisSuccessor != nil {
 		rule := manifest.Rule{Tool: c.ToolName, Args: map[string]string{"analysisId": "@analysisId", "taskId": "@taskId", "commandKey": "#uuid"}}
@@ -700,10 +853,21 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			return ManualBlock("HANDOFF_DEADLINE_REQUIRED", "Aggiorna l’owner Onboarding per ottenere la scadenza del selettore.", "OPERATOR")
 		}
 		if c.ToolName == "source.file.upload.status" && obs["state"] == "PENDING" && obs["pickerUrl"] == nil {
-			if end, err := time.Parse(time.RFC3339Nano, waitUntil); err == nil && !e.clock().Before(end) {
+			end, err := time.Parse(time.RFC3339Nano, waitUntil)
+			if err == nil && !e.clock().Before(end) {
 				return (WaitRef{Read: c.ToolName, Args: input}).Block("WAIT_DEADLINE_EXPIRED", "L’attesa è scaduta.")
 			}
-			return Block("HANDOFF_REFERENCE_REQUIRED", "ouf.wait", "Riprendi l’attesa con il waitRef ricevuto all’apertura del selettore.")
+			// Voce 108: the person is still choosing. Check again by itself,
+			// more and more spaced, until the link expires; never ask to write.
+			args := Object{"handoffId": get(obs, input, "@handoffId|handoffId")}
+			if err != nil || e.Valid == nil || !e.Valid(c.ToolName, args) {
+				return Block("HANDOFF_REFERENCE_REQUIRED", "source.file.upload", "Apri un nuovo selettore per scegliere il file.")
+			}
+			now := e.clock()
+			next := call("POLL", "FILE_SELECTION_PENDING", c.ToolName, args)
+			next["pollAfterSeconds"] = int(PickerCheckAt(obs, now, time.Time{}, end).Sub(now).Round(time.Second) / time.Second)
+			next["terminalStates"] = []string{"STAGED", "PROFILED", "QUARANTINED", "REJECTED", "ERROR", "EXPIRED"}
+			return next
 		}
 	}
 	if obs["replay"] == true {
@@ -746,6 +910,13 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 				}
 				break
 			}
+		}
+	}
+	// Keep the job or request reference when continuing directly from schema.
+	if (c.NextPolicy == "profile" || c.NextPolicy == "preview") && obs["columns"] != nil && get(obs, input, "profileId") == nil {
+		if id := get(obs, input, "resultRef|@profileId"); id != nil {
+			obs = maps.Clone(obs)
+			obs["profileId"] = id
 		}
 	}
 	for _, r := range policy.Rules {
@@ -845,6 +1016,12 @@ func (e Engine) ownerCall(reason, tool string, args, obs Object) Object {
 
 func (e Engine) ownerPoll(reason, tool string, args, obs Object, terminal []string) Object {
 	next := call("POLL", reason, tool, args)
+	if class, _, _ := ClassifyFailure(reason); class == FailureRetry {
+		next["pollAfterSeconds"] = int(RetryWait(e.RetryAttempt) / time.Second)
+		if !e.RetryDeadline.IsZero() {
+			next["deadline"] = e.RetryDeadline.UTC().Format(time.RFC3339Nano)
+		}
+	}
 	next["terminalStates"] = terminal
 	return e.ownerNext(next, tool, obs)
 }
@@ -857,7 +1034,11 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		return next
 	}
 	now := e.clock()
-	pollStart := now
+	start := e.WaitStarted
+	if start.IsZero() || start.After(now) {
+		start = now
+	}
+	pollStart := start
 	if !e.batchPollStart.IsZero() {
 		pollStart = e.batchPollStart
 	}
@@ -873,7 +1054,7 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		}
 		floor = pollStart.Add(interval)
 		if seconds, ok := next["pollAfterSeconds"].(int); ok {
-			explicit := now.Add(time.Duration(seconds) * time.Second)
+			explicit := start.Add(time.Duration(seconds) * time.Second)
 			if explicit.After(floor) {
 				floor = explicit
 			}
@@ -891,6 +1072,10 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if successor := e.AnalysisSuccessor; successor != nil && tool == "source.analysis.step" && args["taskId"] == successor.ID {
 		obs = Object{"notBefore": successor.NotBefore.UTC().Format(time.RFC3339Nano), "state": successor.State}
 	}
+	end, deadlineValid := e.machineDeadline(obs)
+	if action == "POLL" && !admission {
+		floor = LocalCheckAt(now, floor, end)
+	}
 	ownerReason, _ := obs["ownerDueReason"].(string)
 	if e.Observed.Reason != "" {
 		ownerReason = e.Observed.Reason
@@ -900,6 +1085,10 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	}
 	if e.SavedObservation != nil {
 		saved, err := e.SavedObservation(tool, args)
+		if passing, _ := orchestration.StoreFault(err); passing {
+			// Our database did not say when. A short pause of ours is always safe.
+			saved, err = orchestration.OwnerObservation{Due: now.Add(time.Duration(orchestration.PollIntervalSeconds) * time.Second)}, nil
+		}
 		if err != nil {
 			return ManualBlock("OWNER_CLOCK_UNAVAILABLE", "Verifica il termine registrato per la lettura.", "OPERATOR")
 		}
@@ -927,9 +1116,15 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if !valid {
 		return ManualBlock("RETRY_WINDOW_UNAVAILABLE", "Verifica la finestra di ripresa con il proprietario.", "OPERATOR")
 	}
-	if action == "CALL_TOOL" && !due.After(now) {
+	if action == "CALL_TOOL" && !due.After(now) && !PrivateArguments(args) {
 		next["contract"] = checkedOwnerCall{tool: tool, arguments: argumentDigest(args)}
 		return next
+	}
+	if due.IsZero() {
+		due = now
+	}
+	if e.waitStartFailed {
+		return ManualBlock("WAIT_START_UNAVAILABLE", "Non posso verificare da quando il lavoro è in attesa. Chiedi all’operatore di ripristinare lo storico, poi rileggi lo stato della pratica senza reinviare il comando.", "OPERATOR")
 	}
 	// The signed batch reason selects the durable STATUS observation in ouf.wait.
 	if reason != AnalysisRunning && (ownerReason == "OWNER_TIMEOUT" || ownerReason == "TRANSIENT_OWNER_WAIT") && due.After(now) && !admission {
@@ -938,16 +1133,40 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if next["terminalStates"] == nil {
 		next["terminalStates"] = []string{"SUCCEEDED", "FAILED", "CANCELLED"}
 	}
-	end, valid := e.machineDeadline(obs)
+	// A new signed observation can outlive a local escalation clock.
+	// Separate owner and authority cutoffs below still win.
+	localRetry := false
+	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry && !admission && (CSVPublicationRead(tool, args) || tool == "source.analysis.read") {
+		localRetry = end.IsZero() && deadlineValid
+		until := e.RetryDeadline
+		if until.IsZero() {
+			until = now.Add(24 * time.Hour)
+		}
+		if !due.Before(until) {
+			until = due.Add(24 * time.Hour)
+		}
+		if e.Summary != nil && e.Summary.Optional {
+			localRetry = false
+			until = e.Summary.Until
+			if !due.Before(until) {
+				return CSVSummaryExpired()
+			}
+		} else if e.Summary != nil && !due.Before(e.Summary.Until) {
+			summary := *e.Summary
+			summary.Until = until
+			e.Summary = &summary
+		}
+		next["deadline"] = until.UTC().Format(time.RFC3339Nano)
+	}
 	explicitPoll := action == "POLL" && !admission && next["deadline"] != nil
 	if explicitPoll {
 		explicit, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["deadline"]))
-		valid = valid && err == nil
+		deadlineValid = deadlineValid && err == nil
 		if end.IsZero() || explicit.Before(end) {
 			end = explicit
 		}
 	}
-	if !valid {
+	if !deadlineValid {
 		return ManualBlock("RETRY_WINDOW_UNAVAILABLE", "Verifica la scadenza del lavoro con l’owner.", "OPERATOR")
 	}
 	if !end.IsZero() && !admission {
@@ -959,7 +1178,27 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		}
 		next["deadline"] = end.UTC().Format(time.RFC3339Nano)
 	}
-	return e.Signer.issuePoll(e.Binding, next, obs, pollStart, due)
+	attempt := 0
+	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry {
+		attempt = e.RetryAttempt
+	}
+	return e.Signer.issuePoll(e.Binding, next, obs, start, due, attempt, pollOptions{summary: e.Summary, localRetry: localRetry})
+}
+
+// ResumeLocalRead issues a fresh observation after the caller passes access
+// checks again. It cannot renew a mandate, a human choice or an owner deadline.
+func (e Engine) ResumeLocalRead(ref WaitRef) Object {
+	if !ref.LocalRetry || len(ref.Terminal) == 0 || ref.Decision != "" || ref.InputID != "" ||
+		(ref.Read != "source.analysis.read" && !CSVPublicationRead(ref.Read, ref.Args)) ||
+		e.Valid == nil || !e.Valid(ref.Read, ref.Args) {
+		return nil
+	}
+	if class, _, _ := ClassifyFailure(ref.Reason); class != FailureRetry {
+		return nil
+	}
+	e.RetryAttempt, e.Summary = ref.Attempt, ref.Summary
+	e.RetryDeadline, e.WaitStarted = time.Time{}, time.Time{}
+	return e.ownerPoll(ref.Reason, ref.Read, ref.Args, Object{"notBefore": ref.NotBefore}, ref.Terminal)
 }
 
 func (e Engine) machineDeadline(obs Object) (time.Time, bool) {
@@ -1050,6 +1289,9 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		code = "OWNER_REQUEST_FAILED"
 	}
 	status := fmt.Sprint(get(obs, nil, "Status|status"))
+	if obs["authorizationPhase"] == "OWNER" && (orchestration.OwnerDenial(code) || code == "OWNER_AUTHORIZATION_DENIED") {
+		return BatchBlock(code)
+	}
 	if next := e.semanticDenial(c.ToolName, code, args, obs); next != nil {
 		return next
 	}
@@ -1153,7 +1395,23 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		}
 		return ManualBlock(code, "Verifica il budget di ammissione e la disponibilità di una finestra di ripresa.", "OPERATOR")
 	}
-	retryable := obs["retryable"] == true || (obs["retryable"] == nil && (status == "503" || status == "429"))
+	retryable := obs["retryable"] == true
+	switch observedFailureClass(FailureCode(obs), obs) {
+	case FailureRetry:
+		retryable = true
+	case FailureFinal:
+		retryable = false
+	default:
+		if obs["retryable"] == nil {
+			retryable = status == "503" || status == "429"
+			if c.ToolName == "source.onboarding.read" ||
+				args["canonicalType"] != nil && (c.ToolName == "urban.object.search" || c.ToolName == "urban.object.related_search") ||
+				manifest.CodelistEnabled() && (PrivateArguments(args) || c.ToolName == "semantic.proposal.read" && args["commandKey"] != nil) {
+				httpStatus, _ := strconv.Atoi(status)
+				retryable = orchestration.ExchangeTransient(httpStatus, nil)
+			}
+		}
+	}
 	safe := c.OperationClass == "READ" || c.OperationClass == "SEARCH" || (args["commandKey"] != nil && args["commandKey"] != "")
 	flags := Object{}
 	maps.Copy(flags, obs)
@@ -1231,6 +1489,15 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 				return e.apiPoll(code, target, maps.Clone(projected), obs, previous, r.Terminal...)
 			}
 			s["terminalStates"] = r.Terminal
+			if r.When["retryable"] == "true" {
+				// The rule has already established a safe, transient read. A raw
+				// upstream code may not itself be a classified retry reason.
+				if _, _, known := ClassifyFailure(code); !known && CSVPublicationRead(target, projected) {
+					s["reasonCode"] = "TRANSIENT_OWNER_WAIT"
+				}
+				// Waits grow with each retry of the same step (D-155).
+				s["pollAfterSeconds"] = int(RetryWait(e.RetryAttempt) / time.Second)
+			}
 		}
 		return s
 	}
@@ -1239,4 +1506,13 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 
 func AdmissionWindowCode(code string) bool {
 	return code == "TOOL_SELECTION_STALL" || strings.HasSuffix(code, "_WINDOW_BUDGET_EXHAUSTED")
+}
+
+// CSVHeldTold is the positive count included in a verified UDP row receipt.
+func CSVHeldTold(owner Object) int64 {
+	n, ok := ownerInt(owner["heldRows"])
+	if !ok || n <= 0 {
+		return 0
+	}
+	return n
 }

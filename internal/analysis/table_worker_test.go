@@ -17,10 +17,14 @@ import (
 type tableWorkerFixtureStore struct {
 	TableWorkerStore
 	recorded TableWork
+	busy     bool
 }
 
 func (s *tableWorkerFixtureStore) BeginTableDispatch(_ context.Context, job TableWork, _ string, _ time.Time) error {
 	s.recorded = job
+	if s.busy {
+		return ErrBatchDispatchBudget
+	}
 	return nil
 }
 func (s *tableWorkerFixtureStore) TableProfileSummary(context.Context, TableWork) ([]TableWorkItem, error) {
@@ -39,7 +43,7 @@ func (g *tableWorkerFixtureGateway) Read(context.Context, BatchMandateKey) (Batc
 }
 func (g *tableWorkerFixtureGateway) Dispatch(_ context.Context, in BatchMandateDispatch, _ int64) (orchestration.GatewayResponse, string, error) {
 	g.requests++
-	if in.Operation != TableRowClasses {
+	if in.Operation != TableRowClasses && in.Operation != "semantic.discovery.status" {
 		panic(in.Operation)
 	}
 	return g.response, "", nil
@@ -55,7 +59,7 @@ func TestTableWorkerHoursLongOutageAndRevocation(t *testing.T) {
 	now := time.Now().UTC()
 	first := now
 	id := strings.Repeat("b", 64)
-	signed := BatchMandateView{Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: id, ExpiresAtMs: now.Add(30 * time.Hour).UnixMilli()}
+	signed := BatchMandateView{Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: id, ExpiresAtMs: now.Add(72 * time.Hour).UnixMilli()}
 	m := BatchMandate{StartRef: uuid.NewString(), Ref: signed.Ref, Generation: 1, Version: 1, State: "ACTIVE"}
 	raw, _ := json.Marshal(struct {
 		BatchMandateView
@@ -70,6 +74,26 @@ func TestTableWorkerHoursLongOutageAndRevocation(t *testing.T) {
 	job := TableWork{Start: BatchStart{ID: id, Mandate: m}, CatalogHash: catalog, Lease: now.Add(BatchLease),
 		Columns: []TableWorkItem{{Ordinal: -1, State: TableWorkState{Stage: TableRowClasses}}}}
 	worker := BatchWorker{Manifest: snapshot, Mandates: g, Now: func() time.Time { return now }}
+	t.Run("FrameMaintenance", func(t *testing.T) {
+		const request = "f61504c7-839c-4654-82dc-d25ad6323324"
+		gateway := &tableWorkerFixtureGateway{view: signed, response: orchestration.GatewayResponse{Status: 200, RetryAfter: "90", Body: []byte(`{"requestId":"` + request + `","state":"FAILED","recoveryState":"BLOCKED","errorCode":"SEM_DISCOVERY_FRAME_NOT_DRAINED"}`)}}
+		w, work := worker, job
+		w.Mandates = gateway
+		work.Columns = []TableWorkItem{{State: TableWorkState{Stage: BatchStatus, RequestID: request, Intent: "test", Reformulations: 1, Started: first, Attempts: 3}}}
+		before := string(csvRemote(work, work.Columns[0], nil, "test"))
+		results, err := w.tableWork(t.Context(), store, work, BatchLimits{})
+		if err != nil || len(results) != 1 {
+			t.Fatal(err, results)
+		}
+		r := results[0]
+		if r.BlockCode != "" || r.State.Stage != BatchRequest || r.State.RequestID != "" || r.Due.Before(now.Add(90*time.Second)) || r.State.Reformulations != 1 || r.State.Attempts != 4 || r.State.Intent != "test" {
+			t.Fatal(r)
+		}
+		work.Columns[0].State = r.State
+		if string(csvRemote(work, work.Columns[0], nil, "test")) == before {
+			t.Fatal("reused closed request")
+		}
+	})
 	for range 7 {
 		job.Lease = now.Add(BatchLease)
 		result, err := worker.tableWork(t.Context(), store, job, BatchLimits{})
@@ -92,12 +116,20 @@ func TestTableWorkerHoursLongOutageAndRevocation(t *testing.T) {
 		t.Fatal(revoked, err, g.requests)
 	}
 	g.view = signed
-	now = first.Add(24 * time.Hour)
+	now = first.Add(48 * time.Hour)
 	job.Lease = now.Add(BatchLease)
 	exhausted, err := worker.tableWork(t.Context(), store, job, BatchLimits{})
-	if err != nil || exhausted[0].BlockCode != "RETRY_BUDGET_EXHAUSTED" || g.requests != 7 {
+	if err != nil || exhausted[0].BlockCode != "" || exhausted[0].Due.Before(now.Add(3*time.Hour)) || g.requests != 8 {
 		t.Fatal(exhausted, err, g.requests)
 	}
+	now = exhausted[0].Due
+	job.Lease = now.Add(BatchLease)
+	store.busy = true
+	res, err := worker.tableWork(t.Context(), store, job, BatchLimits{})
+	if err != nil || len(res) != 1 || res[0].BlockCode != "" || !res[0].Due.Equal(now.Add(15*time.Minute)) || g.requests != 8 {
+		t.Fatal("provider allowance closed the job", res, err)
+	}
+
 }
 
 func TestTableAssessmentPrecedesResidualAndBindsOrdinal(t *testing.T) {

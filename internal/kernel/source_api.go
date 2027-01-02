@@ -42,7 +42,6 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 	}
 	var cost struct {
 		HardMaxResultBytes, HardMaxDistinctObjects int64
-		HardMaxElapsedMs                           int
 	}
 	if json.Unmarshal(c.BaseCostEnvelope, &cost) != nil {
 		return errorResult("SOURCE_API_CONFIG_INVALID", false)
@@ -80,7 +79,7 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 	}
 	in := orchestration.Invocation{Identity: i.Identity, ManifestChecksum: sum, CapabilityID: c.CapabilityID, Owner: c.Owner,
 		AuthorizationCapabilityID: c.RequiredAuthorization, OperationClass: c.OperationClass, GatewayBindingRef: c.GatewayBindingRef,
-		Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: time.Duration(cost.HardMaxElapsedMs) * time.Millisecond,
+		Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: c.OwnerTimeout(),
 		Arguments: body, CorrelationID: i.CorrelationID, IdempotencyKey: uuid.NewString(),
 		Maximum: orchestration.Cost{ToolCalls: 1, ResultBytes: cost.HardMaxResultBytes, DistinctObjects: cost.HardMaxDistinctObjects}}
 	if args["view"] == "UNIT" {
@@ -105,6 +104,12 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		in.CheckDecision = func(orchestration.AuthorizationDecision) error {
 			var err error
 			intent, err = intents.SourceAPIIntent(ctx, i.Identity, key, nil)
+			// Private row commands share admission with prepare. Never expose
+			// their payload or let a public receipt lookup renew their budget.
+			var fields map[string]json.RawMessage
+			if err == nil && intent.Arguments != nil && (json.Unmarshal(intent.Arguments, &fields) != nil || fields["batchId"] != nil) {
+				return orchestration.ErrUnauthorized
+			}
 			return err
 		}
 	}
@@ -117,7 +122,10 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		return sourceAPIReadPaused(*readBudget)
 	}
 	if errors.Is(err, orchestration.ErrSourceAPIBudget) {
-		if left := time.Until(intent.NotBefore); left > 0 && intent.NotBefore.Add(in.Timeout).Before(intent.Deadline) {
+		if left := time.Until(intent.NotBefore); left > 0 {
+			if !intent.NotBefore.Add(in.Timeout).Before(intent.Deadline) {
+				intent.Deadline = intent.NotBefore.Add(24 * time.Hour)
+			}
 			return workflowError(nextstep.Object{"code": "ONB_API_SOURCE_UNAVAILABLE", "retryable": true,
 				"retryAfterSeconds": min(3600, int((left+time.Second-1)/time.Second)), "deadline": intent.Deadline.UTC().Format(time.RFC3339Nano)})
 		}
@@ -172,7 +180,7 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 			if err != nil || !decision.Allowed || decision.DecisionRef == "" {
 				return governedCallErrorResult(&orchestration.AuthorizationDeniedError{ReasonCode: decision.DecisionCode, CapabilityID: "ouf.source.api.prepare", PolicyVersion: decision.BundleVersion})
 			}
-			if !time.Now().Add(in.Timeout).Before(intent.Deadline) || time.Now().Before(intent.NotBefore) {
+			if time.Now().Before(intent.NotBefore) {
 				return errorResult("SOURCE_API_RECOVERY_PAUSED", false)
 			}
 			if intent.HasAttempt && !intent.Recoverable {
@@ -312,6 +320,6 @@ func (s *workflowServer) sourceAPIPlanObservation(ctx context.Context, obs nexts
 		return nil
 	}
 	out := maps.Clone(obs)
-	out["columns"] = unit["columns"]
+	out["columns"] = chatColumns(unit["columns"])
 	return out
 }

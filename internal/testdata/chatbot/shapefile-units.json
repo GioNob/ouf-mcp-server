@@ -1,0 +1,29 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "hasMore" : false,
+  "inventoryComplete" : true,
+  "nextOffset" : null,
+  "origin" : {
+    "assetId" : "4828d858-866c-3e1c-bea4-b4862dacad5c",
+    "mediaType" : "application/zip"
+  },
+  "profileId" : "1449e3cd-e235-3bd8-b854-2e8f374dd1b5",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "schema" : "ouf.source-unit-inventory.v1",
+  "sourceKind" : "FILE",
+  "unitSummary" : {
+    "readyUnits" : 1,
+    "singleReadyUnitRef" : "layer:0",
+    "unitCount" : 1
+  },
+  "units" : [ {
+    "columnCount" : 3,
+    "hasGeometry" : true,
+    "hidden" : false,
+    "status" : "READY",
+    "unitKind" : "LAYER",
+    "unitRef" : "layer:0"
+  } ],
+  "workflowState" : "PROFILE_COLUMNS"
+}

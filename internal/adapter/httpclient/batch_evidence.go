@@ -5,14 +5,47 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
+	"encoding/asn1"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
+
+var serviceURI = regexp.MustCompile("^spiffe://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?/ouf/[a-z0-9][a-z0-9-]{0,62}$")
+
+// tlsIdentity implements ouf.tls-identity.v1 on the verified leaf. Read the
+// original IA5 bytes because net/url normalizes schemes and escaped paths.
+func tlsIdentity(leaf *x509.Certificate) ([sha256.Size]byte, bool) {
+	var uri []byte
+	for _, ext := range leaf.Extensions {
+		if !ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 17}) {
+			continue
+		}
+		var names []asn1.RawValue
+		if rest, err := asn1.Unmarshal(ext.Value, &names); err != nil || len(rest) != 0 {
+			return [sha256.Size]byte{}, false
+		}
+		for _, name := range names {
+			if name.Class != asn1.ClassContextSpecific || name.Tag != 6 || !bytes.HasPrefix(name.Bytes, []byte("spiffe://")) {
+				continue
+			}
+			if uri != nil || !serviceURI.Match(name.Bytes) {
+				return [sha256.Size]byte{}, false
+			}
+			uri = name.Bytes
+		}
+	}
+	if uri == nil {
+		return sha256.Sum256(leaf.Raw), true
+	}
+	return sha256.Sum256(uri), true
+}
 
 type BatchEvidenceStore interface {
 	BatchMandateEvidence(context.Context, analysis.BatchEvidenceRequest, string, time.Time) (analysis.BatchEvidence, error)
@@ -26,12 +59,12 @@ type BatchEvidenceHandler struct {
 }
 
 func (h BatchEvidenceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 {
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	peer := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
-	if subtle.ConstantTimeCompare(peer[:], h.GatewayLeafSHA256[:]) != 1 {
+	peer, ok := tlsIdentity(r.TLS.VerifiedChains[0][0])
+	if !ok || subtle.ConstantTimeCompare(peer[:], h.GatewayLeafSHA256[:]) != 1 {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

@@ -61,6 +61,38 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		return analysis.BatchWork{}, err
 	}
 	defer tx.Rollback(ctx)
+	var work analysis.BatchWork
+	claim := func() error {
+		var e error
+		work, e = prepareBatchClaim(ctx, tx, scope, id, checksum, authority, now, limit, rail)
+		return e
+	}
+	if rail == 1 {
+		// Only the global scheduler may park an analysis. An unrelated
+		// interactive caller must never be able to change its queue state.
+		var belongs bool
+		err = tx.QueryRow(ctx, `select exists(select from ouf_mcp.profile_analysis where analysis_id=$1
+			and service_principal_id=$2 and principal_id=$3 and tenant_id=$4)`, id, scope.Service, scope.Principal, scope.Tenant).Scan(&belongs)
+		if err != nil {
+			return analysis.BatchWork{}, err
+		}
+		if !belongs {
+			return analysis.BatchWork{}, analysis.ErrScope
+		}
+		ok, e := guardClaim(ctx, tx, id, now, batchQueue, claim)
+		if !ok || e != nil {
+			return analysis.BatchWork{}, e
+		}
+	} else if err = claim(); err != nil {
+		return analysis.BatchWork{}, err
+	}
+	if len(work.Columns) == 0 {
+		return analysis.BatchWork{}, nil
+	}
+	return work, tx.Commit(ctx)
+}
+
+func prepareBatchClaim(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksum, authority string, now time.Time, limit, rail int) (analysis.BatchWork, error) {
 	start, err := readBatchStart(ctx, tx, scope, id, checksum)
 	if err != nil || !start.Seeded {
 		return analysis.BatchWork{}, err
@@ -90,7 +122,7 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		return analysis.BatchWork{}, err
 	}
 	work := analysis.BatchWork{AnalysisID: id, Epoch: start.Epoch, Profile: start.Profile, Mandate: start.Mandate,
-		Fence: uuid.NewString(), LeaseUntil: now.Add(analysis.BatchLease)}
+		Fence: uuid.NewString()}
 	if rail == 1 && start.Mandate.State == "ACTIVE" {
 		err = tx.QueryRow(ctx, `select exists(select from ouf_mcp.analysis_batch_column
 			where analysis_id=$1 and choice_key is null and state in ('PENDING','RUNNING')
@@ -112,13 +144,14 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 	if err != nil {
 		return analysis.BatchWork{}, err
 	}
+	work.LeaseUntil = now.Add(analysis.BatchWorkLease(work.Stage))
 	ordinals := []int{ordinal}
 	if work.Stage == analysis.BatchPublished && state == "PENDING" && !solo && limit > 1 {
 		rows, err := tx.Query(ctx, `select ordinal from ouf_mcp.analysis_batch_column
 			where analysis_id=$1 and state='PENDING' and work_stage='PUBLISHED' and not published_solo
 			and due_at<=$2 and ordinal<>$3 and retry_attempts=$4 and retry_started_at is not distinct from $5
-			and ($7<>1 or choice_key is null)
-			order by due_at,ordinal limit $6 for update skip locked`, id, now, ordinal, attempts, started, limit-1, rail)
+			and ($7<>1 or choice_key is null and ($8 or mandate_not_before is null or mandate_not_before<=$2))
+			order by due_at,ordinal limit $6 for update skip locked`, id, now, ordinal, attempts, started, limit-1, rail, start.Mandate.State != "ACTIVE")
 		if err != nil {
 			return analysis.BatchWork{}, err
 		}
@@ -133,10 +166,10 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		where analysis_id=$1 and ordinal=any($2::int[])
 		returning ordinal,intent,retry_attempts,retry_started_at,owner_deadline,completed_count,choice_key,discovery_arguments_hash,metadata
 	) select b.ordinal,b.intent,b.retry_attempts,b.retry_started_at,b.owner_deadline,b.completed_count,coalesce(b.discovery_arguments_hash::text,''),
-		coalesce(c.request_id::text,''),coalesce(d.effect_key::text,''),case when $5 in ('VALIDATE','REVIEW_ADD') then d.review_arguments else d.effect_arguments end,
+		coalesce(b.metadata->'frameRestarts','0'::jsonb),coalesce(c.request_id::text,''),coalesce(d.effect_key::text,''),case when $5 in ('VALIDATE','REVIEW_ADD') then d.review_arguments else d.effect_arguments end,
 		coalesce(case when $5 in ('VALIDATE','REVIEW_ADD') then d.owner_ref else d.requested_revision_id end::text,''),
-		coalesce(d.action,''),coalesce(case when b.metadata->'samplesApproved'='true'::jsonb
-			then b.metadata->'discovery' else (b.metadata->'discovery')-'sampleValues' end,'{}'::jsonb)
+		coalesce(d.action,''),jsonb_strip_nulls(jsonb_build_object(
+			'description',b.metadata->'discovery'->'description','rowClass',b.metadata->'discovery'->'rowClass'))
 		from claimed b join ouf_mcp.analysis_column c on c.analysis_id=$1 and c.ordinal=b.ordinal
 		left join ouf_mcp.analysis_batch_choice d on d.analysis_id=$1 and d.ordinal=b.ordinal and d.command_key=b.choice_key
 		order by b.ordinal`, id, ordinals, work.LeaseUntil, work.Fence, work.Stage)
@@ -146,8 +179,14 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 	work.Columns, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.BatchWorkColumn, error) {
 		var col analysis.BatchWorkColumn
 		var retryStarted, ownerEnd *time.Time
+		var restarts, discovery []byte
 		err := row.Scan(&col.Ordinal, &col.Intent, &col.RetryAttempts, &retryStarted, &ownerEnd, &col.CompletedCount, &col.DiscoveryHash,
-			&col.RequestID, &col.EffectKey, &col.EffectArguments, &col.EffectRevision, &col.OriginalAction, &col.Discovery)
+			&restarts, &col.RequestID, &col.EffectKey, &col.EffectArguments, &col.EffectRevision, &col.OriginalAction, &discovery)
+		// A cast in the SELECT aborts the whole multi-column claim. Keep
+		// malformed discovery input away from dispatch and preserve its key.
+		var count int32
+		col.InvalidCheckpoint = json.Unmarshal(restarts, &count) != nil || count < 0 || json.Unmarshal(discovery, &col.Discovery) != nil
+		col.FrameRestarts = int(count)
 		if retryStarted != nil {
 			col.RetryStarted = *retryStarted
 		}
@@ -165,9 +204,6 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 	})
 	if err == nil && len(work.Columns) != len(ordinals) {
 		err = analysis.ErrConflict
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
 	}
 	return work, err
 }
@@ -206,7 +242,7 @@ func (s *Store) BeginBatchDispatch(ctx context.Context, job analysis.BatchWork, 
 	}
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_batch_column b
-		set retry_attempts=retry_attempts+case when $8='' then 1 else 0 end,
+		set retry_attempts=least(128,retry_attempts+case when $8='' then 1 else 0 end),
 		retry_started_at=case when $8='' then coalesce(retry_started_at,$4) else retry_started_at end,
 		dispatch_fence=case when $6 then b.dispatch_fence else $2 end,reconcile_fence=$2,
 		mandate_arguments_hash=nullif($8::text,''),
@@ -215,7 +251,6 @@ func (s *Store) BeginBatchDispatch(ctx context.Context, job analysis.BatchWork, 
 		transport_fence=case when $8<>'' then $2 else b.transport_fence end
 		where b.analysis_id=$1 and b.fence=$2 and b.ordinal=any($3::int[]) and b.state='RUNNING' and b.due_at>$4
 		and b.work_stage=$5 and b.reconcile_fence is distinct from b.fence and b.dispatch_fence is distinct from b.fence
-		and b.retry_attempts<128 and (b.retry_started_at is null or b.retry_started_at+interval '24 hours'>$4)
 		and not exists(select from ouf_mcp.analysis_batch_route_pause p where p.work_stage=$7 and p.due_at>$4)
 		and ($8='' or (b.choice_key is null and exists(select from ouf_mcp.analysis_batch_mandate m
 			where m.analysis_id=$1 and m.state='ACTIVE' and m.mandate_ref=nullif($9,'')::uuid and m.generation=$10)))
@@ -232,20 +267,30 @@ func (s *Store) BeginBatchDispatch(ctx context.Context, job analysis.BatchWork, 
 	if job.DispatchHash != "" && analysis.FileBatchUnit(job.Profile.UnitRef) {
 		// Commit the dispatch slot with the transport fence. A process loss at
 		// the boundary conservatively consumes the slot, never refunds it.
-		tag, err = tx.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage(analysis_id,provider_dispatches,provider_limit)
-			values($1,1,$3) on conflict(analysis_id) do update
-			set provider_dispatches=analysis_batch_usage.provider_dispatches+1
-			where analysis_batch_usage.provider_dispatches<coalesce(analysis_batch_usage.provider_limit,$3)
-			and exists(select from ouf_mcp.analysis_batch_column where analysis_id=$1 and transport_fence=$2)`,
-			job.AnalysisID, job.Fence, analysis.DefaultBatchProviderDispatches)
-		if err != nil {
+		if err = reserveProvider(ctx, tx, job.AnalysisID); err != nil {
 			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return analysis.ErrBatchDispatchBudget
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// Call only after locking and validating the transport fence. The usage row
+// serializes batch, table and review workers even across process restarts.
+func reserveProvider(ctx context.Context, tx pgx.Tx, id string) error {
+	tag, err := tx.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage as u(analysis_id,provider_dispatches,provider_limit)
+		values($1,1,$2) on conflict(analysis_id) do update
+		set provider_dispatches=u.provider_dispatches+1,
+			provider_after=case when u.provider_dispatches+1>=coalesce(u.provider_limit,$2)
+			then clock_timestamp()+interval '15 minutes' end
+		where u.provider_dispatches<coalesce(u.provider_limit,$2) or u.provider_after<=clock_timestamp()`,
+		id, analysis.DefaultBatchProviderDispatches)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return analysis.ErrBatchDispatchBudget
+	}
+	return nil
 }
 
 // Consume the lease's transport slot and mark the attempt dispatched in the
@@ -283,6 +328,7 @@ func (s *Store) dispatchBatchAttempt(ctx context.Context, batch analysis.BatchDi
 }
 
 type batchWorkRow struct {
+	RestartDiscovery bool                      `json:"restart_discovery"`
 	Ordinal          int                       `json:"ordinal"`
 	Stage            string                    `json:"stage"`
 	State            string                    `json:"state"`
@@ -310,14 +356,32 @@ func batchTimestamp(t time.Time) *time.Time {
 	return &t
 }
 
-func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause, now time.Time) error {
+// A retry is a lower bound. Truncating a fractional microsecond would
+// permit dispatch before the owner's floor or before the slow slot opens.
+func retryTimestamp(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	t = t.Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
+	return &t
+}
+
+func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause *orchestration.Decision, now time.Time) error {
+	if pause != nil && !pause.PauseRoute() {
+		return analysis.ErrInvalid
+	}
 	if len(results) != len(job.Columns) || len(results) == 0 {
 		return analysis.ErrInvalid
 	}
 	data := make([]batchWorkRow, 0, len(results))
 	for _, result := range results {
+		due := batchTimestamp(result.Due)
+		if result.Due.After(now) {
+			due = retryTimestamp(result.Due)
+		}
 		data = append(data, batchWorkRow{
-			Ordinal: result.Ordinal, Stage: result.Stage, State: result.State, Due: batchTimestamp(result.Due),
+			RestartDiscovery: result.RestartDiscovery,
+			Ordinal:          result.Ordinal, Stage: result.Stage, State: result.State, Due: due,
 			OwnerEnd: batchTimestamp(result.OwnerEnd), RetryStarted: batchTimestamp(result.RetryStarted),
 			RetryAttempts: result.RetryAttempts, Outcome: result.Outcome, Candidates: result.Candidates,
 			EvidenceVersion: result.EvidenceVersion, CompletedCount: result.CompletedCount, PublishedSolo: result.PublishedSolo,
@@ -335,6 +399,20 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 	defer tx.Rollback(ctx)
 	if err = lockBatchAnalysis(ctx, tx, scope, job.AnalysisID); err != nil {
 		return err
+	}
+	// An in-flight owner response cannot publish a result after a local
+	// revocation. A fresh claim on a terminal mandate can still record the
+	// blocked outcome. Independent choice effects retain their receipt path.
+	if job.Mandate.State == "ACTIVE" && !analysis.BatchChoiceStage(job.Stage) && job.Stage != analysis.BatchReformulate {
+		var active bool
+		err = tx.QueryRow(ctx, `select state='ACTIVE' from ouf_mcp.analysis_batch_mandate
+ where analysis_id=$1 and mandate_ref=$2 and generation=$3 for share`, job.AnalysisID, job.Mandate.Ref, job.Mandate.Generation).Scan(&active)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !active {
+			return analysis.ErrFenced
+		}
+		if err != nil {
+			return err
+		}
 	}
 	var changed int
 	switch {
@@ -354,9 +432,9 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 	}
 	mandated := job.Mandate.Ref != "" && (job.Stage == analysis.BatchPublished || job.Stage == analysis.BatchRequest ||
 		job.Stage == analysis.BatchStatus || job.Stage == analysis.BatchCandidates)
-	if mandated && !pause.IsZero() {
+	if mandated && pause != nil {
 		// The route pause was written at the observation checkpoint.
-		pause = time.Time{}
+		pause = nil
 	}
 	if mandated {
 		for _, result := range results {
@@ -375,7 +453,7 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 				continue
 			}
 			_, err = tx.Exec(ctx, `with stopped as (
-				update ouf_mcp.analysis_batch_mandate set state=$4,reason_code=$5,control_due=null,control_fence=null
+				update ouf_mcp.analysis_batch_mandate set `+clearClaim+`,state=$4,reason_code=$5,control_due=null,control_fence=null
 				where analysis_id=$1 and mandate_ref=$2 and generation=$3 and state='ACTIVE' returning analysis_id
 			) update ouf_mcp.analysis_batch_column b set due_at=least(b.due_at,$6) from stopped
 				where b.analysis_id=stopped.analysis_id and b.choice_key is null and b.state='PENDING'`,
@@ -386,8 +464,8 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 			break
 		}
 	}
-	if !pause.IsZero() {
-		if _, err = tx.Exec(ctx, extendBatchRoutePause, job.Route(), pause); err != nil {
+	if pause != nil {
+		if _, err = tx.Exec(ctx, extendBatchRoutePause, job.Route(), retryTimestamp(pause.Due())); err != nil {
 			return err
 		}
 	}
@@ -409,13 +487,15 @@ const finishBatchWorkSQL = `with head as materialized (
 ), input as materialized (
 	select * from jsonb_to_recordset($4::jsonb) as v(ordinal int,stage text,state text,due timestamptz,owner_end timestamptz,
 		retry_started timestamptz,retry_attempts int,outcome jsonb,candidates jsonb,evidence_version text,completed_count int,published_solo boolean,
-		wait_reason text,discovery_binding text,check_mandate boolean)
+		wait_reason text,discovery_binding text,check_mandate boolean,restart_discovery boolean)
 ), finished as (
 	update ouf_mcp.analysis_batch_column b set state=v.state,work_stage=coalesce(nullif(v.stage,''),b.work_stage),
 		due_at=v.due,wait_reason=nullif(v.wait_reason,''),fence=null,retry_started_at=v.retry_started,retry_attempts=v.retry_attempts,owner_deadline=v.owner_end,
-		dispatch_fence=case when v.state='PENDING' and v.stage=b.work_stage then b.dispatch_fence end,
+		dispatch_fence=case when not v.restart_discovery and v.state='PENDING' and v.stage=b.work_stage then b.dispatch_fence end,
+		metadata=case when v.restart_discovery then jsonb_set(b.metadata,'{frameRestarts}',to_jsonb(coalesce((b.metadata->>'frameRestarts')::int,0)+1)) else b.metadata end,
+		discovery_arguments_hash=case when not v.restart_discovery then b.discovery_arguments_hash end,
 		candidates=coalesce(v.candidates,'[]'),evidence_version=v.evidence_version,completed_count=v.completed_count,
-		discovery_binding=coalesce(nullif(v.discovery_binding,''),b.discovery_binding),
+		discovery_binding=case when not v.restart_discovery then coalesce(nullif(v.discovery_binding,''),b.discovery_binding) end,
 		mandate_not_before=case when v.check_mandate then v.due end,
 		published_solo=b.published_solo or v.published_solo
 	from input v where b.analysis_id=$1 and b.ordinal=v.ordinal and b.state='RUNNING' and b.fence=$2 and b.due_at>$3

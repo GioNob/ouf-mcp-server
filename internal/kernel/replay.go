@@ -8,6 +8,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// Only a locally reconstructed receipt may bypass the owner response projection.
+const replayMeta = "ouf/internalReplay"
+
+type replayProjection struct{}
+
 // A replay is an observation of the original attempt after fresh authorization.
 // Supply selectors for the next governed read, never a cached owner payload.
 func replayResult(c manifest.Capability, args []byte, r orchestration.Result) *mcp.CallToolResult {
@@ -87,5 +92,5 @@ func replayResult(c manifest.Capability, args []byte, r orchestration.Result) *m
 		body["code"], body["retryable"] = "OPERATIONAL_READ_REQUIRES_FRESH_AUTHORIZED_ATTEMPT", true
 	}
 	raw, _ := json.Marshal(body)
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, IsError: failed}
+	return &mcp.CallToolResult{Meta: mcp.Meta{replayMeta: replayProjection{}}, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, IsError: failed}
 }

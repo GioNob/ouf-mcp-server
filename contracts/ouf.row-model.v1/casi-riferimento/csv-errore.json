@@ -1,0 +1,233 @@
+{
+  "expected": {
+    "errors": [
+      "titolo [1, 2]: Classe, percorso o valori incompatibili nelle righe indicate."
+    ],
+    "identity": {
+      "ambito_iri": "Gli IRI esportati sono circoscritti all’impronta del lotto e all’unità.",
+      "campi": [
+        "sigla"
+      ],
+      "domanda": "I campi della chiave mantengono lo stesso referente fra aggiornamenti? Se sì, registrare ambito e attestazione. Se no o ignoto, mantenere il limite al lotto.",
+      "limite": "Identità stabile finché restano stabili i campi della chiave.",
+      "modalita": "chiave",
+      "stabilita_attestata": false
+    },
+    "mapping": {
+      "sigla": {
+        "dataAccessLabel": "OPEN",
+        "iri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+        "lettore": null,
+        "percorso": [],
+        "ruolo": "identita",
+        "valori": {},
+        "verdetto": "FIT"
+      },
+      "titolo": {
+        "dataAccessLabel": "OPEN",
+        "iri": "https://w3id.org/italia/onto/PrismaFittizio/titolo",
+        "lettore": "intero",
+        "percorso": [],
+        "ruolo": "proprieta",
+        "valori": {},
+        "verdetto": "FIT"
+      }
+    },
+    "obligations": [],
+    "triples": [],
+    "verification": "BLOCKED"
+  },
+  "input": {
+    "confirm": false,
+    "csv": "sigla;titolo\nM01;Luce\nM02;Ombra\n",
+    "proposal": {
+      "campi": [
+        {
+          "attribuzione": {
+            "colonna": "sigla",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+            "motivazione": "Il tracciato indica sigla per record.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "identita",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        },
+        {
+          "attribuzione": {
+            "colonna": "titolo",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/titolo",
+            "lettore": "intero",
+            "motivazione": "Il tracciato indica titolo per record.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        }
+      ],
+      "classe_record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+      "domande": [],
+      "grana": "Un modulo per record.",
+      "modello": [],
+      "motivo_classe": "Inventario di moduli ottici."
+    }
+  },
+  "model": {
+    "analysisId": "2d8cc259-fd2c-55f0-b907-e28c88b49f85",
+    "catalog": {
+      "hash": "sha256:77acaf467c50e6ec805384863c59eb3fde19ac76698cca2b8defbffbc4faf4ac",
+      "publicationSetId": "a8e119d6-568b-5e8c-843d-38eeef7a95e3",
+      "version": "prisma-1"
+    },
+    "contract": "ouf.row-model.v1",
+    "evidence": [
+      {
+        "detail": "Profilo completo del file sintetico.",
+        "id": "file",
+        "kind": "OBSERVED",
+        "ref": "table:0"
+      }
+    ],
+    "plan": {
+      "grain": "Un modulo per record.",
+      "groups": [
+        {
+          "action": "INCLUDE",
+          "classIri": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+          "id": "all",
+          "key": [
+            "sigla"
+          ],
+          "reason": "Inventario di moduli ottici.",
+          "scope": "LOT",
+          "when": []
+        }
+      ],
+      "leaves": [
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "INCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "sigla",
+          "reader": "IDENTITY",
+          "reason": "Il tracciato indica sigla per record.",
+          "target": {
+            "direction": "FORWARD",
+            "node": "record",
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+            "role": "IDENTITY"
+          },
+          "verdict": "FIT"
+        },
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "INCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "titolo",
+          "reader": "INTEGER_V1",
+          "reason": "Il tracciato indica titolo per record.",
+          "target": {
+            "direction": "FORWARD",
+            "node": "record",
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/titolo",
+            "role": "PROPERTY"
+          },
+          "verdict": "FIT"
+        }
+      ],
+      "nodes": [],
+      "roots": {
+        "dataset": "http://www.w3.org/ns/dcat#Dataset",
+        "record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo"
+      },
+      "valueMaps": []
+    },
+    "result": {
+      "binding": {
+        "basisHash": "sha256:d1b67e012ef316f7451ded55bb3e2d91370c592ff4cb94ee20a23c8645dc6357",
+        "planHash": "sha256:3b1410f4f98f1f4565a1e8380be4e10cd63bce58e72d823b5470fd8ca36e1aa0",
+        "profileHash": "sha256:035e4ec38d35bd738c40a457f55d32914a041cc2e35165e0bf9443be80e0498d"
+      },
+      "rules": [
+        {
+          "code": "TARGET_VALUES_INVALID",
+          "counterexample": "titolo [1, 2]: Classe, percorso o valori incompatibili nelle righe indicate.",
+          "fields": [
+            "titolo"
+          ],
+          "owner": "SEMANTIC",
+          "phase": "FIELDS",
+          "severity": "ERROR",
+          "status": "FAIL"
+        }
+      ],
+      "status": "BLOCKED"
+    },
+    "revision": 1,
+    "source": {
+      "mode": "CSV",
+      "observed": {
+        "columns": {
+          "sigla": {
+            "distinctCount": 2,
+            "frequenciesHash": "sha256:fa47d60fa5e5bbe170fa0d56cd332407a5fec85a9c89f0d39e1483b764dc51d5",
+            "nullCount": 0
+          },
+          "titolo": {
+            "distinctCount": 2,
+            "frequenciesHash": "sha256:6e6ac926e3828a3207299f0a8a16a7f6473e31dd2d87c7aa85976600bb7edb46",
+            "nullCount": 0
+          }
+        },
+        "fileHash": "sha256:632a0d97fb999ab281ee99ceea7c8cdfab7460215128fc59332f811fed35936c",
+        "rowCount": 2
+      },
+      "projection": {
+        "columns": {
+          "sigla": {
+            "description": "sigla",
+            "nullable": false,
+            "type": "string"
+          },
+          "titolo": {
+            "description": "titolo",
+            "nullable": false,
+            "type": "string"
+          }
+        },
+        "delimiter": ";",
+        "encoding": "UTF-8",
+        "header": [
+          "sigla",
+          "titolo"
+        ],
+        "quote": "\""
+      },
+      "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+      "schemaVersion": "prisma-projection-1",
+      "sourceId": "prisma-csv-errore",
+      "unitProfileRef": {
+        "profileId": "f9fa31d1-d1c1-52eb-97bd-4cda7ffe468f",
+        "profileVersion": 1,
+        "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+        "unitRef": "table:0"
+      }
+    },
+    "tenant": "laboratorio-prisma"
+  }
+}

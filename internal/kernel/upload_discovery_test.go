@@ -52,7 +52,7 @@ func TestHostFileToolIsOptInAndAdvertisesFileParameter(t *testing.T) {
 
 func TestPickerModeUsesSameUploadToolWithoutHostFileParameter(t *testing.T) {
 	const picker = "https://widget.example.invalid/trusted-human/managed-files/"
-	const ownerURL = "https://widget.example.invalid/picker?key=owner-selected"
+	const ownerURL = "https://widget.example.invalid/trusted-human/managed-files/?handoff=11111111-1111-4111-8111-111111111111"
 	const id = "11111111-1111-4111-8111-111111111111"
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in orchestration.GatewayRequest

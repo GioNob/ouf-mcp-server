@@ -1,0 +1,52 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "basisHash" : "sha256:dbb256578a740cc14068dff78523d7739ffd32d384a76cce4463609dcb2e3827",
+  "challengeStatus" : "CANCELLED",
+  "changesRequested" : true,
+  "lockVersion" : 5,
+  "next" : {
+    "action" : "BLOCKED",
+    "actor" : "AGENT",
+    "alternatives" : [ ],
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_PROPOSAL_REQUIRED",
+    "userMessage" : "Prepara la proposta per questa pratica dopo aver verificato le colonne."
+  },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:be1a9dc51fc362d70a4878a79e3efa042b1dc127d8b64cc15fcabe98dc958514",
+  "reasonCode" : "CSV_REQUIREMENTS_REMAIN",
+  "receiptRef" : "1e11b989-ba2f-3e16-9cda-d604bf3de90b",
+  "resume" : {
+    "action" : "CALL_TOOL",
+    "arguments" : {
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398"
+    },
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_READ_PRACTICE",
+    "tool" : "source.onboarding.read",
+    "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+  },
+  "reviewFeedback" : [ {
+    "note" : "Numero di persone",
+    "reason" : "CHANGES_REQUESTED",
+    "searchHint" : "COUNT",
+    "section" : "FIELD",
+    "target" : "Quantita"
+  }, {
+    "reason" : "CHANGES_REQUESTED",
+    "section" : "FIELD",
+    "target" : "Codice"
+  }, {
+    "reason" : "CHANGES_REQUESTED",
+    "section" : "FIELD",
+    "target" : "Data"
+  } ],
+  "revision" : 1,
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "CHANGES_REQUESTED",
+  "terminal" : false,
+  "version" : 5,
+  "workflowState" : "CHANGES_REQUESTED"
+}

@@ -1,0 +1,29 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "assetId" : "2a4e8b42-878f-3b80-9518-d8cec7714dcc",
+  "columns" : [ {
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "LONG",
+    "name" : "Codice"
+  }, {
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "STRING",
+    "name" : "Nota"
+  } ],
+  "format" : "CSV",
+  "metadata" : {
+    "delimiter" : ",",
+    "encoding" : "UTF-8"
+  },
+  "profileId" : "7e195b7a-fd8f-335e-8c4c-209eba0430b9",
+  "profileVersion" : 1,
+  "reasonCode" : "PROFILE_READY",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "schemaHash" : "sha256:3adc978cf54b460fd869aa68fb544f739ea156e032e82f834200a31e19077c1c",
+  "unitSummary" : {
+    "readyUnits" : 1,
+    "singleReadyUnitRef" : "table:0",
+    "unitCount" : 1
+  },
+  "workflowState" : "PROFILE_AVAILABLE"
+}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -99,6 +100,13 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 	for _, key := range []string{"noticeStatus", "resolutionReason", "positionState", "blockCode"} {
 		if v := out[key]; v != nil && !sourceAPIIdentifier(v, onboardingReaderCode) {
 			return nil
+		}
+	}
+	if out["state"] == "TIME_ZERO_COMPLETE" || out["state"] == "DELTA_COMPLETE" {
+		for _, key := range []string{"quarantinedRows", "unidentifiedRows"} {
+			if _, ok := nextstep.APIRowCount(raw[key]); ok {
+				out[key] = raw[key]
+			}
 		}
 	}
 	if raw["differences"] != nil {
@@ -392,9 +400,17 @@ func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	var args, out nextstep.Object
 	_ = json.Unmarshal(request, &args)
 	// The status handler also accepts native Ingestion rows and checks their selectors after projection.
+	revision := tool == "source.onboarding.revision.prepare" || tool == "source.onboarding.revision.read"
+	var receipt nextstep.Object
+	if revision {
+		receipt = fileprivacy.Decode(body)
+		if receipt == nil {
+			return nil, errors.New("invalid revision")
+		}
+	}
 	exact := tool == "source.onboarding.revision.prepare" && args["incidentKey"] != nil
 	if json.Unmarshal(body, &out) != nil {
-		if exact {
+		if revision {
 			return nil, errors.New("invalid source API observation")
 		}
 		return body, nil // The legacy response handlers own their wire formats.
@@ -407,6 +423,9 @@ func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	if !hasConversation {
 		if exact {
 			return nil, errors.New("missing source API observation")
+		}
+		if revision {
+			return json.Marshal(fileprivacy.Revision(receipt, fileprivacy.Decode(request)))
 		}
 		removed := false
 		if tool == "ouf.ingestion.status" {

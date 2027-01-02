@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -54,7 +55,14 @@ func validBatchDecisionEnvelope(args nextstep.Object, raw []byte) bool {
 	}
 	if len(args) != 5 || analysis.ValidateID(id) != nil || id != strings.ToLower(id) || !analysis.CanonicalUUID(batchID) || !hasKey ||
 		!ok || revision < 0 || revision > (1<<53)-1 || math.Trunc(revision) != revision ||
-		len(items) < 1 || len(items) > analysis.BatchMaxItems {
+		len(items) < 1 || len(items) > analysis.OtherWordsWidth {
+		return false
+	}
+	// The store admits a wide command only in a meaning review.
+	if len(items) > analysis.BatchMaxItems && (!analysis.MeaningReviewEnabled() || slices.ContainsFunc(items, func(raw any) bool {
+		item, _ := raw.(map[string]any)
+		return item["action"] != "REFORMULATE"
+	})) {
 		return false
 	}
 	exact, err := batchDecisionItems(raw)
@@ -71,10 +79,16 @@ func validBatchDecisionEnvelope(args nextstep.Object, raw []byte) bool {
 				if !analysis.ValidTableReference(value) {
 					return false
 				}
-				fields = []string{"assessRef"}
+				fields = []string{"assessRef", "reason"}
 			}
 		case "REFORMULATE":
-			fields = []string{"intent"}
+			fields = []string{"intent", "reason"}
+		case "REOPEN":
+			reason, _ := item["reason"].(string)
+			if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > 400 || strings.ContainsRune(reason, 0) {
+				return false
+			}
+			fields = []string{"reason"}
 		case "EXCLUDE":
 			fields = []string{"reason"}
 		case "PROPOSE":
@@ -113,11 +127,35 @@ func batchDecisionItems(raw []byte) ([]nextstep.Object, error) {
 
 func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, input nextstep.Object, raw []byte) *mcp.CallToolResult {
 	id, _ := input["analysisId"].(string)
-	start, batch, err := batchStartForRead(ctx, c, i, id)
+	start, batch, err := s.batchStartForRead(ctx, c, i, id)
 	if err != nil {
-		return batchReadFailure(id, err)
+		return s.startFailure(ctx, id, err)
 	}
 	if !batch {
+		return batchReadFailure(id, analysis.ErrScope)
+	}
+	if start.CSV != nil && (input["csvPlan"] != nil || input["rowAction"] == manifest.CSVContinueReview) {
+		if input["csvPlan"] != nil && manifest.CSVLocalKeyEnabled() {
+			if err := analysis.ValidateCSVPlanInput(input["csvPlan"]); err != nil {
+				return csvPlanFailure(id, err)
+			}
+		}
+		var command analysis.CSVCommand
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if !analysis.ValidEvidenceJSON(raw) || decoder.Decode(&command) != nil {
+			return batchReadFailure(id, analysis.ErrInvalid)
+		}
+		if command.Action == manifest.CSVProposeLocal && (!manifest.CSVLocalKeyEnabled() || command.CommandKey != s.engine(ctx).CSVLocalConfirmationKey(command)) {
+			return csvPlanFailure(id, analysis.ErrLocalKeyInvalid)
+		}
+		return s.csvStation(ctx, c, i, start, &command, nil)
+	}
+	if start.Row != nil && input["rowAction"] != nil {
+		return s.rowStation(ctx, c, i, start, input, false)
+	}
+	decisions, _ := input["decisions"].([]any)
+	if start.Row != nil || input["rowAction"] != nil || start.CSV == nil && slices.ContainsFunc(decisions, func(raw any) bool { return raw.(nextstep.Object)["action"] == "REOPEN" }) {
 		return batchReadFailure(id, analysis.ErrScope)
 	}
 	if start.TableDiscoveryVersion == 1 {
@@ -166,7 +204,7 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 		c.Service.ObserveBatchDecision(id, i)
 	}
 	body := nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.BatchID,
-		"revision": receipt.Revision, "decisions": receipt.Decisions}
+		"revisionScope": "ANALYSIS", "revision": receipt.Revision, "decisions": receipt.Decisions}
 	return localBatchResult(body, engine.BatchDecisionReadNext(id, "ANALYSIS_CONTINUE"))
 }
 

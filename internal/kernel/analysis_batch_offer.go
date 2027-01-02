@@ -25,7 +25,11 @@ func batchReadFailure(id string, err error) *mcp.CallToolResult {
 		body["analysisId"] = id
 		result.StructuredContent = body
 	}
-	return markBatchResult(result)
+	result = markBatchResult(result)
+	if reopen := (csvReopening{}); errors.As(err, &reopen) {
+		result.Meta[batchNextMeta] = reopen.next
+	}
+	return result
 }
 
 func batchOfferPageBinding(id string) string {
@@ -93,9 +97,12 @@ func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coord
 		}
 		next = offerNext
 	} else {
+		if view == "" || view == "BATCH" {
+			engine = engine.WithAnalysisStart(id, read.CreatedAt)
+		}
 		next = batchHeadNext(engine, id, read, false)
 	}
-	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "revision": read.Revision, "phase": read.Phase, "counts": read.Counts}
+	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "revisionScope": "ANALYSIS", "revision": read.Revision, "phase": read.Phase, "counts": read.Counts}
 	if read.Usage != nil {
 		body["budget"] = read.Usage
 	}
@@ -140,7 +147,13 @@ func (s *workflowServer) batchOfferBody(engine nextstep.Engine, scope analysis.S
 	ordinal, cursor := 0, ""
 	for n, evidence := range offer.Items {
 		item := evidence.Item
-		item.Candidates = item.Candidates[:min(3, len(item.Candidates))]
+		item.Examples = []json.RawMessage{}
+		item.TruncatedFields = withoutBatchField(item.TruncatedFields, "examples")
+		item.CandidateCursor = ""
+		item.Candidates = slices.Clone(item.Candidates[:min(3, len(item.Candidates))])
+		for n := range item.Candidates {
+			item.Candidates[n].Reason = analysis.SafeMatchDescription(item.Candidates[n].Reason)
+		}
 		pos, more := batchColumnStart(item)
 		if more {
 			item.CandidateCursor = s.batchColumnToken(scope, offer, evidence, pos, expires)
@@ -186,10 +199,7 @@ func (s *workflowServer) packBatchOffer(engine nextstep.Engine, scope analysis.S
 	for _, evidence := range full.Items {
 		item := &evidence.Item
 		item.TruncatedFields = nil
-		if len(item.Examples) != 0 {
-			item.Examples = []json.RawMessage{}
-			item.TruncatedFields = append(item.TruncatedFields, "examples")
-		}
+		item.Examples = []json.RawMessage{}
 		item.Name, item.TruncatedFields = batchAbbreviate(item.Name, "name", item.TruncatedFields)
 		item.Intent, item.TruncatedFields = batchAbbreviate(item.Intent, "intent", item.TruncatedFields)
 		if len(item.Candidates) > 0 {
@@ -228,19 +238,7 @@ func (s *workflowServer) packBatchOffer(engine nextstep.Engine, scope analysis.S
 				item.Candidates[0] = short
 			}
 		}
-		// The complete set can fit when it removes the detail cursor.
-		fields := item.TruncatedFields
-		item.Examples, item.TruncatedFields = source.Examples, withoutBatchField(fields, "examples")
-		if !fits() {
-			item.Examples, item.TruncatedFields = []json.RawMessage{}, fields
-			for index, example := range source.Examples {
-				item.Examples = append(item.Examples, example)
-				if !fits() {
-					item.Examples = item.Examples[:index]
-					break
-				}
-			}
-		}
+
 		for _, candidate := range source.Candidates[len(item.Candidates):min(3, len(source.Candidates))] {
 			item.Candidates = append(item.Candidates, candidate)
 			if !fits() {
@@ -312,7 +310,7 @@ func batchColumnStart(item analysis.BatchItem) (batchColumnPosition, bool) {
 	if len(item.Candidates) < item.CandidateCount {
 		return batchColumnPosition{kind: batchCandidateList, index: len(item.Candidates)}, true
 	}
-	return nextBatchDetail(item, batchColumnPosition{}, nil)
+	return nextBatchDetail(item, batchColumnPosition{})
 }
 
 func batchColumnBinding(id, batchID string, ordinal int) string {
@@ -329,21 +327,14 @@ func (s *workflowServer) batchColumnToken(scope analysis.Scope, offer analysis.B
 		Token(s.key, scope, batchColumnBinding(offer.AnalysisID, offer.ID, item.Item.Ordinal))
 }
 
-func nextBatchDetail(item analysis.BatchItem, after batchColumnPosition, examples []json.RawMessage) (batchColumnPosition, bool) {
+func nextBatchDetail(item analysis.BatchItem, after batchColumnPosition) (batchColumnPosition, bool) {
 	if after.kind < batchNameDetail && slices.Contains(item.TruncatedFields, "name") {
 		return batchColumnPosition{kind: batchNameDetail}, true
 	}
 	if after.kind < batchIntentDetail && slices.Contains(item.TruncatedFields, "intent") {
 		return batchColumnPosition{kind: batchIntentDetail}, true
 	}
-	if slices.Contains(item.TruncatedFields, "examples") {
-		if after.kind < batchExampleDetail {
-			return batchColumnPosition{kind: batchExampleDetail, index: len(item.Examples)}, true
-		}
-		if after.kind == batchExampleDetail && after.index+1 < len(examples) {
-			return batchColumnPosition{kind: batchExampleDetail, index: after.index + 1}, true
-		}
-	}
+
 	for n, candidate := range item.Candidates {
 		if after.kind >= batchLabelDetail && n < after.index {
 			continue
@@ -468,10 +459,11 @@ func batchCandidatePage(body nextstep.Object, item, frozen analysis.BatchItem, p
 	items := make([]analysis.BatchCandidate, 0, 3)
 	var next nextstep.Object
 	for n, candidate := range item.Candidates[:min(len(item.Candidates), 3)] {
+		candidate.Reason = analysis.SafeMatchDescription(candidate.Reason)
 		index := pos.index + n
 		after, more := batchColumnPosition{kind: batchCandidateList, index: index + 1}, index+1 < item.CandidateCount
 		if !more {
-			after, more = nextBatchDetail(frozen, batchColumnPosition{}, nil)
+			after, more = nextBatchDetail(frozen, batchColumnPosition{})
 		}
 		items = append(items, candidate)
 		body["candidates"] = items
@@ -495,32 +487,34 @@ func batchCandidatePage(body nextstep.Object, item, frozen analysis.BatchItem, p
 	return next, nil
 }
 
+// Only the authorized column reader builds these fragments. A decoded
+// "detail" from an owner problem or an old cache entry has no such provenance.
+type batchTextDetail struct {
+	Field       string `json:"field"`
+	CandidateID string `json:"candidateId,omitempty"`
+	Offset      int    `json:"offset"`
+	Text        string `json:"text"`
+}
+
 func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos batchColumnPosition, nextFor func(batchColumnPosition, bool) nextstep.Object, limits ...int) (nextstep.Object, error) {
-	detail := nextstep.Object{"offset": pos.offset}
+	detail := batchTextDetail{Offset: pos.offset}
 	var text string
 	switch pos.kind {
 	case batchNameDetail:
-		detail["field"], text = "name", item.Name
+		detail.Field, text = "name", item.Name
 	case batchIntentDetail:
-		detail["field"], text = "intent", item.Intent
+		detail.Field, text = "intent", item.Intent
 	case batchExampleDetail:
-		if pos.index >= len(item.Examples) {
-			return nil, analysis.ErrCursor
-		}
-		detail["field"], detail["exampleIndex"] = "examples", pos.index
-		raw := item.Examples[pos.index]
-		if json.Unmarshal(raw, &text) != nil {
-			text = string(raw)
-		}
+		return nil, analysis.ErrCursor
 	case batchLabelDetail, batchTermDetail, batchPageLabelDetail, batchPageTermDetail:
 		if len(item.Candidates) == 0 {
 			return nil, analysis.ErrCursor
 		}
 		candidate := item.Candidates[0]
-		detail["candidateId"] = candidate.ID
-		detail["field"], text = "label", candidate.Label
+		detail.CandidateID = candidate.ID
+		detail.Field, text = "label", candidate.Label
 		if pos.kind == batchTermDetail || pos.kind == batchPageTermDetail {
-			detail["field"], text = "term", candidate.Term
+			detail.Field, text = "term", candidate.Term
 		}
 	}
 	runes := []rune(text)
@@ -532,7 +526,7 @@ func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos 
 		maxText = min(maxText, limits[0]-2048)
 	}
 	part := batchTextPrefix(string(runes[pos.offset:]), maxText)
-	detail["text"] = part
+	detail.Text = part
 	body["detail"] = detail
 	if end := pos.offset + len([]rune(part)); end < len(runes) {
 		pos.offset = end
@@ -550,6 +544,6 @@ func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos 
 		}
 		pos = batchColumnPosition{}
 	}
-	p, more := nextBatchDetail(frozen, pos, item.Examples)
+	p, more := nextBatchDetail(frozen, pos)
 	return nextFor(p, more), nil
 }

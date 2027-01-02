@@ -1,69 +1,79 @@
 package nextstep
 
 import (
-	"encoding/json"
-	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 )
 
-const planIntentMessage = "Prima di chiamare source.analysis.plan, usa intentHint per riformulare ogni intent in italiano. Descrivi che cosa rappresenta la colonna senza copiare i valori di esempio."
+const planIntentMessage = "Prima di chiamare source.analysis.plan, usa intentHint per riformulare ogni intent in italiano. Descrivi che cosa rappresenta la colonna in base al nome e al tipo."
 const reformulationIntentHint = "Scegli un termine di 1–3 parole. Prova la parola che esprime il concetto, un sinonimo, un concetto più generale o l’equivalente inglese."
 
-// Copy only scalar examples from the owner's filtered distinct list. Never
-// unwrap redaction objects, rows or cursor data.
-func intentHint(page, column Object, name string) Object {
+func intentHint(_ Object, column Object, name string) Object {
 	hint := Object{"originalName": name}
 	if typ, ok := get(column, nil, "dataType|inferredType|inferredDataType|type").(string); ok && utf8.RuneCountInString(typ) <= 80 {
 		hint["dataType"] = typ
 	}
-	count := get(column, nil, "distinctCount|distinctValueCount|distinctValuesCount")
-	if count == nil {
-		// Earlier profiles used a numeric distinctValues for the count alone.
-		switch v := column["distinctValues"].(type) {
-		case json.Number, float64, int:
-			count = v
-		case []any:
-			if analysis.PreviewAllowsExamples(page, column) && column["distinctValuesComplete"] == true && page["offset"] == nil && page["view"] != "COLUMNS" {
-				count = len(v)
-			}
-		}
+	return hint
+}
+
+func (e Engine) discoveryContinuation(input, owner Object) Object {
+	if !manifest.LiveCatalogsEnabled() {
+		return nil
 	}
-	if n, err := strconv.Atoi(fmt.Sprint(count)); err == nil && n >= 0 {
-		hint["distinctCount"] = n
+	id, _ := owner["continuationRequestId"].(string)
+	if id == "" || id == input["requestId"] || !analysis.CanonicalUUID(id) || owner["state"] != "SUCCEEDED" {
+		return nil
 	}
-	if !analysis.PreviewAllowsExamples(page, column) {
-		return hint
+	args := Object{"requestId": id}
+	if e.Valid == nil || !e.Valid("semantic.discovery.status", args) {
+		return nil
 	}
-	var examples []any
-	values, _ := column["distinctValues"].([]any)
-	for _, value := range values {
-		switch v := value.(type) {
-		case string:
-			marker := strings.ToUpper(strings.Trim(v, " []<>*"))
-			if marker == "" || marker == "REDACTED" || marker == "MASKED" || utf8.RuneCountInString(v) > 256 {
-				continue
-			}
-		case bool, json.Number, float64, int:
-		default:
+	next := e.apiCall("DISCOVERY_PENDING", "semantic.discovery.status", args)
+	next["userMessage"] = "Conservo i risultati locali e verifico la continuazione della ricerca."
+	return next
+}
+
+func (e Engine) discoveryChoice(input, owner Object) Object {
+	if input["analysisId"] != nil || owner["state"] != "SUCCEEDED" || e.CommandKey == nil || e.Valid == nil {
+		return nil
+	}
+	request, _ := owner["requestId"].(string)
+	if !analysis.CanonicalUUID(request) || request != input["requestId"] {
+		return nil
+	}
+	rows, _ := owner["candidates"].([]any)
+	ids, _ := owner["adoptableCandidateIds"].([]any)
+	const tool = "semantic.discovery.adopt"
+	const reason = "CANDIDATE_SELECTION_REQUIRED"
+	var choices []Object
+	for _, v := range rows {
+		row, _ := v.(Object)
+		id, _ := row["candidateId"].(string)
+		if !analysis.CanonicalUUID(id) || !slices.Contains(ids, any(id)) {
 			continue
 		}
-		if !slices.ContainsFunc(examples, func(sample any) bool { return sameJSON(sample, value) }) {
-			examples = append(examples, value)
-			if len(examples) == 5 {
-				break
-			}
+		provider, _ := row["providerId"].(string)
+		trust, _ := row["providerTrust"].(string)
+		if provider == "" || trust == "" {
+			continue
+		}
+		args := Object{"requestId": request, "candidateId": id}
+		args["commandKey"] = e.CommandKey(tool, args, owner, input)
+		if e.Valid(tool, args) {
+			choices = append(choices, alternative(tool, args, reason, "Catalogo "+provider+". Autorevolezza "+trust+". Adotta in bozza solo dopo la scelta esplicita della persona."))
+		}
+		if len(choices) == 4 {
+			break
 		}
 	}
-	if len(examples) > 0 {
-		hint["distinctValues"] = examples
+	if len(choices) == 0 {
+		return nil
 	}
-	return hint
+	return draftDecision(reason, "Chiedi alla persona quale proposta adottare in bozza.", choices)
 }
 
 func (e Engine) emptyCandidates(input Object) Object {

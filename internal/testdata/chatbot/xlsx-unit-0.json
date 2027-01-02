@@ -1,0 +1,30 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "columnCount" : 1,
+  "columns" : [ {
+    "baseType" : "string",
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "STRING",
+    "ordinal" : 0,
+    "role" : "ATTRIBUTE"
+  } ],
+  "hasMore" : false,
+  "headerConfirmationRequired" : true,
+  "nextOffset" : null,
+  "offset" : 0,
+  "origin" : {
+    "assetId" : "62f64472-613c-381c-abfc-56194a694820",
+    "mediaType" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  },
+  "profileId" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "schema" : "ouf.source-unit-profile.v1",
+  "sourceKind" : "FILE",
+  "status" : "READY",
+  "unitKind" : "SHEET",
+  "unitRef" : "sheet:0",
+  "view" : "UNIT",
+  "workflowState" : "PROFILE_COLUMNS"
+}

@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
 )
 
-var ErrPolicyUnavailable = errors.New("authorization policy bundle unavailable")
+var ErrPolicyUnavailable = orchestration.ErrPolicyUnavailable
 
 type BundleSource interface {
 	FetchActive(context.Context) (ActivePolicyBundle, error)
@@ -23,7 +24,11 @@ type Cache struct {
 	now          func() time.Time
 	active       atomic.Pointer[cachedSnapshot]
 	maxStaleness time.Duration
+	outage       probe.Outage
+	Journal      probe.Journal
 }
+
+func (c *Cache) OutageOpen() bool { return c.outage.Open() }
 
 func NewCache(source BundleSource) *Cache {
 	return &Cache{source: source, now: time.Now, maxStaleness: 300 * time.Second}
@@ -89,6 +94,43 @@ func (c *Cache) Refresh(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Loaded reports whether any bundle has ever been accepted. Until then every
+// decision is refused and the server is not ready.
+func (c *Cache) Loaded() bool { return c != nil && c.active.Load() != nil }
+
+// Keep refreshes the bundle until the context ends. A source that is not there
+// yet is a wait, at startup too: nobody has to start the server again.
+func (c *Cache) Keep(ctx context.Context, interval time.Duration, failed func(err error, loaded bool)) {
+	c.outage.Poll(ctx, c.Journal, interval, c.Refresh, func(_ int, err error) bool {
+		if err != nil && ctx.Err() == nil {
+			failed(err, c.Loaded())
+		}
+		return true
+	})
+}
+
+func (c *Cache) Ready() bool {
+	active := c.active.Load()
+	now := c.now()
+	return active != nil && !now.Before(active.verifiedAt) && now.Before(active.verifiedAt.Add(c.maxStaleness))
+}
+
+// ToolScope reads the same descriptor as evaluate. It is not a grant:
+// resource constraints and revocations are checked again on every call.
+func (c *Cache) ToolScope(id, operation, actor string) (scope string, version int64, allowed bool) {
+	active := c.active.Load()
+	now := c.now()
+	if active == nil || now.Before(active.verifiedAt) || !now.Before(active.verifiedAt.Add(c.maxStaleness)) {
+		return "", 0, false
+	}
+	for _, d := range active.Bundle.Capabilities {
+		if d.CapabilityID == id && d.Operation == operation {
+			return d.RequiredScope, active.Bundle.Version, contains(d.AllowedActors, actor)
+		}
+	}
+	return "", active.Bundle.Version, false
 }
 
 func (c *Cache) Authorize(_ context.Context, in orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
@@ -170,7 +212,7 @@ func (b PolicyBundle) Validate() error {
 				return err
 			}
 		}
-		if g.GrantID == "" || g.CapabilityID == "" || g.TenantID == "" || g.ValidFrom.IsZero() || g.ValidUntil.IsZero() || !g.ValidUntil.After(g.ValidFrom) {
+		if g.GrantID == "" || g.CapabilityID == "" || g.TenantID == "" || !g.validWindow() {
 			return errors.New("grant is incomplete")
 		}
 		if g.SubjectID == "" && g.ServicePrincipalID == "" && (g.Constraints == nil || g.Constraints.ExternalRoleRef == "") {
@@ -197,6 +239,7 @@ type Grant struct {
 	OrganizationID     string            `json:"organizationId"`
 	ValidFrom          time.Time         `json:"validFrom"`
 	ValidUntil         time.Time         `json:"validUntil"`
+	untilRevoked       bool
 }
 
 func evaluate(bundle PolicyBundle, principal orchestration.Identity, resource orchestration.ResourceContext, capabilityID, operation string, now time.Time) orchestration.AuthorizationDecision {
@@ -237,7 +280,7 @@ func evaluate(bundle PolicyBundle, principal orchestration.Identity, resource or
 		if grant.CapabilityID != capabilityID || grant.TenantID != principal.TenantID {
 			continue
 		}
-		if now.Before(grant.ValidFrom) || !now.Before(grant.ValidUntil) {
+		if now.Before(grant.ValidFrom) || !grant.untilRevoked && !now.Before(grant.ValidUntil) {
 			continue
 		}
 		if grant.OrganizationID != "" && grant.OrganizationID != resource.OrganizationID {
@@ -248,6 +291,12 @@ func evaluate(bundle PolicyBundle, principal orchestration.Identity, resource or
 		}
 		if grant.ServicePrincipalID != "" && grant.ServicePrincipalID != principal.ServicePrincipalID {
 			continue
+		}
+		if resource.OwnerFiltered && grant.Constraints != nil {
+			grant.Constraints = grant.Constraints.identityOnly()
+			if grant.Constraints == nil {
+				continue
+			}
 		}
 		if grant.Constraints != nil {
 			if !grant.Constraints.matches(principal, resource, now) {

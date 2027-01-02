@@ -216,6 +216,22 @@ func decisionStatuses(body nextstep.Object) []analysis.BatchDecisionResult {
 	return result
 }
 
+func batchReceiptBytes(t *testing.T, response nextstep.Object) []byte {
+	t.Helper()
+	if response["revisionScope"] != "ANALYSIS" {
+		t.Fatal("unexpected batch revision scope", response["revisionScope"])
+	}
+	// Both fields describe the observation, outside the immutable receipt.
+	receipt := maps.Clone(response)
+	delete(receipt, "next")
+	delete(receipt, "revisionScope")
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 type loseBatchDecisionReceipt struct{ *postgres.Store }
 
 func (s loseBatchDecisionReceipt) DecideBatch(ctx context.Context, scope analysis.Scope, sum string, start analysis.BatchStart, cmd analysis.BatchDecide) (analysis.BatchReceipt, error) {
@@ -291,11 +307,12 @@ func TestBatchDecidePostgresMixedPartialAndRestart(t *testing.T) {
 	if err = json.Unmarshal(saved, &stored); err != nil {
 		t.Fatal(err)
 	}
-	receiptOnly := maps.Clone(replay)
-	delete(receiptOnly, "next")
-	got, _ := json.Marshal(receiptOnly)
-	expected, _ := json.Marshal(stored)
-	if string(got) != string(expected) {
+	got := batchReceiptBytes(t, replay)
+	expected, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, expected) {
 		t.Fatal("replay differs from the committed receipt", string(got), string(expected))
 	}
 	changed := maps.Clone(command)
@@ -591,7 +608,7 @@ func TestBatchDecidePostgresRefusalAndAmbiguousDispatch(t *testing.T) {
 		fmt.Sprint(item["candidateCount"]) != "0" || fmt.Sprint(item["allowed"]) != "[REFORMULATE EXCLUDE PROPOSE]" {
 		t.Fatal("refusal did not reopen the column with updated choices", item)
 	}
-	if replay := f.decide(t, session, command, false); !reflect.DeepEqual(decisionStatuses(receipt), decisionStatuses(replay)) {
+	if replay := f.decide(t, session, command, false); !bytes.Equal(batchReceiptBytes(t, receipt), batchReceiptBytes(t, replay)) {
 		t.Fatal("owner effects changed the original receipt", replay)
 	}
 	closeColumn := nextstep.Object{"ordinal": 1, "action": "EXCLUDE", "reason": "Candidato scaduto"}
@@ -803,7 +820,7 @@ func TestBatchDecidePostgresNinthAttemptAfterRestart(t *testing.T) {
 			fmt.Sprint(body["revision"]) != fmt.Sprint(offer["expectedRevision"]) {
 			t.Fatal("the ninth attempt was accepted or advanced the revision", body)
 		}
-		if replay := f.decide(t, session, command, false); !reflect.DeepEqual(decisionStatuses(replay), results) {
+		if replay := f.decide(t, session, command, false); !bytes.Equal(batchReceiptBytes(t, body), batchReceiptBytes(t, replay)) {
 			t.Fatal("all-rejected receipt was not durable", replay)
 		}
 		residual := f.offer(t, session)

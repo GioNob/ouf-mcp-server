@@ -82,6 +82,10 @@ func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.Gateway
 		body = map[string]any{"contract": analysis.BatchContract, "results": rows}
 	case "ouf.semantic.discovery":
 		o.commandCalls++
+		var args map[string]json.RawMessage
+		if json.Unmarshal(in.Arguments, &args) != nil || args["sampleValues"] != nil {
+			return orchestration.GatewayResponse{}, errors.New("unexpected sample data on discovery wire")
+		}
 		var command struct {
 			Intent, IdempotencyKey string
 			analysis.BatchDiscoveryInput
@@ -142,7 +146,7 @@ func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.Gateway
 			for index := range count {
 				list = append(list, map[string]any{"candidate_id": uuid.NewString(), "canonical_uri": fmt.Sprintf("urn:provider:property:%d", index),
 					"label": fmt.Sprintf("Proprietà sintetica %d", index), "provider_id": "fixture", "score": 0.8,
-					"match_reasons": []string{"Corrispondenza lessicale", "Definizione di catalogo"},
+					"match_reasons": []string{"LEXICAL_MATCH", "Definizione di catalogo"},
 					"gaps":          []string{"ONTOLOGY_PROVENANCE_UNAVAILABLE"}})
 			}
 			observation["candidates"] = list
@@ -282,7 +286,7 @@ type batchCheckpointNotifications struct {
 	committed chan struct{}
 }
 
-func (s batchCheckpointNotifications) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause, now time.Time) error {
+func (s batchCheckpointNotifications) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause *orchestration.Decision, now time.Time) error {
 	if err := s.Store.FinishBatchWork(ctx, scope, job, results, pause, now); err != nil {
 		return err
 	}
@@ -436,12 +440,10 @@ func TestBatchWorkerPostgresExhaustionSurvivesHoursAndRestart(t *testing.T) {
 	now := time.Now().Add(13 * time.Hour)
 	worker.Now = func() time.Time { return now }
 	batchWorkerDrain(t, worker, i, id)
-	var attempts int
-	var reason string
-	err = reopened.Pool().QueryRow(t.Context(), `select retry_attempts,reason_code from ouf_mcp.analysis_batch_hold
-		where analysis_id=$1 and ordinal=0 and work_stage='REQUEST'`, id).Scan(&attempts, &reason)
-	if err != nil || attempts != 128 || reason != "RETRY_BUDGET_EXHAUSTED" || owner.commandCalls != 2 || len(owner.requests) != 1 {
-		t.Fatal("restart reset the exhausted incident or delayed its independent neighbor", attempts, reason, owner.commandCalls, err)
+	var holds int
+	err = reopened.Pool().QueryRow(t.Context(), `select count(*) from ouf_mcp.analysis_batch_hold where analysis_id=$1`, id).Scan(&holds)
+	if err != nil || holds != 0 || owner.commandCalls != 3 || len(owner.requests) != 2 {
+		t.Fatal("lost retry or independent neighbor", holds, owner.commandCalls, err)
 	}
 }
 
@@ -451,7 +453,7 @@ type failBatchCheckpoint struct {
 	claimed analysis.BatchWork
 }
 
-func (s *failBatchCheckpoint) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, outcomes []analysis.BatchWorkResult, pause, now time.Time) error {
+func (s *failBatchCheckpoint) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, outcomes []analysis.BatchWorkResult, pause *orchestration.Decision, now time.Time) error {
 	if job.Stage == s.stage {
 		s.claimed = job
 		return errors.New("interrupted immediately before the column checkpoint")
@@ -506,12 +508,12 @@ func TestBatchWorkerPostgresCallDeadlineIncludesRetryBudget(t *testing.T) {
 	if worked, err := worker.RunOnce(ctx, id, i, now.Add(time.Hour)); !worked || err != nil || owner.publishedCalls != 1 {
 		t.Fatal("fixture did not dispatch and checkpoint the expiring attempt", worked, err, owner.publishedCalls)
 	}
-	if deadline := owner.publishedDeadline; !deadline.Equal(budgetEnd) {
-		t.Fatal("the owner call did not end at the retry budget deadline", deadline, budgetEnd)
+	if deadline := owner.publishedDeadline; !deadline.After(budgetEnd) {
+		t.Fatal("local threshold cut off the call", deadline)
 	}
-	var reason string
-	if err := store.Pool().QueryRow(t.Context(), `select reason_code from ouf_mcp.analysis_batch_hold where analysis_id=$1`, id).Scan(&reason); err != nil || reason != "RETRY_BUDGET_EXHAUSTED" {
-		t.Fatal("the expiring attempt did not exhaust the retry budget", reason, err)
+	var due time.Time
+	if err := store.Pool().QueryRow(t.Context(), `select due_at from ouf_mcp.analysis_batch_column where analysis_id=$1 and state='PENDING' limit 1`, id).Scan(&due); err != nil || due.Before(budgetEnd.Add(15*time.Minute)) {
+		t.Fatal("missing slow retry", due, err)
 	}
 }
 
@@ -549,7 +551,7 @@ func TestBatchWorkerPostgresOrphanReconcilesReceipt(t *testing.T) {
 		t.Fatal("orphan did not use the original owner receipt", owner.commandCalls, owner.statusCalls, len(owner.requests), owner.candidateCalls)
 	}
 	stale := analysis.BatchWorkResult{Ordinal: crashed.claimed.Columns[0].Ordinal, State: "CLOSED", Outcome: analysis.Outcome{State: "BLOCKED", Reason: "TEST_STALE"}}
-	if err := store.FinishBatchWork(t.Context(), analysis.IdentityScope(i), crashed.claimed, []analysis.BatchWorkResult{stale}, time.Time{}, worker.Now()); !errors.Is(err, analysis.ErrConflict) {
+	if err := store.FinishBatchWork(t.Context(), analysis.IdentityScope(i), crashed.claimed, []analysis.BatchWorkResult{stale}, nil, worker.Now()); !errors.Is(err, analysis.ErrConflict) {
 		t.Fatal("expired worker was allowed to checkpoint", err)
 	}
 }

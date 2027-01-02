@@ -31,7 +31,7 @@ func classifyLink(capability string, response orchestration.Result, err error) n
 		if errors.As(err, &window) {
 			return nextstep.LinkResult{Status: nextstep.LinkTransient, RetryAfter: fmt.Sprint(window.RetryAfterSeconds)}
 		}
-		if transientNetworkError(err) {
+		if orchestration.TransientTransport(err) {
 			return nextstep.LinkResult{Status: nextstep.LinkTransient}
 		}
 		return nextstep.LinkResult{}
@@ -119,7 +119,7 @@ func (s *workflowServer) bindTHSLinks(service *orchestration.Service) error {
 				CorrelationID:             identity.CorrelationID,
 				IdempotencyKey:            uuid.NewString(),
 				Window:                    orchestration.AdmissionWindow,
-				Timeout:                   3 * time.Second,
+				Timeout:                   c.OwnerTimeout(),
 				RetryThreshold:            orchestration.AdmissionRetryThreshold,
 				Maximum:                   orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 8192},
 			})

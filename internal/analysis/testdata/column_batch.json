@@ -1,0 +1,94 @@
+{
+  "request": {
+    "contract": "ouf.semantic.published-batch.v2",
+    "publicationSetId": "12345678-1234-4234-8234-123456789abc",
+    "rowClassRef": "https://w3id.org/italia/onto/School/PuntoDiErogazioneDelServizio",
+    "rowCount": 100,
+    "maxDepth": 3,
+    "limitPerIntent": 5,
+    "intents": [
+      {
+        "intentId": "c2",
+        "intent": "comune",
+        "preferredLanguages": [
+          "it",
+          "en"
+        ],
+        "requestedArtifactType": "PROPERTY",
+        "summary": {
+          "dataType": "STRING",
+          "nullCount": 0,
+          "distinctCount": 12,
+          "readers": {
+            "blankCount": 0,
+            "nonNullCount": 100,
+            "INTEGER_V1": {
+              "validCount": 0,
+              "invalidCount": 100,
+              "leadingZeroCount": 0,
+              "outsideIntCount": 0,
+              "overLimitCount": 0
+            },
+            "DATE_ISO_V1": {
+              "validCount": 0,
+              "invalidCount": 100
+            }
+          }
+        }
+      },
+      {
+        "intentId": "c3",
+        "intent": "colonna_senza_corrispondenza",
+        "preferredLanguages": [
+          "it",
+          "en"
+        ],
+        "requestedArtifactType": "PROPERTY",
+        "summary": {
+          "dataType": "STRING",
+          "nullCount": 0,
+          "distinctCount": 36
+        }
+      }
+    ]
+  },
+  "response": {
+    "contract": "ouf.semantic.published-batch.v2",
+    "ruleVersion": "D187-v1",
+    "publicationSetId": "12345678-1234-4234-8234-123456789abc",
+    "results": [
+      {
+        "intentId": "c2",
+        "state": "PROPOSALS",
+        "hasMore": false,
+        "complete": true,
+        "hits": [
+          {
+            "semanticId": "https://w3id.org/italia/onto/l0/name",
+            "semanticVersion": "1.0.0",
+            "revisionId": "abcdef12-1234-4234-8234-123456789abc",
+            "path": [
+              "https://w3id.org/italia/onto/CLV/hasAddress",
+              "https://w3id.org/italia/onto/CLV/hasCity",
+              "https://w3id.org/italia/onto/l0/name"
+            ],
+            "label": "Nome del comune dell’indirizzo",
+            "score": 9000,
+            "reasons": [
+              "CLASS_LABEL",
+              "GENERIC_NAME"
+            ],
+            "reader": "IDENTITY"
+          }
+        ]
+      },
+      {
+        "intentId": "c3",
+        "state": "NONE",
+        "hasMore": false,
+        "complete": true,
+        "hits": []
+      }
+    ]
+  }
+}

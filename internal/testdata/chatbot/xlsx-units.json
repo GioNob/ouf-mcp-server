@@ -1,0 +1,30 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "hasMore" : false,
+  "headerConfirmationRequired" : true,
+  "inventoryComplete" : true,
+  "nextOffset" : null,
+  "origin" : {
+    "assetId" : "62f64472-613c-381c-abfc-56194a694820",
+    "mediaType" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  },
+  "profileId" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "schema" : "ouf.source-unit-inventory.v1",
+  "sourceKind" : "FILE",
+  "unitSummary" : {
+    "readyUnits" : 1,
+    "singleReadyUnitRef" : "sheet:0",
+    "unitCount" : 1
+  },
+  "units" : [ {
+    "columnCount" : 1,
+    "hasGeometry" : false,
+    "hidden" : false,
+    "status" : "READY",
+    "unitKind" : "SHEET",
+    "unitRef" : "sheet:0"
+  } ],
+  "workflowState" : "PROFILE_COLUMNS"
+}

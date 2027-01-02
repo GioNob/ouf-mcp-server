@@ -137,7 +137,12 @@ func TestAcquisitionDenialDiagnosisSDK(t *testing.T) {
 						t.Fatalf("wrong diagnosis: %+v", diagnosis)
 					}
 					if scenario.reason == "NO_APPLICABLE_GRANT" {
-						checkPermissionAlternatives(t, checkNext(t, nextContract(t), result), permission, scenario.reason)
+						// This policy contains no permission-management tools.
+						step := checkNext(t, nextContract(t), result)
+						message := step["userMessage"].(string)
+						if step["actor"] != "OPERATOR" || step["reasonCode"] != scenario.reason || !strings.Contains(message, permission) || !strings.Contains(message, "amministratore") || strings.Contains(string(raw), "authorization.permissions.") {
+							t.Fatal(step)
+						}
 					}
 				} else {
 					if calls.Load() != 1 || admission.calls.Load() != 1 || strings.Contains(string(raw), "MCP_PRE_ADMISSION") {
@@ -175,5 +180,17 @@ func TestAcquisitionDenialProjectionIsBoundedAndTyped(t *testing.T) {
 	result := governedCallErrorResult(errors.New("SCOPE_MISSING"))
 	if strings.Contains(result.Content[0].(*mcp.TextContent).Text, "reasonCode") || result.Meta != nil {
 		t.Fatal("untyped error gained authorization semantics")
+	}
+}
+
+func TestIngestionOwnerDenialProjection(t *testing.T) {
+	const code = "ING_ACQUISITION_NOT_AUTHORIZED"
+	for input, want := range map[string]string{code: code, "PRIVATE": "OWNER_AUTHORIZATION_DENIED"} {
+		r := ownerDenialResult(&orchestration.Problem{Status: 403, Code: input}, "ouf.ingestion.acquisition.read")
+		raw := r.Content[0].(*mcp.TextContent).Text
+		var d acquisitionDenial
+		if json.Unmarshal([]byte(raw), &d) != nil || d.ReasonCode != want || d.AuthorizationPhase != "OWNER" || strings.Contains(raw, "PRIVATE") {
+			t.Fatal(raw)
+		}
 	}
 }

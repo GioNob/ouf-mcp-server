@@ -1,0 +1,29 @@
+{
+  "mode" : "CSV",
+  "projection" : {
+    "columns" : {
+      "Codice" : {
+        "type" : "string"
+      },
+      "Data" : {
+        "type" : "string"
+      },
+      "Quantita" : {
+        "type" : "string"
+      }
+    },
+    "delimiter" : ",",
+    "encoding" : "UTF-8",
+    "header" : [ "Codice", "Quantita", "Data" ],
+    "quote" : "\""
+  },
+  "schemaHash" : "sha256:6e6594162f42c5d94c2b6cd47165170c7221083c32679095ad763e89757c3f67",
+  "schemaVersion" : "1",
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "unitProfileRef" : {
+    "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+    "profileVersion" : 1,
+    "schemaHash" : "sha256:708e376875453441f3cd8046e2f26d88f6797d521b1298751771ce34e851671d",
+    "unitRef" : "table:0"
+  }
+}

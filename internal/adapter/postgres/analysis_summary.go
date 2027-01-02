@@ -345,8 +345,10 @@ status_resumes as (
 )
 select c.*,r.task_id as step_id,r.request_id as step_request,r.not_before as step_due
 from ouf_mcp.analysis_column c left join resolved_steps r using(ordinal)
+left join ouf_mcp.analysis_owner_due pending on pending.analysis_id=c.analysis_id and pending.request_id=r.request_id
 where c.analysis_id=$1 and c.next_tool<>'' and (c.next_tool<>'source.analysis.step' or r.task_id is not null)
-order by c.published_first desc,c.ordinal limit 1`
+order by (greatest(r.not_before,pending.not_before)>transaction_timestamp()) is true,
+	c.published_first desc,c.ordinal limit 1`
 
 const liveSummaryTimingJoins = ` left join ouf_mcp.profile_analysis_task t on t.analysis_id=c.analysis_id and t.task_id=c.task_id
 	left join ouf_mcp.analysis_owner_due w on w.analysis_id=c.analysis_id and w.request_id=c.request_id
@@ -502,7 +504,7 @@ func (s *Store) readSummary(ctx context.Context, scope analysis.Scope, id, manif
 	var profileVersion int
 	err = scanSummaryRow(ctx, tx, &out, `select h.seq,h.total,h.matched,h.ready,h.zero_count,h.blocked,h.pending,h.onboarding,h.stopped,
 		case when h.integrity_hold then 'ANALYSIS_PROFILE_CHANGED' else coalesce(pub.stop_reason,'') end,
-		coalesce(p.profile->>'assetId',''),p.profile->>'profileId',p.revision,coalesce(pub.visibility_digest::text,''),coalesce(p.profile->>'policyEpoch',''),
+		coalesce(p.profile->>'assetId',''),p.profile->>'profileId',p.revision,coalesce(pub.visibility_digest::text,''),coalesce(p.profile->>'currentEpoch',p.profile->>'policyEpoch',''),
 		coalesce(p.profile->>'unitRef',''),coalesce(p.profile->>'schemaHash',''),
 		case when p.profile ? 'unitRef' then coalesce((p.profile->>'profileVersion')::bigint,0) else 0 end
 		from ouf_mcp.profile_analysis p left join ouf_mcp.analysis_published_plan pub using(analysis_id) cross join lateral
@@ -546,7 +548,7 @@ func (s *Store) readSummary(ctx context.Context, scope analysis.Scope, id, manif
 		var header string
 		var taskID *string
 		err = scanSummaryRow(ctx, tx, &out, `select a.frozen_hint,case when a.frozen_hint->>'Tool'='source.analysis.plan' then coalesce(c.header,'') else '' end,
-		 step.task_id,step.request_id,`+summaryTimingSQL+` from ouf_mcp.analysis_summary_read a
+		 case when step.not_before>transaction_timestamp() then null else step.task_id end,step.request_id,`+summaryTimingSQL+` from ouf_mcp.analysis_summary_read a
 		 left join ouf_mcp.analysis_column c on c.analysis_id=a.analysis_id and c.ordinal=(a.frozen_hint->>'Ordinal')::int
 		 and coalesce(c.task_id,'')=a.frozen_hint->>'TaskID' and c.request_id is not distinct from nullif(a.frozen_hint->>'RequestID','')::uuid
 		 left join ouf_mcp.profile_analysis_task t on t.analysis_id=a.analysis_id and t.task_id=a.frozen_hint->>'TaskID'
@@ -564,7 +566,8 @@ func (s *Store) readSummary(ctx context.Context, scope analysis.Scope, id, manif
 		}
 		if out.Hint.Tool == "source.analysis.step" && (taskID == nil || *taskID == "") {
 			// Keep the snapshot's counts and items, but renew a hint whose
-			// task or predecessor can no longer run.
+			// task or predecessor cannot run now. A slow retry must not
+			// hide independent work, even on the last page of a snapshot.
 			out.Hint, timing, stepRequest = liveHint, nil, nil
 			readLiveHint = !out.Stopped && liveHint.Reason == ""
 		} else {

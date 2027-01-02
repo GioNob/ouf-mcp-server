@@ -121,7 +121,7 @@ func (a *adoptionAdmission) Reserve(_ context.Context, in orchestration.Admissio
 			if a.outcome.Success {
 				state = "SUCCEEDED"
 			}
-			return orchestration.AdmissionDecision{AttemptID: a.attemptID, Replay: true, AttemptState: state, Observation: a.outcome.Observation, AdoptionRefusalCode: a.outcome.AdoptionRefusalCode}, nil
+			return orchestration.AdmissionDecision{AttemptID: a.attemptID, Replay: true, AttemptState: state, Observation: a.outcome.Observation(), AdoptionRefusalCode: a.outcome.AdoptionRefusalCode}, nil
 		}
 		a.commandKey, a.attemptID = in.IdempotencyKey, in.AttemptID
 	}
@@ -278,7 +278,7 @@ func TestAdoptionFailureNextOverMCP(t *testing.T) {
 			}
 			next := checkNext(t, nextContract(t), result)
 			if tc.status == 429 || tc.status == 503 || tc.status == 408 {
-				due := service.Admission.(*adoptionAdmission).outcome.Observation.Due
+				due := service.Admission.(*adoptionAdmission).outcome.Observation().Due
 				if time.Until(due) < 70*time.Second {
 					t.Fatal("lost owner Retry-After", due)
 				}
@@ -292,7 +292,7 @@ func TestAdoptionFailureNextOverMCP(t *testing.T) {
 					t.Fatal("premature receipt read or redispatch", err, gateway.commands, gateway.reads)
 				}
 				next = checkNext(t, nextContract(t), result)
-				if next["tool"] != "ouf.wait" || service.Admission.(*adoptionAdmission).outcome.Observation.Due != due {
+				if next["tool"] != "ouf.wait" || service.Admission.(*adoptionAdmission).outcome.Observation().Due != due {
 					t.Fatal("replay did not preserve the clock", next)
 				}
 				return

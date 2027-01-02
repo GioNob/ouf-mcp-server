@@ -1,0 +1,405 @@
+{
+  "contract": "ouf.row-model.v2",
+  "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+  "analysisId": "07360905-4a27-5763-a46c-b185571aaf02",
+  "revision": 3,
+  "source": {
+    "sourceId": "prisma-gestione",
+    "schemaVersion": "prisma-projection-1",
+    "mode": "SCHEMA",
+    "projection": {
+      "operation": "GET /moduli",
+      "typeName": "Modulo",
+      "version": "1",
+      "key": [
+        "/sigla"
+      ],
+      "document": {
+        "type": "object",
+        "nullable": false,
+        "description": "",
+        "required": [
+          "sigla"
+        ],
+        "properties": {
+          "sigla": {
+            "type": "string",
+            "nullable": false,
+            "description": "Sigla del modulo.",
+            "constraints": {
+              "minLength": 1
+            }
+          },
+          "codice": {
+            "type": "string",
+            "nullable": false,
+            "description": "Codice di riferimento."
+          },
+          "nome": {
+            "type": "string",
+            "nullable": false,
+            "description": "Nome di riferimento."
+          },
+          "tono": {
+            "type": "string",
+            "nullable": false,
+            "description": "Tono del modulo.",
+            "enum": [
+              "B",
+              "R"
+            ]
+          }
+        }
+      }
+    },
+    "schemaHash": "sha256:c4b727d89182c79f0f658dd94bbb9c72733c7af8c09eb25839de83548ef1e962",
+    "unitProfileRef": {
+      "profileId": "a1f0ebe3-d01f-5132-9bbc-379e87f73c1c",
+      "profileVersion": 1,
+      "unitRef": "collection:0",
+      "schemaHash": "sha256:c4b727d89182c79f0f658dd94bbb9c72733c7af8c09eb25839de83548ef1e962"
+    }
+  },
+  "evidence": [
+    {
+      "id": "schema",
+      "kind": "DECLARED",
+      "ref": "collection:0",
+      "detail": "Tipo dichiarato e descrizioni."
+    },
+    {
+      "id": "lotto",
+      "kind": "DEFERRED",
+      "ref": "lot:next",
+      "detail": "Prima lettura autorizzata."
+    },
+    {
+      "id": "verbale",
+      "kind": "ATTESTED",
+      "ref": "Verbale sintetico THS",
+      "detail": "Il codice e il nome indicano l’ente gestore."
+    },
+    {
+      "id": "verifica",
+      "kind": "DECLARED",
+      "ref": "prototype:f286425/attesa",
+      "detail": "VERIFICATO_SU_SCHEMA"
+    }
+  ],
+  "plan": {
+    "grain": "Un modulo per record.",
+    "roots": {
+      "record": "urn:fixture:prisma:Modulo",
+      "dataset": "urn:ns:dcat:Dataset"
+    },
+    "groups": [
+      {
+        "id": "all",
+        "action": "INCLUDE",
+        "when": [],
+        "key": [
+          "/sigla"
+        ],
+        "scope": "LOT",
+        "classIri": "urn:fixture:prisma:Modulo",
+        "reason": "Inventario di moduli ottici."
+      }
+    ],
+    "nodes": [
+      {
+        "id": "ente",
+        "parent": "record",
+        "portion": "",
+        "path": [
+          {
+            "propertyIri": "urn:fixture:prisma:gestitoDa",
+            "classIri": "urn:fixture:prisma:Ente",
+            "key": [],
+            "optionalKey": false,
+            "direction": "FORWARD"
+          }
+        ],
+        "reason": "Relazione descritta nella scheda tecnica.",
+        "evidenceRefs": [
+          "schema"
+        ]
+      },
+      {
+        "id": "punto",
+        "parent": "record",
+        "portion": "",
+        "path": [
+          {
+            "propertyIri": "urn:fixture:prisma:presso",
+            "classIri": "urn:fixture:prisma:Punto",
+            "key": [],
+            "optionalKey": false,
+            "direction": "FORWARD"
+          }
+        ],
+        "reason": "Relazione descritta nella scheda tecnica.",
+        "evidenceRefs": [
+          "schema"
+        ]
+      }
+    ],
+    "leaves": [
+      {
+        "field": "/sigla",
+        "verdict": "FIT",
+        "action": "INCLUDE",
+        "target": {
+          "node": "record",
+          "propertyIri": "urn:fixture:prisma:sigla",
+          "role": "IDENTITY",
+          "direction": "FORWARD"
+        },
+        "reader": "IDENTITY",
+        "reason": "Il tracciato indica sigla per record.",
+        "dataAccessLabel": "OPEN",
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "dependsOn": [],
+        "alternatives": [],
+        "evidenceRefs": [
+          "schema"
+        ]
+      },
+      {
+        "field": "/tono",
+        "verdict": "FIT",
+        "action": "INCLUDE",
+        "target": {
+          "node": "record",
+          "propertyIri": "urn:fixture:prisma:tono",
+          "role": "CONCEPT",
+          "direction": "FORWARD"
+        },
+        "reader": "VALUE_MAP_V2",
+        "reason": "Il tracciato indica tono per record.",
+        "dataAccessLabel": "OPEN",
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "dependsOn": [],
+        "alternatives": [],
+        "evidenceRefs": [
+          "schema"
+        ],
+        "valueMapRef": "urn:fixture:toni:mappa@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+        "codelist": {
+          "station": "CODELIST",
+          "propertyIri": "urn:fixture:prisma:tono",
+          "rangeIri": "urn:fixture:prisma:Tono",
+          "codelistRef": "urn:fixture:toni:toni",
+          "branch": "urn:fixture:toni:toni",
+          "level": "base",
+          "edition": "prisma-2",
+          "period": "atemporal",
+          "criterion": "NOTATION",
+          "evidenceRef": "schema",
+          "assessmentRef": "synthetic:toni",
+          "basis": "ENUM",
+          "matched": 2,
+          "unmatched": 1,
+          "ambiguous": 0,
+          "unmatchedPolicy": "KEEP_RAW",
+          "sentinels": [],
+          "rejected": []
+        }
+      },
+      {
+        "field": "/codice",
+        "verdict": "FIT",
+        "action": "INCLUDE",
+        "target": {
+          "node": "ente",
+          "propertyIri": "urn:fixture:prisma:codiceEnte",
+          "role": "PROPERTY",
+          "direction": "FORWARD"
+        },
+        "reader": "IDENTITY",
+        "reason": "Il codice e il nome indicano l’ente gestore.",
+        "dataAccessLabel": "OPEN",
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "dependsOn": [],
+        "alternatives": [
+          {
+            "target": {
+              "node": "punto",
+              "propertyIri": "urn:fixture:prisma:codicePunto",
+              "role": "PROPERTY",
+              "direction": "FORWARD"
+            },
+            "fact": "Il campo descrive il punto.",
+            "scope": "Modulo del record.",
+            "unknown": "Durata della relazione.",
+            "reason": "La descrizione non distingue sede e gestore."
+          }
+        ],
+        "evidenceRefs": [
+          "schema",
+          "verbale"
+        ]
+      },
+      {
+        "field": "/nome",
+        "verdict": "FIT",
+        "action": "INCLUDE",
+        "target": {
+          "node": "ente",
+          "propertyIri": "urn:fixture:prisma:nomeEnte",
+          "role": "PROPERTY",
+          "direction": "FORWARD"
+        },
+        "reader": "IDENTITY",
+        "reason": "Il codice e il nome indicano l’ente gestore.",
+        "dataAccessLabel": "OPEN",
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "dependsOn": [
+          "/codice"
+        ],
+        "alternatives": [
+          {
+            "target": {
+              "node": "punto",
+              "propertyIri": "urn:fixture:prisma:nomePunto",
+              "role": "PROPERTY",
+              "direction": "FORWARD"
+            },
+            "fact": "Il campo descrive il punto.",
+            "scope": "Modulo del record.",
+            "unknown": "Durata della relazione.",
+            "reason": "La descrizione non distingue sede e gestore."
+          }
+        ],
+        "evidenceRefs": [
+          "schema",
+          "verbale"
+        ]
+      }
+    ],
+    "valueMaps": [
+      {
+        "valueMapRef": "urn:fixture:toni:mappa@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+        "revisionId": "e2ddebec-e661-5cfa-a68b-77981de4c8f2",
+        "targetVocabulary": "urn:fixture:toni:toni@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+        "definition": {
+          "targetVocabulary": "urn:fixture:toni:toni@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "entries": [
+            {
+              "code": "B",
+              "concept": "urn:fixture:toni:blu"
+            },
+            {
+              "code": "R",
+              "concept": "urn:fixture:toni:rosso"
+            }
+          ]
+        },
+        "definitionSha256": "1efd8132e55a3078218334738a1e58ecf07f85425b2051e5d7100065c559c29a"
+      }
+    ],
+    "change": {
+      "event": "CHANGES_REQUESTED",
+      "channel": "THS",
+      "previousRevision": 1,
+      "previousBasisHash": "sha256:2e063270e9e0e0f05d9b61f374a61d2aef52799c148ff19fae5669d5b1cf2f7e",
+      "kind": "ATTESTED",
+      "answer": "Il codice e il nome indicano l’ente gestore.",
+      "source": "Verbale sintetico THS",
+      "question": "Sede o gestore?",
+      "fields": [
+        "/codice"
+      ],
+      "recheck": [
+        "/codice",
+        "/nome"
+      ],
+      "newCollisions": []
+    }
+  },
+  "catalog": {
+    "version": "prisma-2",
+    "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+    "hash": "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e"
+  },
+  "result": {
+    "status": "ATTESA_LOTTO",
+    "binding": {
+      "planHash": "sha256:39d23f9c295a67d18f315d94bae6551e2b4b5fa6a25375a656e11e114fc4cb1b",
+      "profileHash": "sha256:3d305709be3d898662e0d482dc548ac30e898a8713574ac82c06d473bce1b641",
+      "basisHash": "sha256:1b10651fa58fe9a5e8445eaa81356251887bfd6ae6e00450820a52d3673590e5"
+    },
+    "rules": [
+      {
+        "code": "SCHEMA_MAPPING",
+        "status": "PASS",
+        "severity": "INFO",
+        "owner": "SEMANTIC",
+        "phase": "FIELDS",
+        "fields": [
+          "/sigla",
+          "/tono",
+          "/codice",
+          "/nome"
+        ],
+        "proof": [
+          "verifica",
+          "schema"
+        ]
+      },
+      {
+        "code": "KEY_COMPLETENESS_UNIQUENESS",
+        "status": "DEFERRED",
+        "severity": "ERROR",
+        "owner": "INGESTION",
+        "phase": "LOT",
+        "fields": [],
+        "proof": [
+          "lotto"
+        ],
+        "obligation": "Unicità e completezza effettive delle chiavi"
+      },
+      {
+        "code": "VALUE_COVERAGE",
+        "status": "DEFERRED",
+        "severity": "ERROR",
+        "owner": "INGESTION",
+        "phase": "LOT",
+        "fields": [],
+        "proof": [
+          "lotto"
+        ],
+        "obligation": "Frequenze, sentinelle e copertura dei valori"
+      },
+      {
+        "code": "INSTANCE_CARDINALITY",
+        "status": "DEFERRED",
+        "severity": "ERROR",
+        "owner": "INGESTION",
+        "phase": "LOT",
+        "fields": [],
+        "proof": [
+          "lotto"
+        ],
+        "obligation": "Cardinalità e condizioni sulle istanze"
+      },
+      {
+        "code": "GRAPH_RECONCILIATION",
+        "status": "DEFERRED",
+        "severity": "ERROR",
+        "owner": "UDP",
+        "phase": "GRAPH",
+        "fields": [],
+        "proof": [
+          "lotto"
+        ],
+        "obligation": "Referenti, identità e triple nel grafo del lotto"
+      }
+    ],
+    "approval": {
+      "channel": "THS",
+      "receiptRef": "synthetic:attesa",
+      "basisHash": "sha256:1b10651fa58fe9a5e8445eaa81356251887bfd6ae6e00450820a52d3673590e5",
+      "rulesHash": "sha256:237e603b328606a6a4d425b4185d7bf4b7e7e67aa32d6e419100de3d8b22f74b"
+    }
+  }
+}

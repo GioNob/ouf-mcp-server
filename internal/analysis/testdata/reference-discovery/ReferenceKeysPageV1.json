@@ -1,0 +1,19 @@
+{
+  "contract": "ReferenceKeysPageV1",
+  "snapshotHash": "sha256:38af03cf18e1ff9a331b4007ec5a6e7559e4f078961f6587e2aa3f104fdaa6bf",
+  "items": [
+    {
+      "sourceId": "csv-00000000-0000-4000-8000-000000000008",
+      "type": "https://v.invalid/cabinet",
+      "label": "Armadi della rete",
+      "components": [
+        {
+          "property": "https://v.invalid/cabinetCode",
+          "kind": "TEXT"
+        }
+      ],
+      "keyId": "sha256:1975f6a3e043f6d92b4f1e132aceda6356cecdc2bc14d1bd61f5dd2f1ee58669"
+    }
+  ],
+  "nextCursor": null
+}

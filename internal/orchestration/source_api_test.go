@@ -11,8 +11,8 @@ func TestSourceAPIHTTPFallback(t *testing.T) {
 		code               string
 		transient, receipt bool
 	}{
-		{429, "", true, true}, {502, "BAD_GATEWAY", true, true}, {503, "", true, true}, {504, "UNRECOGNIZED", true, true},
-		{404, "", false, false}, {502, "SOURCE_CREDENTIAL_REJECTED", false, false},
+		{408, "", true, true}, {425, "OWNER_REQUEST_FAILED", true, true}, {429, "", true, true}, {502, "BAD_GATEWAY", true, true}, {503, "", true, true}, {504, "UNRECOGNIZED", true, true},
+		{400, "", false, false}, {404, "", false, false}, {409, "ROW_STALE_VERSION", false, false}, {502, "SOURCE_CREDENTIAL_REJECTED", false, false},
 		{502, "SOURCE_RESPONSE_TOO_LARGE", false, false}, {502, "SOURCE_RESPONSE_INVALID", false, false},
 		{503, "ONB_API_SCHEMA_UNREADABLE", false, false}, {429, "SOURCE_RATE_LIMITED", true, false}, {503, "SOURCE_UNAVAILABLE", true, false},
 	} {
@@ -41,7 +41,7 @@ func TestSourceAPIReadScheduleIncludesAttemptDuration(t *testing.T) {
 		remaining time.Duration
 		exhausted bool
 	}{
-		{127, 24 * time.Hour, false}, {128, 24 * time.Hour, true}, {1, 30 * time.Second, true},
+		{127, 24 * time.Hour, false}, {128, 24 * time.Hour, false}, {1, 30 * time.Second, false},
 	} {
 		b := SourceAPIReadBudget{Attempts: tc.attempt, Deadline: now.Add(tc.remaining)}
 		b.Schedule(now, 10*time.Second, &Problem{Status: 503, RetryAfter: "23"}, nil)

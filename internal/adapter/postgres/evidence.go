@@ -50,13 +50,22 @@ func (s *Store) InsertVerifiedEvidence(ctx context.Context, in evidence.Verified
 	return evidence.Result{EvidenceRef: in.EvidenceRef}, nil
 }
 
+// Only verified inbox evidence can move debt into late compensation.
+// A negative lookup alone must keep polling, however old the attempt.
+const expirableUnknown = `ta.state='UNKNOWN' and ta.unknown_since <= $1
+ and ta.recovery_owner is null and ta.recovery_lease_until is null
+ and ta.recovery_reason in ('OWNER_OUTCOME_UNKNOWN','RETRY_BUDGET_EXHAUSTED')
+ and exists(select from ouf_mcp.owner_evidence_inbox e where e.attempt_id=ta.attempt_id and e.evidence_state='VERIFIED')
+ and ta.recovery_checked_at - ta.unknown_since >= $2::timestamptz - $1::timestamptz`
+
 func (s *Store) ExpireUnknown(ctx context.Context, now, unknownBefore time.Time, limit int) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `select ta.attempt_id,ac.budget_window_id,ac.equivalence_group_id from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id) where ta.state='UNKNOWN' and ta.unknown_since<$1 and (ta.recovery_lease_until is null or ta.recovery_lease_until<$2) order by ta.unknown_since,ta.attempt_id limit $3`, unknownBefore, now, limit)
+	rows, err := tx.Query(ctx, `select ta.attempt_id,ac.budget_window_id,ac.equivalence_group_id from ouf_mcp.tool_attempt ta join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		where `+expirableUnknown+` order by ta.unknown_since,ta.attempt_id limit $3`, unknownBefore, now, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -82,31 +91,14 @@ func (s *Store) ExpireUnknown(ctx context.Context, now, unknownBefore time.Time,
 		if _, err = tx.Exec(ctx, `select 1 from ouf_mcp.retry_guard where equivalence_group_id=$1 for update`, c.group); err != nil {
 			return 0, err
 		}
-		var state string
-		if err = tx.QueryRow(ctx, `select state from ouf_mcp.tool_attempt where attempt_id=$1 for update`, c.attempt).Scan(&state); err != nil {
+		var eligible bool
+		if err = tx.QueryRow(ctx, `select coalesce((`+expirableUnknown+`),false) from ouf_mcp.tool_attempt ta where attempt_id=$3 for update`, unknownBefore, now, c.attempt).Scan(&eligible); err != nil {
 			return 0, err
 		}
-		if state != "UNKNOWN" {
+		if !eligible {
 			continue
 		}
-		var calls, bytes int64
-		var reservationState string
-		if err = tx.QueryRow(ctx, `select reserved_tool_calls,reserved_result_bytes,state from ouf_mcp.budget_reservation where attempt_id=$1 for update`, c.attempt).Scan(&calls, &bytes, &reservationState); err != nil {
-			return 0, err
-		}
-		if reservationState != "UNKNOWN" {
-			return 0, errors.New("unresolved reservation state mismatch")
-		}
-		if _, err = tx.Exec(ctx, `update ouf_mcp.budget_window set reserved_tool_calls=reserved_tool_calls-$2,reserved_result_bytes=reserved_result_bytes-$3,consumed_tool_calls=consumed_tool_calls+$2,consumed_result_bytes=consumed_result_bytes+$3 where budget_window_id=$1`, c.window, calls, bytes); err != nil {
-			return 0, err
-		}
-		if err = execOne(ctx, tx, `update ouf_mcp.budget_reservation set state='RECONCILED',actual_tool_calls=reserved_tool_calls,actual_result_bytes=reserved_result_bytes,actual_distinct_objects=0,reconciled_at=transaction_timestamp() where attempt_id=$1 and state='UNKNOWN'`, c.attempt); err != nil {
-			return 0, err
-		}
-		if err = execOne(ctx, tx, `update ouf_mcp.idempotency_claim set state='COMPLETED',lock_version=lock_version+1 where attempt_id=$1 and state='UNKNOWN'`, c.attempt); err != nil {
-			return 0, err
-		}
-		if err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set state='UNRESOLVED',outcome_code='MAX_UNKNOWN_HOLD',completed_at=$2,recovery_owner=null,recovery_lease_until=null,lock_version=lock_version+1 where attempt_id=$1 and state='UNKNOWN'`, c.attempt, now); err != nil {
+		if err = finalizeUnresolved(ctx, tx, c.attempt, c.window, now, "MAX_UNKNOWN_HOLD"); err != nil {
 			return 0, err
 		}
 		count++
@@ -115,6 +107,33 @@ func (s *Store) ExpireUnknown(ctx context.Context, now, unknownBefore time.Time,
 		return 0, err
 	}
 	return count, nil
+}
+
+// The window, equivalence group and attempt are locked by the caller.
+// Charge the reservation conservatively and preserve debt and fencing.
+func finalizeUnresolved(ctx context.Context, tx pgx.Tx, id, window uuid.UUID, now time.Time, reason string) error {
+	var err error
+	var calls, bytes int64
+	var reservationState string
+	if err = tx.QueryRow(ctx, `select reserved_tool_calls,reserved_result_bytes,state from ouf_mcp.budget_reservation where attempt_id=$1 for update`, id).Scan(&calls, &bytes, &reservationState); err != nil {
+		return err
+	}
+	if reservationState != "UNKNOWN" {
+		return errors.New("unresolved reservation state mismatch")
+	}
+	if _, err = tx.Exec(ctx, `update ouf_mcp.budget_window set reserved_tool_calls=reserved_tool_calls-$2,reserved_result_bytes=reserved_result_bytes-$3,consumed_tool_calls=consumed_tool_calls+$2,consumed_result_bytes=consumed_result_bytes+$3 where budget_window_id=$1`, window, calls, bytes); err != nil {
+		return err
+	}
+	if err = execOne(ctx, tx, `update ouf_mcp.budget_reservation set state='RECONCILED',actual_tool_calls=reserved_tool_calls,actual_result_bytes=reserved_result_bytes,actual_distinct_objects=0,reconciled_at=transaction_timestamp() where attempt_id=$1 and state='UNKNOWN'`, id); err != nil {
+		return err
+	}
+	if err = execOne(ctx, tx, `update ouf_mcp.idempotency_claim set state='COMPLETED',lock_version=lock_version+1 where attempt_id=$1 and state='UNKNOWN'`, id); err != nil {
+		return err
+	}
+	if err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set state='UNRESOLVED',outcome_code=$3,completed_at=$2,recovery_owner=null,recovery_lease_until=null,lock_version=lock_version+1 where attempt_id=$1 and state='UNKNOWN'`, id, now, reason); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *Store) LateCompensate(ctx context.Context, attemptID, evidenceRef uuid.UUID, expectedRevision int) (evidence.CompensationResult, error) {

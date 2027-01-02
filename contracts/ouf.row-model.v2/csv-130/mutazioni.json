@@ -1,0 +1,2429 @@
+[
+  {
+    "id": "unresolved",
+    "vector": "V1",
+    "stage": "mcp",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/csvPlan/fields/id_sede/target"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_KEY_PROPERTY_REQUIRED"
+  },
+  {
+    "id": "mcp-label",
+    "vector": "V1",
+    "stage": "mcp",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/csvPlan/fields/id_sede/dataAccessLabel",
+        "value": "OPEN"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "mcp-target",
+    "vector": "V1",
+    "stage": "mcp",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/csvPlan/fields/id_sede/target/propertyIri",
+        "value": "urn:fixture:prisma:sigla"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "mcp-groups",
+    "vector": "V1",
+    "stage": "mcp",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/csvPlan/groups",
+        "value": []
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "mcp-dataset",
+    "vector": "V1",
+    "stage": "mcp",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/csvPlan/dataset",
+        "value": "urn:ns:dcat:Dataset"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-iri",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/target/propertyIri",
+        "value": "urn:fixture:prisma:sigla"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-null-iri",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/target/propertyIri",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-identity-no-iri",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/target/role",
+        "value": "IDENTITY"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-property-no-iri",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/target/role",
+        "value": "PROPERTY"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-node",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/target/node",
+        "value": "dataset"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-inverse",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/target/direction",
+        "value": "INVERSE"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-extra",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/target/technicalKey",
+        "value": true
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-exclude",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/action",
+        "value": "EXCLUDE"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-abstain",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/verdict",
+        "value": "ABSTAIN"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-reader",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/reader",
+        "value": "TEXT_NFC_TRIM_V1"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-evidence",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/evidenceRefs",
+        "value": [
+          "other"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-depends",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/dependsOn",
+        "value": [
+          "titolo"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-policy",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision1/model/plan/leaves/0/policyRef"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-wrong-policy",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/policyRef",
+        "value": "synthetic:policy"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-reason",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/accessReason",
+        "value": "Apertura esplicita in THS."
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-open",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/dataAccessLabel",
+        "value": "OPEN"
+      },
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/accessReason",
+        "value": "Apertura esplicita in THS."
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-anonymous",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0/dataAccessLabel",
+        "value": "ANONYMOUS"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-alternative",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/alternatives/-",
+        "value": {
+          "target": {
+            "node": "record",
+            "direction": "FORWARD",
+            "role": "IDENTITY",
+            "propertyIri": "urn:fixture:prisma:sigla"
+          },
+          "fact": "Sigla",
+          "scope": "LOT",
+          "unknown": "Uso",
+          "reason": "Alternativa"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-valueMapRef",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/valueMapRef",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-nativeList",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/nativeList",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-codelist",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/codelist",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-constructor",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/constructor",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-transformations",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/0/transformations",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-schema",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/source/mode",
+        "value": "SCHEMA"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "row-schema-unit",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/source/unitProfileRef/unitRef",
+        "value": "table:1"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-iri",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/target/propertyIri",
+        "value": "urn:fixture:prisma:sigla"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-null-iri",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/target/propertyIri",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-identity-no-iri",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/target/role",
+        "value": "IDENTITY"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-property-no-iri",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/target/role",
+        "value": "PROPERTY"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-node",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/target/node",
+        "value": "dataset"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-inverse",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/target/direction",
+        "value": "INVERSE"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-extra",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/target/technicalKey",
+        "value": true
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-exclude",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/action",
+        "value": "EXCLUDE"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-abstain",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/verdict",
+        "value": "ABSTAIN"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-reader",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/reader",
+        "value": "TEXT_NFC_TRIM_V1"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-evidence",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/evidenceRefs",
+        "value": [
+          "other"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-depends",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/dependsOn",
+        "value": [
+          "titolo"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-policy",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision1/mapping/include/0/policyRef"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-wrong-policy",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/policyRef",
+        "value": "synthetic:policy"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-reason",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/accessReason",
+        "value": "Apertura esplicita in THS."
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-open",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/dataAccessLabel",
+        "value": "OPEN"
+      },
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/accessReason",
+        "value": "Apertura esplicita in THS."
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-anonymous",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/include/0/dataAccessLabel",
+        "value": "ANONYMOUS"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-alternative",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/alternatives/-",
+        "value": {
+          "target": {
+            "node": "record",
+            "direction": "FORWARD",
+            "role": "IDENTITY",
+            "propertyIri": "urn:fixture:prisma:sigla"
+          },
+          "fact": "Sigla",
+          "scope": "LOT",
+          "unknown": "Uso",
+          "reason": "Alternativa"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-valueMapRef",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/valueMapRef",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-nativeList",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/nativeList",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-codelist",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/codelist",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-constructor",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/constructor",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-transformations",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/mapping/include/0/transformations",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-schema",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/source/mode",
+        "value": "SCHEMA"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "bundle-schema-unit",
+    "vector": "V1",
+    "stage": "bundle-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/mapping/source/unitProfileRef/unitRef",
+        "value": "table:1"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "api",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/source/mode",
+        "value": "API"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "shared-target",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/1/alternatives/-",
+        "value": {
+          "target": {
+            "node": "record",
+            "direction": "FORWARD",
+            "role": "LOCAL_KEY"
+          },
+          "fact": "Sigla",
+          "scope": "LOT",
+          "unknown": "Uso",
+          "reason": "Alternativa"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "real-property-no-iri",
+    "vector": "V1",
+    "stage": "row-schema",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision1/model/plan/leaves/1/target/propertyIri"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "dataset",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/roots/dataset",
+        "value": "urn:ns:dcat:Dataset"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "no-group",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups",
+        "value": []
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "unused",
+    "vector": "V2",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/key",
+        "value": [
+          "numero"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "unknown",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/key",
+        "value": [
+          "x"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "repeat",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/key",
+        "value": [
+          "id_sede",
+          "id_sede"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "empty",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/key",
+        "value": []
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "four",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/key",
+        "value": [
+          "id_sede",
+          "titolo",
+          "x",
+          "y"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "not-key",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/key",
+        "value": [
+          "titolo"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "scope",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/scope",
+        "value": "SOURCE"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "condition",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/when",
+        "value": [
+          {
+            "field": "id_sede",
+            "in": [
+              "007"
+            ]
+          }
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "not-text",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/source/projection/columns/id_sede/type",
+        "value": "integer"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_INVALID"
+  },
+  {
+    "id": "dependency",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/1/dependsOn/-",
+        "value": "id_sede"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "join",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/1/constructor",
+        "value": {
+          "constructorId": "TEXT_JOIN_V1",
+          "inputs": [
+            {
+              "role": "part",
+              "fieldName": "titolo",
+              "reader": "IDENTITY"
+            },
+            {
+              "role": "part",
+              "fieldName": "id_sede",
+              "reader": "IDENTITY"
+            }
+          ],
+          "params": {
+            "separator": " "
+          }
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "geometry",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/1/constructor",
+        "value": {
+          "constructorId": "POINT_FROM_LAT_LON_V1",
+          "inputs": [
+            {
+              "role": "lat",
+              "fieldName": "titolo",
+              "reader": "DECIMAL_DOT_V1"
+            },
+            {
+              "role": "lon",
+              "fieldName": "id_sede",
+              "reader": "DECIMAL_DOT_V1"
+            }
+          ],
+          "params": {}
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "list",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/1/nativeList",
+        "value": {
+          "kind": "CONCEPT",
+          "listField": "id_sede"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "description",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/1/codelist",
+        "value": {
+          "descriptionField": "id_sede"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "relation",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/nodes/-",
+        "value": {
+          "id": "n",
+          "parent": "record",
+          "portion": "",
+          "path": [
+            {
+              "propertyIri": "urn:fixture:prisma:correlato",
+              "classIri": "urn:fixture:prisma:Modulo",
+              "direction": "FORWARD",
+              "optionalKey": false,
+              "key": [
+                "id_sede"
+              ]
+            }
+          ],
+          "reason": "Riferimento",
+          "evidenceRefs": [
+            "file"
+          ]
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "record-group",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/nodes/-",
+        "value": {
+          "id": "n",
+          "parent": "record",
+          "portion": "",
+          "path": [
+            {
+              "propertyIri": "urn:fixture:prisma:correlato",
+              "classIri": "urn:fixture:prisma:Modulo",
+              "direction": "FORWARD",
+              "optionalKey": false,
+              "key": [
+                "titolo"
+              ],
+              "recordGroup": "all"
+            }
+          ],
+          "reason": "Riferimento",
+          "evidenceRefs": [
+            "file"
+          ]
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "no-record-property",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1",
+        "value": {
+          "accessReason": "Riservata per difetto.",
+          "action": "EXCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "RESTRICTED",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "titolo",
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Esclusione esplicita.",
+          "verdict": "ABSTAIN"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_RECORD_PROPERTY_REQUIRED"
+  },
+  {
+    "id": "key-excluded",
+    "vector": "V1",
+    "stage": "plan",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/0",
+        "value": {
+          "accessReason": "Riservata per difetto.",
+          "action": "EXCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "RESTRICTED",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "id_sede",
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Esclusione esplicita.",
+          "verdict": "ABSTAIN"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_USAGE"
+  },
+  {
+    "id": "trim-duplicate",
+    "vector": "V1",
+    "stage": "values",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/rawRows/1/id_sede",
+        "value": "007"
+      }
+    ],
+    "context": {},
+    "expectedCode": "KEY_COMPLETENESS_UNIQUENESS"
+  },
+  {
+    "id": "null",
+    "vector": "V2",
+    "stage": "values",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/rawRows/0/numero",
+        "value": null
+      }
+    ],
+    "context": {},
+    "expectedCode": "KEY_COMPLETENESS_UNIQUENESS"
+  },
+  {
+    "id": "empty-cell",
+    "vector": "V2",
+    "stage": "values",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/rawRows/0/numero",
+        "value": ""
+      }
+    ],
+    "context": {},
+    "expectedCode": "KEY_COMPLETENESS_UNIQUENESS"
+  },
+  {
+    "id": "spaces",
+    "vector": "V2",
+    "stage": "values",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/rawRows/0/numero",
+        "value": "　"
+      }
+    ],
+    "context": {},
+    "expectedCode": "KEY_COMPLETENESS_UNIQUENESS"
+  },
+  {
+    "id": "non-minimal",
+    "vector": "V2",
+    "stage": "values",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/rawRows/2/numero",
+        "value": "03"
+      }
+    ],
+    "context": {},
+    "expectedCode": "KEY_NOT_MINIMAL"
+  },
+  {
+    "id": "key-order",
+    "vector": "V2",
+    "stage": "binding",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/groups/0/key",
+        "value": [
+          "zona",
+          "numero"
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "missing-policyRef",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision1/model/plan/leaves/1/policyRef"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ACCESS_POLICY_REQUIRED"
+  },
+  {
+    "id": "missing-accessReason",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision1/model/plan/leaves/1/accessReason"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ACCESS_POLICY_REQUIRED"
+  },
+  {
+    "id": "missing-dataAccessLabel",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision1/model/plan/leaves/1/dataAccessLabel"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ACCESS_POLICY_REQUIRED"
+  },
+  {
+    "id": "bad-policy",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1/policyRef",
+        "value": "synthetic:policy"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ACCESS_POLICY_REQUIRED"
+  },
+  {
+    "id": "bad-reason",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1/accessReason",
+        "value": " "
+      }
+    ],
+    "context": {},
+    "expectedCode": "ACCESS_POLICY_REQUIRED"
+  },
+  {
+    "id": "PERSONAL",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1/dataAccessLabel",
+        "value": "PERSONAL"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_LABEL_UNSUPPORTED"
+  },
+  {
+    "id": "excluded-PERSONAL",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1",
+        "value": {
+          "accessReason": "Riservata per difetto.",
+          "action": "EXCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "PERSONAL",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "titolo",
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Esclusione esplicita.",
+          "verdict": "ABSTAIN"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_LABEL_UNSUPPORTED"
+  },
+  {
+    "id": "SENSITIVE",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1/dataAccessLabel",
+        "value": "SENSITIVE"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_LABEL_UNSUPPORTED"
+  },
+  {
+    "id": "excluded-SENSITIVE",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1",
+        "value": {
+          "accessReason": "Riservata per difetto.",
+          "action": "EXCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "SENSITIVE",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "titolo",
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Esclusione esplicita.",
+          "verdict": "ABSTAIN"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_LABEL_UNSUPPORTED"
+  },
+  {
+    "id": "ANONYMOUS",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1/dataAccessLabel",
+        "value": "ANONYMOUS"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_LABEL_UNSUPPORTED"
+  },
+  {
+    "id": "excluded-ANONYMOUS",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1",
+        "value": {
+          "accessReason": "Riservata per difetto.",
+          "action": "EXCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "ANONYMOUS",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "titolo",
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Esclusione esplicita.",
+          "verdict": "ABSTAIN"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_LABEL_UNSUPPORTED"
+  },
+  {
+    "id": "excluded-no-policy",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1",
+        "value": {
+          "accessReason": "Riservata per difetto.",
+          "action": "EXCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "RESTRICTED",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "titolo",
+          "reason": "Esclusione esplicita.",
+          "verdict": "ABSTAIN"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "ACCESS_POLICY_REQUIRED"
+  },
+  {
+    "id": "open-mcp",
+    "vector": "V1",
+    "stage": "proposal",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1/dataAccessLabel",
+        "value": "OPEN"
+      },
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1/accessReason",
+        "value": "Apertura esplicita in THS."
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "technical",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/openOrdinals",
+        "value": [
+          0
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "duplicate",
+    "vector": "V3",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/openOrdinals",
+        "value": [
+          1,
+          1
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "negative",
+    "vector": "V3",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/openOrdinals",
+        "value": [
+          -1
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "absent",
+    "vector": "V3",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/openOrdinals",
+        "value": [
+          2
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "unordered",
+    "vector": "V3",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/openOrdinals",
+        "value": [
+          1,
+          0
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "boolean",
+    "vector": "V3",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/openOrdinals",
+        "value": [
+          true
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "excluded",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1",
+        "value": {
+          "accessReason": "Riservata per difetto.",
+          "action": "EXCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "RESTRICTED",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "titolo",
+          "policyRef": "urn:ouf:csv:access:v1",
+          "reason": "Esclusione esplicita.",
+          "verdict": "ABSTAIN"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "private-input",
+    "vector": "V3",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision1/model/plan/leaves/1/dependsOn/-",
+        "value": "id_sede"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "relationship",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision1/model/plan/leaves/1/target/role",
+        "value": "RELATIONSHIP"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "extra-member",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/accessCommand/all",
+        "value": true
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "second-technical",
+    "vector": "V2",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/openOrdinals",
+        "value": [
+          1,
+          2
+        ]
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "missing-selection",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/accessCommand/openOrdinals"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "wrong-uuid",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/commandKey",
+        "value": "9"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_ACCESS_SELECTION_INVALID"
+  },
+  {
+    "id": "old-version",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/expectedVersion",
+        "value": 3
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_STALE_VERSION"
+  },
+  {
+    "id": "wrong-hash",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/configurationHash",
+        "value": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_STALE_VERSION"
+  },
+  {
+    "id": "reuse",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessCommand/openOrdinals",
+        "value": []
+      }
+    ],
+    "context": {
+      "prior": {
+        "commandKey": "10000000-0000-4000-8000-000000000009",
+        "configurationHash": "sha256:a8f1e6989fa5f55fefb1ae65b12608f045eb497c5f5c0d410158168c080e3a9b",
+        "expectedVersion": 4,
+        "openOrdinals": [
+          1
+        ]
+      }
+    },
+    "expectedCode": "IDEMPOTENCY_KEY_REUSE"
+  },
+  {
+    "id": "revoked",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [],
+    "context": {
+      "authorized": false
+    },
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "policy-revoked",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [],
+    "context": {
+      "policyActive": false
+    },
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "personal-warning",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [],
+    "context": {
+      "flagged": [
+        1
+      ],
+      "cleared": []
+    },
+    "expectedCode": "CSV_PERSONAL_REVIEW_REQUIRED"
+  },
+  {
+    "id": "personal-declared",
+    "vector": "V1",
+    "stage": "access",
+    "patch": [],
+    "context": {
+      "personalDeclared": true
+    },
+    "expectedCode": "CSV_PERSONAL_REVIEW_REQUIRED"
+  },
+  {
+    "id": "old-card",
+    "vector": "V1",
+    "stage": "transition",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/confirm",
+        "value": {
+          "configurationHash": "sha256:a8f1e6989fa5f55fefb1ae65b12608f045eb497c5f5c0d410158168c080e3a9b",
+          "expectedVersion": 4
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "THS_REVIEW_STALE_CARD"
+  },
+  {
+    "id": "origin",
+    "vector": "V1",
+    "stage": "transition",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/accessRevision/originBasisHash",
+        "value": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_STALE_VERSION"
+  },
+  {
+    "id": "unrelated-change",
+    "vector": "V1",
+    "stage": "transition",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/model/plan/grain",
+        "value": "Altro."
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_STALE_VERSION"
+  },
+  {
+    "id": "plan-change",
+    "vector": "V1",
+    "stage": "transition",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/model/plan/change",
+        "value": {}
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_STALE_VERSION"
+  },
+  {
+    "id": "canonicalKeyProperty",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/resolution/canonicalKeyProperty",
+        "value": "urn:fixture:prisma:sigla"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_RESOLUTION"
+  },
+  {
+    "id": "matchProperty",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/resolution/matchProperty",
+        "value": "urn:fixture:prisma:sigla"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_RESOLUTION"
+  },
+  {
+    "id": "weighted",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/resolution/weighted",
+        "value": "urn:fixture:prisma:sigla"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_RESOLUTION"
+  },
+  {
+    "id": "governedIdentity",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/resolution/governedIdentity",
+        "value": "urn:fixture:prisma:sigla"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_RESOLUTION"
+  },
+  {
+    "id": "technical-mapping",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/semanticMapping/propertyMappings/-",
+        "value": {
+          "sourceField": "id_sede",
+          "targetPropertyIri": "urn:fixture:prisma:sigla",
+          "transform": "IDENTITY"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_MATERIALIZED"
+  },
+  {
+    "id": "technical-policy",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/dataAccessPolicies/-",
+        "value": {
+          "scope": "PROPERTY",
+          "target": "urn:fixture:prisma:sigla",
+          "label": "RESTRICTED"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_MATERIALIZED"
+  },
+  {
+    "id": "technical-materialization",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/materialization/properties/-",
+        "value": {
+          "sourceField": "urn:fixture:prisma:sigla",
+          "propertyIri": "urn:fixture:prisma:sigla",
+          "datatype": "http://www.w3.org/2001/XMLSchema#string",
+          "accessLabel": "RESTRICTED",
+          "authorityOrder": [
+            "csv-10000000-0000-4000-8000-000000000001"
+          ]
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_MATERIALIZED"
+  },
+  {
+    "id": "projection-key",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision2/configuration/extractionProfile/projection/CSV_29779D5C0E08108B/0"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "policy-missing",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision2/configuration/dataAccessPolicies/0"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "policy-duplicate",
+    "vector": "V3",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/dataAccessPolicies/-",
+        "value": {
+          "scope": "PROPERTY",
+          "target": "urn:fixture:prisma:sigla",
+          "label": "RESTRICTED"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "swapped",
+    "vector": "V3",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/configuration/dataAccessPolicies/0/label",
+        "value": "OPEN"
+      },
+      {
+        "op": "replace",
+        "path": "/revision2/configuration/dataAccessPolicies/1/label",
+        "value": "RESTRICTED"
+      },
+      {
+        "op": "replace",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/materialization/properties/0/accessLabel",
+        "value": "OPEN"
+      },
+      {
+        "op": "replace",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/materialization/properties/1/accessLabel",
+        "value": "RESTRICTED"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "material-label",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/materialization/properties/0/accessLabel",
+        "value": "RESTRICTED"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "open-link",
+    "vector": "V1",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/dataAccessPolicies/-",
+        "value": {
+          "scope": "RELATIONSHIP",
+          "target": "urn:fixture:prisma:correlato",
+          "label": "OPEN"
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "geometry-label",
+    "vector": "V3",
+    "stage": "publication",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/configuration/extractionProfile/runtime/udp/spatial",
+        "value": {
+          "geometry": {
+            "sourceField": "urn:fixture:prisma:sigla",
+            "accessLabel": "OPEN"
+          }
+        }
+      }
+    ],
+    "context": {},
+    "expectedCode": "ROW_EXECUTION_PINS"
+  },
+  {
+    "id": "mapping-swap",
+    "vector": "V3",
+    "stage": "install",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/mapping/include/0/dataAccessLabel",
+        "value": "OPEN"
+      },
+      {
+        "op": "replace",
+        "path": "/revision2/mapping/include/1/dataAccessLabel",
+        "value": "RESTRICTED"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ING_MAPPING_BUNDLE_INVALID"
+  },
+  {
+    "id": "delta",
+    "vector": "V1",
+    "stage": "install",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/mapping/changeRepresentationProfile",
+        "value": "DELTA_PATCH"
+      }
+    ],
+    "context": {},
+    "expectedCode": "ING_MAPPING_BUNDLE_INVALID"
+  },
+  {
+    "id": "raw-open",
+    "vector": "V1",
+    "stage": "delivery",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/rawAccessLabel",
+        "value": "OPEN"
+      }
+    ],
+    "context": {},
+    "expectedCode": "UDP_LOT_INVALID"
+  },
+  {
+    "id": "raw-altered",
+    "vector": "V1",
+    "stage": "delivery",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/firstRaw/id_sede",
+        "value": "007"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_MISMATCH"
+  },
+  {
+    "id": "payload-key",
+    "vector": "V1",
+    "stage": "delivery",
+    "patch": [
+      {
+        "op": "add",
+        "path": "/revision2/handoffs/0/payload/canonicalPayload/urn:fixture:prisma:sigla",
+        "value": " 007 "
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_MATERIALIZED"
+  },
+  {
+    "id": "local-instead-of-K",
+    "vector": "V1",
+    "stage": "delivery",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/handoffs/0/payload/sourceIdentity/sourceObjectId",
+        "value": "sha256:9ddc43f955818e827530eaad822f7a5cdd86071812215cc3acb6014bc473f037"
+      }
+    ],
+    "context": {},
+    "expectedCode": "CSV_LOCAL_KEY_MISMATCH"
+  },
+  {
+    "id": "label-omitted",
+    "vector": "V1",
+    "stage": "delivery",
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/revision2/handoffs/0/payload/dataAccessLabels/1"
+      }
+    ],
+    "context": {},
+    "expectedCode": "UDP_LOT_INVALID"
+  },
+  {
+    "id": "payload-hash",
+    "vector": "V1",
+    "stage": "delivery",
+    "patch": [
+      {
+        "op": "replace",
+        "path": "/revision2/handoffs/0/item/payloadHash",
+        "value": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    ],
+    "context": {},
+    "expectedCode": "UDP_LOT_INVALID"
+  },
+  {
+    "id": "expired",
+    "vector": "V1",
+    "stage": "read",
+    "patch": [],
+    "context": {
+      "valid": false,
+      "owner": true,
+      "deny": false,
+      "tenant": "ente-1",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "operation": "READ",
+      "allowedDataLabels": [
+        "RESTRICTED"
+      ]
+    },
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "deny",
+    "vector": "V1",
+    "stage": "read",
+    "patch": [],
+    "context": {
+      "valid": true,
+      "owner": true,
+      "deny": true,
+      "tenant": "ente-1",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "operation": "READ",
+      "allowedDataLabels": [
+        "RESTRICTED"
+      ]
+    },
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "owner",
+    "vector": "V1",
+    "stage": "read",
+    "patch": [],
+    "context": {
+      "valid": true,
+      "owner": false,
+      "deny": false,
+      "tenant": "ente-1",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "operation": "READ",
+      "allowedDataLabels": [
+        "RESTRICTED"
+      ]
+    },
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "tenant",
+    "vector": "V1",
+    "stage": "read",
+    "patch": [],
+    "context": {
+      "valid": true,
+      "owner": true,
+      "deny": false,
+      "tenant": "ente-2",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "operation": "READ",
+      "allowedDataLabels": [
+        "RESTRICTED"
+      ]
+    },
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "source",
+    "vector": "V1",
+    "stage": "read",
+    "patch": [],
+    "context": {
+      "valid": true,
+      "owner": true,
+      "deny": false,
+      "tenant": "ente-1",
+      "sourceId": "csv-other",
+      "operation": "READ",
+      "allowedDataLabels": [
+        "RESTRICTED"
+      ]
+    },
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "distinct",
+    "vector": "V1",
+    "stage": "read",
+    "patch": [],
+    "context": {
+      "valid": true,
+      "owner": true,
+      "deny": false,
+      "tenant": "ente-1",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "operation": "DISTINCT",
+      "allowedDataLabels": [
+        "RESTRICTED"
+      ]
+    },
+    "expectedCode": "ROW_DENIED"
+  },
+  {
+    "id": "no-visible-root",
+    "vector": "V1",
+    "stage": "read",
+    "patch": [],
+    "context": {
+      "valid": true,
+      "owner": true,
+      "deny": false,
+      "tenant": "ente-1",
+      "sourceId": "csv-10000000-0000-4000-8000-000000000001",
+      "operation": "READ",
+      "allowedDataLabels": [
+        "OPEN"
+      ]
+    },
+    "expectedCode": "UDP_OBJECT_NOT_VISIBLE"
+  }
+]

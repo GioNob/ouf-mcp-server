@@ -39,6 +39,7 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 	}
 	const id = "11111111-1111-4111-8111-111111111111"
 	fixture := Object{
+		"anchorObjectId": id, "anchorTypeCode": "TEATRO", "relationIri": "urn:example:hasPlace", "direction": "OUTBOUND", "targetTypeCodes": []any{"LUOGO"},
 		"sourceId": "teatri", "source_ref": "teatri", "type": "TEATRO", "typeCode": "FILE", "canonicalType": "urn:example:teatro",
 		"lockVersion": 1, "rowVersion": 2, "revisionId": id, "currentValidationRunId": id,
 		"profileVersion": 1, "unitRef": "sheet:0", "schemaHash": "sha256:" + strings.Repeat("a", 64), "unitSummary": Object{"singleReadyUnitRef": "sheet:0"},
@@ -46,7 +47,7 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 		"onboardingVersionId": id, "runId": id, "nextLineageId": id, "nextHandoffId": id, "requestId": id,
 		"hasMore": true, "taskId": strings.Repeat("b", 64), "offset": 1, "columnCount": 3, "nextOffset": 16, "pageSize": 20, "limit": 10, "cursor": id, "nextCursor": id, "afterHandoffId": id,
 		"commandKey": id, "analysisId": strings.Repeat("a", 64),
-		"columns": []any{Object{"name": "tipologia", "distinctValuesComplete": false, "distinctValuesCursor": "opaque"}}, "result": Object{"requestId": id},
+		"headerConfirmed": true, "columns": []any{Object{"name": "tipologia", "distinctValuesComplete": false, "distinctValuesCursor": "opaque"}}, "result": Object{"requestId": id},
 		// Use an elapsed deadline so the timed rule can project a direct step.
 		"tasks": []any{
 			Object{"taskId": strings.Repeat("b", 64), "state": "READY"},
@@ -334,7 +335,6 @@ func TestFallbackUsesAvailableReadReferences(t *testing.T) {
 		failed            bool
 	}{
 		{"semantic.review.prepare", "OWNER_REQUEST_FAILED", "OPERATOR", Object{}, true},
-		{"source.analysis.step", "INVALID_TOOL_ARGUMENTS", "OPERATOR", Object{"code": "INVALID_TOOL_ARGUMENTS"}, true},
 		{"authorization.permissions.propose", "OWNER_REQUEST_FAILED", "HUMAN_THS", Object{}, true},
 		{"authorization.permissions.propose", "GRANT_REVIEW", "HUMAN_THS", Object{"state": "PENDING_REVIEW"}, false},
 		{"semantic.proposal.read", "REVISE_PROPOSAL", "OPERATOR", Object{"state": "REJECTED", "allowedActions": []any{"REVISE_PROPOSAL"}}, false},
@@ -353,8 +353,14 @@ func TestFallbackUsesAvailableReadReferences(t *testing.T) {
 		}
 	}
 	cap, _ := analysis.Find(m, "source.analysis.step")
+	// D-155 (voce 111): a malformed request goes back to the agent, even
+	// without a read reference, never to the operator.
+	next := e.Evaluate(cap, m.NextPolicies[cap.NextPolicy], Object{}, Object{"code": "INVALID_TOOL_ARGUMENTS"}, true)
+	if alts, _ := next["alternatives"].([]Object); next["actor"] != "AGENT" || len(alts) != 1 || alts[0]["tool"] != "source.analysis.step" {
+		t.Fatal(next)
+	}
 	id := strings.Repeat("a", 64)
-	next := e.Evaluate(cap, m.NextPolicies[cap.NextPolicy], Object{"analysisId": id}, Object{"code": "INVALID_TOOL_ARGUMENTS"}, true)
+	next = e.Evaluate(cap, m.NextPolicies[cap.NextPolicy], Object{"analysisId": id}, Object{"code": "INVALID_TOOL_ARGUMENTS"}, true)
 	alts := next["alternatives"].([]Object)
 	if next["actor"] != "AGENT" || len(alts) != 1 || alts[0]["tool"] != "source.analysis.read" ||
 		!reflect.DeepEqual(alts[0]["arguments"], Object{"analysisId": id}) {

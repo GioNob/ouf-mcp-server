@@ -11,7 +11,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
-func TestDiscoveryPlanDescribesOnlyDisclosedValues(t *testing.T) {
+func TestDiscoveryPlanDescribesOnlySchema(t *testing.T) {
 	m, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -23,7 +23,7 @@ func TestDiscoveryPlanDescribesOnlyDisclosedValues(t *testing.T) {
 		return name == plan.ToolName && schema.Validate(asJSON(t, args)) == nil
 	}}
 	const id = "10000000-0000-4000-8000-000000000001"
-	owner := Object{"assetId": id, "profileId": id, "format": "CSV", "columns": []any{
+	owner := Object{"headerConfirmed": true, "assetId": id, "profileId": id, "format": "CSV", "columns": []any{
 		Object{"name": "fonte_rioneCircoscrizione", "type": "STRING", "distinctCount": 9, "dataAccessLabel": "OPEN",
 			"distinctValues": []any{"A", "A", "[REDACTED]", Object{"redacted": true, "value": "occulto"}, "B", "C", "D", "E", "F"}},
 		Object{"name": "codiceISTATComune", "distinctValues": []any{"occulto"}, "dataAccessLabel": "RESTRICTED"},
@@ -41,7 +41,7 @@ func TestDiscoveryPlanDescribesOnlyDisclosedValues(t *testing.T) {
 			t.Fatal(i, got)
 		}
 	}
-	want := Object{"originalName": "fonte_rioneCircoscrizione", "dataType": "STRING", "distinctCount": 9, "distinctValues": []any{"A", "B", "C", "D", "E"}}
+	want := Object{"originalName": "fonte_rioneCircoscrizione", "dataType": "STRING"}
 	if !reflect.DeepEqual(work[0]["intentHint"], want) || work[1]["intentHint"].(Object)["distinctValues"] != nil || work[2]["intentHint"].(Object)["distinctValues"] != nil {
 		t.Fatal(work)
 	}

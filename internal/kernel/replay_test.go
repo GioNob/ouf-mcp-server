@@ -51,6 +51,9 @@ func TestReplayNamesOriginalAttemptAndAuthorizedRead(t *testing.T) {
 				t.Fatal(tc.tool)
 			}
 			args := []byte(`{"assetId":"asset","sourceId":"source","idempotencyKey":"owner-command-key","commandKey":"owner-command-key"}`)
+			if tc.tool == "semantic.discovery.request" {
+				args = []byte(`{"intent":"via","requestedArtifactType":"PROPERTY","preferredLanguages":["it"],"idempotencyKey":"owner-command-key"}`)
+			}
 			var got *mcp.CallToolResult
 			if tc.tool == "source.file.upload" {
 				got = replayResult(cap, args, in)

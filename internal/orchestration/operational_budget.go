@@ -28,11 +28,18 @@ func IsOperationalControlRead(capability, operation string) bool {
 	}
 }
 
+// ordinaryWindow is the largest single answer of the public routes. The calls
+// of a window have already been able to reach it, three times over.
+var ordinaryWindow = Cost{ResultBytes: 1 << 20, DistinctObjects: 200}
+
 // These are finite server-owned control-plane limits, independent from
 // business execution/recovery sessions. Equivalent-query retry guards stay 3.
 // Keeping the window key distinct reserves control capacity without raising
 // an existing business budget or letting a new job/correlation reset either.
 func AdmissionWindowBudget(in AdmissionRequest) (string, Cost, error) {
+	if in.BudgetProfile == CSVControlBudgetProfile {
+		return csvControlWindowBudget(in)
+	}
 	if in.BudgetProfile == DiscoveryBudgetProfile {
 		return discoveryWindowBudget(in)
 	}
@@ -41,6 +48,9 @@ func AdmissionWindowBudget(in AdmissionRequest) (string, Cost, error) {
 	}
 	if in.BudgetProfile == ManagedSchemaBudgetProfile {
 		return managedSchemaWindowBudget(in)
+	}
+	if in.BudgetProfile == SemanticAssessmentBudgetProfile {
+		return semanticAssessmentWindowBudget(in)
 	}
 	if in.BudgetProfile == SemanticReadBudgetProfile {
 		return semanticReadWindowBudget(in)
@@ -56,7 +66,14 @@ func AdmissionWindowBudget(in AdmissionRequest) (string, Cost, error) {
 		if in.BudgetProfile == BatchSummaryBudgetProfile {
 			return batchSummaryWindowBudget(in, int64(calls))
 		}
-		return in.ManifestChecksum, Cost{ToolCalls: int64(calls), ResultBytes: in.Maximum.ResultBytes * int64(in.RetryThreshold), DistinctObjects: in.Maximum.DistinctObjects * int64(in.RetryThreshold)}, nil
+		// The window is shared, so its limit cannot depend on the call that
+		// arrives. A search of one row allowed 12 KiB and was refused for the
+		// bytes that larger reads had already used.
+		size := Cost{ResultBytes: max(in.Maximum.ResultBytes, ordinaryWindow.ResultBytes) * int64(in.RetryThreshold)}
+		if in.Maximum.DistinctObjects > 0 {
+			size.DistinctObjects = max(in.Maximum.DistinctObjects, ordinaryWindow.DistinctObjects) * int64(in.RetryThreshold)
+		}
+		return in.ManifestChecksum, Cost{ToolCalls: int64(calls), ResultBytes: size.ResultBytes, DistinctObjects: size.DistinctObjects}, nil
 	}
 	if in.BudgetProfile != OperationalControlBudgetProfile || !IsOperationalControlRead(in.CapabilityID, in.OperationClass) ||
 		in.Window != AdmissionWindow || in.RetryThreshold != AdmissionRetryThreshold || in.Maximum.ToolCalls != 1 || in.Maximum.ResultBytes < 1 ||

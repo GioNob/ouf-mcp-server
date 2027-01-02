@@ -71,13 +71,13 @@ func (c Coordinator) readProfilePage(ctx context.Context, i orchestration.Identi
 
 type profilePage struct {
 	Profile
-	Schema, Status, SourceKind, ColumnsHash string
-	Origin                                  struct{ AssetID, BindingRef, Collection string }
-	UnitKind                                string
-	View                                    string
-	Offset, NextOffset                      *int
-	HasMore                                 *bool
-	Columns                                 []json.RawMessage
+	Schema, Status, SourceKind string
+	Origin                     struct{ AssetID, BindingRef, Collection string }
+	UnitKind                   string
+	View                       string
+	Offset, NextOffset         *int
+	HasMore                    *bool
+	Columns                    []json.RawMessage
 }
 
 func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, error) {
@@ -87,6 +87,11 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		}
 		return "COLUMNS", nil
 	}
+	// Structural projections may omit both discriminators. Never infer an API origin.
+	projected := unit.UnitRef != "collection:0" && page.Schema == "" && page.SourceKind == "" && (page.AssetID == "" || page.AssetID == page.Origin.AssetID)
+	if projected {
+		page.Schema, page.SourceKind = "ouf.source-unit-profile.v1", "FILE"
+	}
 	if page.Schema != "ouf.source-unit-profile.v1" || page.UnitRef != unit.UnitRef {
 		return "", ErrProfile
 	}
@@ -94,7 +99,7 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		if page.SourceKind != "API" || page.UnitKind != "COLLECTION" || page.AssetID != "" || page.Origin.AssetID != "" || !ValidCollectionOrigin(page.Origin.BindingRef, page.Origin.Collection) {
 			return "", ErrProfile
 		}
-	} else if page.SourceKind != "FILE" || !CanonicalUUID(page.Origin.AssetID) {
+	} else if page.SourceKind != "FILE" || !CanonicalUUID(page.Origin.AssetID) || page.AssetID != "" && page.AssetID != page.Origin.AssetID {
 		return "", ErrProfile
 	}
 	if page.Version != unit.Version {
@@ -110,8 +115,5 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		return "", UnitError("ONB_UNIT_SCHEMA_CHANGED")
 	}
 	page.AssetID = page.Origin.AssetID
-	if unit.UnitRef == "table:0" && !batch {
-		page.UnitRef, page.SchemaHash = "", page.ColumnsHash
-	}
 	return "UNIT", nil
 }

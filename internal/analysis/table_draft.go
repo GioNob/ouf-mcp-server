@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
+
 	"os"
 	"regexp"
+
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -28,15 +29,8 @@ func ValidTableCommandKey(s string) bool { return tableCommandKey.MatchString(s)
 
 func TableCatalogHash() string { return os.Getenv(TableCatalogSetting) }
 
-func TableReviewOrigin() string {
-	origin, err := url.Parse(os.Getenv("MCP_TABLE_REVIEW_ORIGIN"))
-	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
-		(origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" || origin.ForceQuery {
-		return ""
-	}
-	origin.Path = ""
-	return origin.String()
-}
+func TableReviewOrigin() string               { return orchestration.TableReviewOrigin() }
+func AtReviewOrigin(origin, link string) bool { return orchestration.AtReviewOrigin(origin, link) }
 
 type TableKeyEvidence struct {
 	Scope    string `json:"scope"`
@@ -52,6 +46,7 @@ func (k TableKeyEvidence) FullUnique() bool {
 var ErrTableMappingUnsupported = errors.New("TABLE_MAPPING_UNSUPPORTED")
 
 type TableClassCandidate struct {
+	Published   json.RawMessage   `json:"published,omitempty"`
 	ClassRef    string            `json:"classRef"`
 	Publication *PublishedMatch   `json:"publicationRef,omitempty"`
 	Definition  json.RawMessage   `json:"definition,omitempty"`
@@ -60,11 +55,24 @@ type TableClassCandidate struct {
 }
 
 type TableRowClass struct {
-	Candidates     []TableClassCandidate `json:"candidates"`
-	RecommendedRef string                `json:"recommendedRef,omitempty"`
-	ClassRef       string                `json:"classRef,omitempty"`
-	State          string                `json:"state,omitempty"`
-	Reason         string                `json:"reason,omitempty"`
+	SearchStage    int                       `json:"searchStage,omitempty"`
+	ClassRetry     *CSVMeaningRetry          `json:"classRetry,omitempty"`
+	Probed         map[string]bool           `json:"probed,omitempty"`
+	Pipeline       *CSVPipeline              `json:"pipeline,omitempty"`
+	MeaningRetry   *CSVMeaningRetry          `json:"meaningRetry,omitempty"`
+	MeaningCache   map[string]CSVMeaningText `json:"meaningCache,omitempty"`
+	RangesChecked  bool                      `json:"rangesChecked,omitempty"`
+	TriedClasses   []string                  `json:"triedClasses,omitempty"`
+	Candidates     []TableClassCandidate     `json:"candidates"`
+	RecommendedRef string                    `json:"recommendedRef,omitempty"`
+	ClassRef       string                    `json:"classRef,omitempty"`
+	State          string                    `json:"state,omitempty"`
+	Reason         string                    `json:"reason,omitempty"`
+	Refusal        *OwnerRefusal             `json:"refusal,omitempty"`
+	// The words of the person in the last CSV search, and whether they are
+	// exactly the name of an offered class.
+	Hint      string `json:"hint,omitempty"`
+	HintExact bool   `json:"hintExact,omitempty"`
 }
 
 type TableClassChoice struct {
@@ -88,6 +96,8 @@ type TableTransform struct {
 }
 
 type TableAssessment struct {
+	Published   json.RawMessage   `json:"published,omitempty"`
+	Terms       []CSVTerm         `json:"terms,omitempty"`
 	Group       *TableGroup       `json:"group,omitempty"`
 	Codelist    *TableCodelist    `json:"codelist,omitempty"`
 	Verdict     string            `json:"verdict"`
@@ -103,7 +113,7 @@ type TableCandidate struct {
 	TermRef    string         `json:"termRef"`
 	SubjectRef string         `json:"subjectRef"`
 	Path       []string       `json:"path"`
-	Transform  TableTransform `json:"transform"`
+	Transform  TableTransform `json:"transform,omitzero"`
 	TableAssessment
 	Origin            TableCandidateRef      `json:"origin,omitzero"`
 	AssessmentBinding TableAssessmentBinding `json:"assessmentBinding,omitzero"`
@@ -127,15 +137,22 @@ type TableGroupMember struct {
 }
 
 type TableCodelist struct {
-	Property        *PublishedMatch `json:"propertyPublication,omitempty"`
-	Vocabulary      *PublishedMatch `json:"vocabularyPublication,omitempty"`
-	ValueMap        *PublishedMatch `json:"valueMapPublication,omitempty"`
-	CodelistRef     string          `json:"codelistRef"`
-	ValueMapRef     string          `json:"valueMapRef"`
-	Matched         *int            `json:"matched"`
-	Unmatched       *int            `json:"unmatched"`
-	Ambiguous       *int            `json:"ambiguous"`
-	UnmatchedPolicy string          `json:"unmatchedPolicy"`
+	Automatic bool `json:"automatic,omitempty"`
+	// Only populated on a copy for the chat response.
+	OmittedSchemes  int              `json:"omittedSchemes,omitempty"`
+	Notice          string           `json:"notice,omitempty"`
+	Schemes         []CodelistScheme `json:"schemes,omitempty"`
+	Truncated       bool             `json:"truncated,omitempty"`
+	Proposal        json.RawMessage  `json:"proposal,omitempty"`
+	Property        *PublishedMatch  `json:"propertyPublication,omitempty"`
+	Vocabulary      *PublishedMatch  `json:"vocabularyPublication,omitempty"`
+	ValueMap        *PublishedMatch  `json:"valueMapPublication,omitempty"`
+	CodelistRef     string           `json:"codelistRef"`
+	ValueMapRef     string           `json:"valueMapRef"`
+	Matched         *int             `json:"matched"`
+	Unmatched       *int             `json:"unmatched"`
+	Ambiguous       *int             `json:"ambiguous"`
+	UnmatchedPolicy string           `json:"unmatchedPolicy"`
 }
 
 func (g TableGroup) Valid(anchor int, subject string) bool {
@@ -156,7 +173,7 @@ func (g TableGroup) Valid(anchor int, subject string) bool {
 }
 
 func (c TableCodelist) Valid() bool {
-	return ValidTableReference(c.CodelistRef) && ValidTableReference(c.ValueMapRef) &&
+	return len(c.Proposal) == 0 && ValidTableReference(c.CodelistRef) && ValidTableReference(c.ValueMapRef) &&
 		c.Matched != nil && c.Unmatched != nil && c.Ambiguous != nil && *c.Matched >= 0 && *c.Unmatched >= 0 &&
 		*c.Ambiguous >= 0 && *c.Ambiguous <= *c.Unmatched && (c.UnmatchedPolicy == "KEEP_RAW" || c.UnmatchedPolicy == "BLOCK")
 }
@@ -209,32 +226,41 @@ func (c TableCodelist) Executable() bool {
 }
 
 type TableDisposition struct {
-	Kind            string            `json:"kind"`
-	Publication     *PublishedMatch   `json:"publicationRef,omitempty"`
-	Preferred       *TableCandidate   `json:"preferred,omitempty"`
-	Alternatives    []TableCandidate  `json:"alternatives,omitempty"`
-	ReasonCode      string            `json:"reasonCode,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-	Proposal        json.RawMessage   `json:"proposal,omitempty"`
-	GroupRef        string            `json:"groupRef,omitempty"`
-	Role            string            `json:"role,omitempty"`
-	Group           *TableGroup       `json:"group,omitempty"`
-	KeyEvidence     *TableKeyEvidence `json:"keyEvidence,omitempty"`
-	KeyPosition     *int              `json:"keyPosition,omitempty"`
-	KeyRef          string            `json:"keyRef,omitempty"`
-	CodelistRef     string            `json:"codelistRef,omitempty"`
-	Matched         *int              `json:"matched,omitempty"`
-	Unmatched       *int              `json:"unmatched,omitempty"`
-	Ambiguous       *int              `json:"ambiguous,omitempty"`
-	UnmatchedPolicy string            `json:"unmatchedPolicy,omitempty"`
-	ValueMapRef     string            `json:"valueMapRef,omitempty"`
-	TargetOrdinals  []int             `json:"targetOrdinals,omitempty"`
+	MeaningOptions  []CSVMeaningOption `json:"meaningOptions,omitempty"`
+	Kind            string             `json:"kind"`
+	Publication     *PublishedMatch    `json:"publicationRef,omitempty"`
+	Preferred       *TableCandidate    `json:"preferred,omitempty"`
+	Alternatives    []TableCandidate   `json:"alternatives,omitempty"`
+	ReasonCode      string             `json:"reasonCode,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	Proposal        json.RawMessage    `json:"proposal,omitempty"`
+	GroupRef        string             `json:"groupRef,omitempty"`
+	Role            string             `json:"role,omitempty"`
+	Group           *TableGroup        `json:"group,omitempty"`
+	KeyEvidence     *TableKeyEvidence  `json:"keyEvidence,omitempty"`
+	KeyPosition     *int               `json:"keyPosition,omitempty"`
+	KeyRef          string             `json:"keyRef,omitempty"`
+	CodelistRef     string             `json:"codelistRef,omitempty"`
+	Matched         *int               `json:"matched,omitempty"`
+	Unmatched       *int               `json:"unmatched,omitempty"`
+	Ambiguous       *int               `json:"ambiguous,omitempty"`
+	UnmatchedPolicy string             `json:"unmatchedPolicy,omitempty"`
+	ValueMapRef     string             `json:"valueMapRef,omitempty"`
+	TargetOrdinals  []int              `json:"targetOrdinals,omitempty"`
 }
 
 type TableItem struct {
+	KeyDecision       string            `json:"keyDecision,omitempty"`
+	KeyCounts         *CSVKeyCounts     `json:"keyCounts,omitempty"`
+	AccessLabel       string            `json:"-"`
+	RejectedMeanings  []string          `json:"-"`
+	OriginalIntent    string            `json:"-"`
+	Sources           []TableWorkOption `json:"-"`
+	SearchedIntents   []string          `json:"searchedIntents,omitempty"`
 	Ordinal           int               `json:"ordinal"`
 	Name              string            `json:"name"`
 	DataType          string            `json:"dataType"`
+	Reading           string            `json:"reading,omitempty"`
 	Examples          []json.RawMessage `json:"examples"`
 	RemainingAttempts int               `json:"remainingAttempts"`
 	Disposition       TableDisposition  `json:"disposition"`
@@ -243,6 +269,25 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	CSVPropertyRefused bool `json:"-"`
+	// ConfirmedKey names the columns that the person confirmed as the key. It
+	// outlives the command that carried the answer.
+	ConfirmedKey []string `json:"-"`
+	// Only for the atomic replacement write, never part of a saved draft.
+	CSVReplacement *CSVPlanReplacement `json:"-"`
+	// Pending meanings outside Items, read under the same revision fence.
+	CSVRepeated             []CSVColumnRef    `json:"-"`
+	OtherMeanings           []TableItem       `json:"-"`
+	ReviewScope             *CSVReviewScope   `json:"-"`
+	Terms                   *CSVTerms         `json:"-"`
+	CatalogCheck            *CSVCatalogCheck  `json:"-"`
+	CSVPrevious             CSVSearchSummary  `json:"-"`
+	CSVPlan                 *CSVReading       `json:"-"`
+	CSVReviewColumns        []CSVColumnRef    `json:"-"`
+	OtherWordsColumns       []CSVColumnRef    `json:"-"`
+	RefusedColumns          []CSVColumnRef    `json:"-"`
+	ProposalKey             string            `json:"proposalKey,omitempty"`
+	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`
 	ReviewID                string            `json:"tableReviewId"`
 	Revision                int64             `json:"revision"`
@@ -300,6 +345,7 @@ type TableCommand struct {
 }
 
 type TableReceipt struct {
+	Repeated                []CSVColumnRef       `json:"repeated,omitempty"`
 	AnalysisID              string               `json:"analysisId"`
 	ReviewID                string               `json:"tableReviewId"`
 	Revision                int64                `json:"revision"`
@@ -309,9 +355,11 @@ type TableReceipt struct {
 }
 
 type TableChangeOutcome struct {
-	Ordinal    int    `json:"ordinal"`
-	Status     string `json:"status"`
-	ReasonCode string `json:"reasonCode,omitempty"`
+	HistoryInDraft  bool     `json:"historyInDraft,omitempty"`
+	SearchedIntents []string `json:"searchedIntents,omitempty"`
+	Ordinal         int      `json:"ordinal"`
+	Status          string   `json:"status"`
+	ReasonCode      string   `json:"reasonCode,omitempty"`
 }
 
 type TableStore interface {
@@ -324,6 +372,7 @@ type TableReviewContextStore interface {
 }
 
 type TableWork struct {
+	BeforePlan                   bool
 	Start                        BatchStart
 	Scope                        Scope
 	Fence                        string
@@ -334,43 +383,70 @@ type TableWork struct {
 }
 
 type TableWorkItem struct {
-	Ordinal  int
-	Name     string
-	Metadata BatchPreviewColumn
-	State    TableWorkState
+	CSVTextOnly bool
+	Ordinal     int
+	Name        string
+	Metadata    BatchPreviewColumn
+	State       TableWorkState
 }
 
 type TableWorkState struct {
-	Stage            string            `json:"stage"`
-	Attempts         int               `json:"attempts"`
-	Started          time.Time         `json:"started,omitzero"`
-	RequestID        string            `json:"requestId,omitempty"`
-	RequestHash      string            `json:"requestHash,omitempty"`
-	DiscoveryBinding string            `json:"discoveryBinding,omitempty"`
-	CompletedCount   *int              `json:"completedCount,omitempty"`
-	OwnerEnd         time.Time         `json:"ownerEnd,omitzero"`
-	Reformulations   int               `json:"reformulations"`
-	Intent           string            `json:"intent,omitempty"`
-	Sources          []TableWorkOption `json:"sources,omitempty"`
-	Options          []TableWorkOption `json:"options,omitempty"`
-	Assessments      []TableCandidate  `json:"assessments,omitempty"`
+	SearchDomain string `json:"searchDomain,omitempty"`
+	// Keep the initial discovery reference when a renewal uses the published revision.
+	MeaningOrigin    *TableCandidateRef `json:"meaningOrigin,omitempty"`
+	RejectedMeanings []string           `json:"rejectedMeanings,omitempty"`
+	ClassLookup      string             `json:"classLookup,omitempty"`
+	// Of the row only: TableDraft.ConfirmedKey, kept by a later class search.
+	ConfirmedKey        []string          `json:"confirmedKey,omitzero"`
+	SearchCatalog       string            `json:"searchCatalog,omitempty"`
+	UnverifiableTerms   []string          `json:"unverifiableTerms,omitempty"`
+	SearchedIntents     []string          `json:"searchedIntents,omitempty"`
+	PublishedSearch     bool              `json:"publishedSearch,omitempty"`
+	ReplyLooks          int               `json:"replyLooks,omitempty"`
+	ReplyDigest         string            `json:"replyDigest,omitempty"`
+	AssessmentRevision  int64             `json:"assessmentRevision,omitempty"`
+	AssessmentDigest    string            `json:"assessmentDigest,omitempty"`
+	AssessmentPending   bool              `json:"assessmentPending,omitempty"`
+	Stage               string            `json:"stage"`
+	Attempts            int               `json:"attempts"`
+	Started             time.Time         `json:"started,omitzero"`
+	RequestID           string            `json:"requestId,omitempty"`
+	RequestHash         string            `json:"requestHash,omitempty"`
+	DiscoveryBinding    string            `json:"discoveryBinding,omitempty"`
+	CompletedCount      *int              `json:"completedCount,omitempty"`
+	OwnerEnd            time.Time         `json:"ownerEnd,omitzero"`
+	Reformulations      int               `json:"reformulations"`
+	FrameRestarts       int               `json:"frameRestarts,omitempty"`
+	Intent              string            `json:"intent,omitempty"`
+	Sources             []TableWorkOption `json:"sources,omitempty"`
+	Options             []TableWorkOption `json:"options,omitempty"`
+	Assessments         []TableCandidate  `json:"assessments,omitempty"`
+	ConsecutiveFailures int               `json:"consecutiveFailures,omitempty"`
 }
 
 type TableWorkOption struct {
-	TermRef     string          `json:"termRef"`
-	RequestID   string          `json:"requestId,omitempty"`
-	CandidateID string          `json:"candidateId,omitempty"`
-	Publication *PublishedMatch `json:"publication,omitempty"`
+	RangeIRI      string          `json:"rangeIri,omitempty"`
+	Meaning       *CSVMeaningText `json:"meaning,omitempty"`
+	MeaningIRI    string          `json:"meaningIri,omitempty"`
+	MeaningCode   string          `json:"meaningCode,omitempty"`
+	MeaningReason string          `json:"meaningReason,omitempty"`
+	TermRef       string          `json:"termRef"`
+	RequestID     string          `json:"requestId,omitempty"`
+	CandidateID   string          `json:"candidateId,omitempty"`
+	Publication   *PublishedMatch `json:"publication,omitempty"`
+	Target        *TableTarget    `json:"retainedTarget,omitempty"`
 }
 
 type TableWorkResult struct {
-	Ordinal     int
-	State       TableWorkState
-	Due         time.Time
-	Disposition TableDisposition
-	RowClass    *TableRowClass
-	CatalogHash string
-	BlockCode   string
+	Ordinal      int
+	State        TableWorkState
+	Due          time.Time
+	Disposition  TableDisposition
+	RowClass     *TableRowClass
+	CatalogHash  string
+	BlockCode    string
+	CheckCatalog bool
+	Refusal      *OwnerRefusal
 }
 
 type TableWorkerStore interface {
@@ -406,7 +482,7 @@ func verifyTableMandate(ctx context.Context, gateway BatchMandateGateway, start 
 	if err != nil {
 		return err
 	}
-	if view.Ref != m.Ref || view.Generation != m.Generation || view.AnalysisID != start.ID || view.ExpiresAtMs != expiry {
+	if view.TableDiscoveryVersion != m.tableVersion() || view.Ref != m.Ref || view.Generation != m.Generation || view.AnalysisID != start.ID || view.ExpiresAtMs != expiry {
 		return ErrEpochChanged
 	}
 	if view.State == "REVOKED" || view.State == "EXPIRED" {
@@ -419,13 +495,17 @@ func verifyTableMandate(ctx context.Context, gateway BatchMandateGateway, start 
 }
 
 func TableErrorCode(err error) string {
+	var owner *orchestration.AuthorizationDeniedError
+	if errors.As(err, &owner) && owner.Owner && orchestration.OwnerDenial(owner.ReasonCode) {
+		return owner.ReasonCode
+	}
 	if errors.Is(err, ErrTableAssessmentExpired) || errors.Is(err, ErrTableAssessBindingStale) ||
 		errors.Is(err, ErrTableAdoptionReceiptRequired) || errors.Is(err, ErrTableMappingUnsupported) {
 		return err.Error()
 	}
 	var denied *BatchMandateError
-	if errors.As(err, &denied) && batchGapCode.MatchString(denied.Observation.Code) {
-		return denied.Observation.Code
+	if errors.As(err, &denied) && batchGapCode.MatchString(denied.Error()) {
+		return denied.Error()
 	}
 	return SafeError(err)
 }

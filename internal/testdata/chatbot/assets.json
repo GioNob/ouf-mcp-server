@@ -1,0 +1,19 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "hasMore" : false,
+  "historicalCoverage" : "UPLOAD_OR_REVIEW_RECEIPTS",
+  "items" : [ {
+    "assetId" : "7eb480a2-5bf1-3e28-9414-6e8a15380cc4",
+    "mediaType" : "text/csv",
+    "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
+    "profileJob" : {
+      "jobId" : "1b60d4f5-2252-3b8a-8410-4d6aa25f2d0d",
+      "status" : "SUCCEEDED"
+    },
+    "status" : "PROFILED",
+    "uploadedAt" : "2026-01-01T10:00:00Z"
+  } ],
+  "reasonCode" : "ASSET_LIST",
+  "scope" : "VERIFIED_TENANT_OWNER",
+  "workflowState" : "ASSETS"
+}

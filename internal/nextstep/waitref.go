@@ -15,6 +15,7 @@ import (
 	"maps"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -22,29 +23,103 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
+const CSVHeaderWait = "CSV_HEADER_CONFIRMATION_REQUIRED"
+
 type WaitRef struct {
-	NotBefore      string   `json:"n,omitempty"`
-	Terminal       []string `json:"t,omitempty"`
-	ArgsHash       string   `json:"h,omitempty"`
-	Read           string   `json:"r"`
-	Args           Object   `json:"a"`
-	State          string   `json:"s,omitempty"`
-	Version        string   `json:"v"`
-	Resource       string   `json:"i,omitempty"`
-	Deadline       string   `json:"d"`
-	URL            string   `json:"u"`
-	Decision       string   `json:"k"`
-	Reason         string   `json:"c"`
-	LinkEnd        string   `json:"e,omitempty"`
-	LinkOwner      string   `json:"o,omitempty"`
-	Incident       string   `json:"ik,omitempty"`
-	ObservedSchema string   `json:"os,omitempty"`
-	RevisionParent string   `json:"rp,omitempty"`
+	Successor      string        `json:"cs,omitempty"`
+	CSVVersion     int64         `json:"cv,omitempty"`
+	ResumeCall     bool          `json:"br,omitempty"`
+	Since          int64         `json:"z,omitempty"`
+	Progress       string        `json:"p,omitempty"`
+	Message        string        `json:"m,omitempty"`
+	InputID        string        `json:"pi,omitempty"`
+	NotBefore      string        `json:"n,omitempty"`
+	Terminal       []string      `json:"t,omitempty"`
+	ArgsHash       string        `json:"h,omitempty"`
+	Read           string        `json:"r"`
+	Args           Object        `json:"a"`
+	State          string        `json:"s,omitempty"`
+	Version        string        `json:"v"`
+	Resource       string        `json:"i,omitempty"`
+	Deadline       string        `json:"d"`
+	URL            string        `json:"u"`
+	Decision       string        `json:"k"`
+	Reason         string        `json:"c"`
+	LinkEnd        string        `json:"e,omitempty"`
+	LinkOwner      string        `json:"o,omitempty"`
+	Incident       string        `json:"ik,omitempty"`
+	ObservedSchema string        `json:"os,omitempty"`
+	RevisionParent string        `json:"rp,omitempty"`
+	Summary        *SummaryRetry `json:"sr,omitempty"`
+	Attempt        int           `json:"ra,omitempty"` // Retries of the same step already waited (D-155).
+	LocalRetry     bool          `json:"lr,omitempty"` // The poll has no external expiry.
 }
 
 type Signer struct {
+	startMu           sync.Mutex
+	starts            map[[32]byte]time.Time
+	order             [][32]byte
+	inputs            privateInputs
 	cipher            cipher.AEAD
 	batchPollNonceKey []byte
+}
+
+// Only keyed commands are replays. A user asking for status again gets a
+// fresh clock. Keep no input or owner data in the bounded fallback.
+func (e Engine) commandWait(tool string, input, obs Object) Engine {
+	key, _ := input["commandKey"].(string)
+	if key == "" || e.Signer == nil || !e.WaitStarted.IsZero() {
+		return e
+	}
+	now := e.clock()
+	result, _ := obs["result"].(Object)
+	for _, source := range []Object{obs, result} {
+		for _, name := range []string{"startedAt", "createdAt"} {
+			raw, _ := source[name].(string)
+			if at, err := time.Parse(time.RFC3339Nano, raw); err == nil && !at.After(now) {
+				e.WaitStarted = at
+				return e
+			}
+		}
+	}
+	return e.firstSeen(now, tool, Object{"commandKey": key})
+}
+
+func (e Engine) firstSeen(now time.Time, tool string, input Object) Engine {
+	// A receipt may acquire new metadata between reads of the same command.
+	raw, err := json.Marshal([]any{e.Binding, tool, input})
+	if err != nil || e.Signer == nil {
+		e.waitStartFailed = true
+		return e
+	}
+	id := sha256.Sum256(raw)
+	if e.FirstWaitStart != nil {
+		start, err := e.FirstWaitStart(id, now)
+		if err != nil || start.IsZero() || start.After(now) {
+			e.waitStartFailed = true
+			return e
+		}
+		e.WaitStarted = start
+		return e
+	}
+	s := e.Signer
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.starts == nil {
+		s.starts = make(map[[32]byte]time.Time)
+	}
+	if at, ok := s.starts[id]; ok {
+		e.WaitStarted = at
+		return e
+	}
+	if len(s.order) == 4096 {
+		delete(s.starts, s.order[0])
+		s.order = s.order[1:]
+	}
+	s.starts[id] = now
+	s.order = append(s.order, id)
+	e.WaitStarted = now
+	return e
 }
 
 func NewSigner(key []byte) (*Signer, error) {
@@ -107,6 +182,11 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 	if obs == nil {
 		return false
 	}
+	if r.Reason == CSVHeaderWait {
+		// Header confirmation changes neither the profile ID nor its version.
+		return obs["format"] == "CSV" && obs["assetId"] == r.Args["assetId"] &&
+			obs["profileId"] == r.Args["profileId"] && fmt.Sprint(obs["profileVersion"]) == r.Version
+	}
 	if r.Incident != "" && obs["incidentKey"] != r.Incident {
 		return false
 	}
@@ -130,6 +210,9 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 }
 
 func (r WaitRef) Block(reason, message string) Object {
+	if PrivateArguments(r.Args) {
+		return ManualBlock(reason, message, "OPERATOR")
+	}
 	s := Block(reason, r.Read, message)
 	s["alternatives"].([]Object)[0]["arguments"] = r.Args
 	if reason == "WAIT_DEADLINE_EXPIRED" && r.Read == "source.file.upload.status" {
@@ -162,6 +245,27 @@ func validReviewURL(link string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
+// reviewLinkFault tells why the link of a card cannot be shown, or nothing. A
+// card is shown only at the address of our own THS, taken from the
+// configuration of this installation: an owner could send any other site.
+func reviewLinkFault(link string) string {
+	const remedy = " Avvisa chi gestisce l’installazione: ricontrollo da solo."
+	switch origin := analysis.TableReviewOrigin(); {
+	case link == "":
+		return ""
+	case origin == "":
+		return "In questa installazione l’indirizzo della THS manca o non è valido, quindi non mostro la scheda." + remedy
+	case !analysis.AtReviewOrigin(origin, link):
+		return "L’indirizzo della scheda non è quello della nostra THS, quindi non lo mostro." + remedy
+	}
+	return ""
+}
+
+// publishedDataLink accepts only the page of this practice on our THS.
+func publishedDataLink(practice, link string) bool {
+	return analysis.PublishedDataLink(practice, link)
+}
+
 func OwnerLink(link, end string, now time.Time) LinkResult {
 	exp, err := time.Parse(time.RFC3339Nano, end)
 	if !validReviewURL(link) || err != nil || !now.Before(exp) {
@@ -170,11 +274,25 @@ func OwnerLink(link, end string, now time.Time) LinkResult {
 	return LinkResult{Status: LinkAvailable, URL: link, ExpiresAt: end}
 }
 
-func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboardingLink LinkResult, now time.Time) Object {
+func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboardingLink LinkResult, now time.Time) (step Object) {
 	run := r.Tool == "ouf.ingestion.status"
-	semantic := r.Tool == "semantic.proposal.read"
+	semantic := r.Tool == "semantic.proposal.read" || r.Reason == CSVTermsWait && r.Tool == "source.analysis.read"
+	const unavailable = "La lavorazione è ferma. Il collegamento di recupero non è disponibile. "
 	if (run || semantic) && onboardingLink.Status == LinkDenied {
-		return PermissionDenied(onboardingLink.Capability, onboardingLink.Reason)
+		step = PermissionDenied(onboardingLink.Capability, onboardingLink.Reason)
+		if run {
+			step["userMessage"] = unavailable + step["userMessage"].(string)
+		}
+		return step
+	}
+	if run {
+		// All terminal fallbacks without a link need the operator, including
+		// an expired polling window. Preserve signed polls and valid actions.
+		defer func() {
+			if step["action"] == "BLOCKED" && (onboardingLink.Status != LinkAvailable || step["reasonCode"] == "OWNER_REVIEW_LINK_REQUIRED") {
+				step = ManualBlock(step["reasonCode"].(string), unavailable+"Deve intervenire il responsabile operativo.", "OPERATOR")
+			}
+		}()
 	}
 	exp := get(obs, nil, "currentChallenge.expiresAt|expiresAt|expires_at|deadline")
 	if r.Decision == "CHOOSE_FILE" {
@@ -223,13 +341,13 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 				}
 				next["deadline"] = deadline.UTC().Format(time.RFC3339Nano)
 			}
-			return s.issuePoll(binding, next, obs, now, due)
+			return s.issuePoll(binding, next, obs, now, due, 0)
 		case LinkAvailable:
 			link, linkEnd = onboardingLink.URL, onboardingLink.ExpiresAt
 		}
 	} else {
 		link, _ = get(obs, nil, "currentChallenge.reviewUrl|reviewUrl|approvalPath").(string)
-		if r.Decision == "CHOOSE_FILE" {
+		if r.Decision == "CHOOSE_FILE" && r.Reason != CSVHeaderWait {
 			link, _ = obs["pickerUrl"].(string)
 		}
 	}
@@ -257,6 +375,9 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		return blocked
 	}
 	version := Version(obs)
+	if r.Reason == CSVHeaderWait {
+		version = fmt.Sprint(obs["profileVersion"])
+	}
 	if r.Action == "BLOCKED" {
 		return manual(r.Reason, r.Message)
 	}
@@ -282,6 +403,12 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		ref.RevisionParent, _ = obs["parentVersionId"].(string)
 	}
 	ref.State = ObservedState(obs)
+	if CSVHuman(r.Reason) {
+		ref.CSVVersion, _ = obs["csvVersion"].(int64)
+		if r.Reason == orchestration.CSVRename || r.Reason == CSVAnomalies {
+			ref.Successor, _ = obs["successor"].(string)
+		}
+	}
 	if r.Reason == ReviewBatch {
 		ref.Resource, _ = obs["reviewBatchId"].(string)
 	}
@@ -293,20 +420,61 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 			ref.Deadline = original
 		}
 	}
-	if at, valid := orchestration.OwnerDue(obs, now, time.Time{}, ""); !valid {
+	at, valid := orchestration.OwnerDue(obs, now, time.Time{}, "")
+	if !valid {
 		return manual("RETRY_WINDOW_UNAVAILABLE", "Verifica la finestra di ripresa.")
-	} else if at.After(now) {
+	}
+	if at.After(now) {
 		ref.NotBefore = at.UTC().Format(time.RFC3339Nano)
 	}
 	tokenRef := ref
 	if args["projection"] == analysis.BatchMode {
 		tokenRef.URL = ""
 	}
-	token, err := s.seal(tokenRef, binding)
+	token, err := s.sealWait(tokenRef, binding, true)
 	if err != nil {
 		return manual("WAIT_REFERENCE_LIMIT", "Consulta lo stato della decisione.")
 	}
 	return ref.Next(token)
+}
+
+// After a pending observation, space further checks by half the elapsed
+// time, between 30 seconds and 5 minutes.
+const (
+	pickerFirstCheck   = 30 * time.Second
+	pickerLongestCheck = 5 * time.Minute
+)
+
+func PickerCheckDelay(issued, now time.Time) time.Duration {
+	waited := now.Sub(issued)
+	if issued.IsZero() || waited < 0 {
+		waited = 0
+	}
+	return min(max(waited/2, pickerFirstCheck), pickerLongestCheck).Round(time.Second)
+}
+
+// LocalCheckAt leaves room for one last observation. In the last second
+// wait for expiry instead of issuing an immediately due retry in a loop.
+// Apply owner and admission bounds only after limiting the local pause.
+func LocalCheckAt(now, at, deadline time.Time) time.Time {
+	if deadline.IsZero() || at.Before(deadline) {
+		return at
+	}
+	last := deadline.Add(-time.Second)
+	if !last.After(now) {
+		return deadline
+	}
+	return last
+}
+
+// PickerCheckAt keeps a later owner bound even if the link will expire first.
+func PickerCheckAt(obs Object, now, owner, deadline time.Time) time.Time {
+	issued, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(obs["issuedAt"]))
+	at := LocalCheckAt(now, now.Add(PickerCheckDelay(issued, now)), deadline)
+	if owner.After(at) {
+		return owner
+	}
+	return at
 }
 
 func (s *Signer) seal(ref WaitRef, binding []byte) (string, error) {
@@ -317,13 +485,22 @@ func (s *Signer) sealWait(ref WaitRef, binding []byte, stable bool) (string, err
 	if s == nil || len(binding) == 0 {
 		return "", errors.New("missing wait configuration")
 	}
+	if ref.InputID != "" || PrivateArguments(ref.Args) {
+		if ref.InputID == "" {
+			if err := s.retain(&ref, binding); err != nil {
+				return "", err
+			}
+		}
+		_, ref.Args = ref.selector()
+		ref.ArgsHash = ""
+	}
 	body, err := json.Marshal(ref)
 	if err != nil {
 		return "", err
 	}
 	nonce := make([]byte, s.cipher.NonceSize())
 	if stable {
-		// Stable batch polls repeat the ciphertext only for identical data and
+		// Stable waits repeat the ciphertext only for identical data and
 		// identity binding. Derive the nonce using a separate key.
 		mac := hmac.New(sha256.New, s.batchPollNonceKey)
 		mac.Write(binary.BigEndian.AppendUint64(nil, uint64(len(binding))))
@@ -368,22 +545,38 @@ func (r *WaitRef) RestoreArgs(args Object) bool {
 	return true
 }
 
-func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time) Object {
+type pollOptions struct {
+	summary    *SummaryRetry
+	localRetry bool
+}
+
+func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time, attempt int, options ...pollOptions) Object {
 	read := next["tool"].(string)
 	if read == "ouf.wait" {
 		return ManualBlock("WAIT_OBSERVATION_REQUIRED", "Recupera il riferimento all’osservazione originale.", "OPERATOR")
 	}
 	args := next["arguments"].(Object)
 	reason := next["reasonCode"].(string)
-	stable := read == "source.analysis.read" && args["view"] == "STATUS" && IsBatchStatusPoll(reason)
+	stable := !PrivateArguments(args)
 	deadline, _ := next["deadline"].(string)
-	ref := WaitRef{Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
-		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs)}
+	ref := WaitRef{Since: now.UnixMilli(), Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
+		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs), Attempt: attempt}
+	if len(options) > 0 {
+		ref.Summary, ref.LocalRetry = options[0].summary, options[0].localRetry
+	}
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}
+	ref.observe(obs, now)
 	token, err := s.sealWait(ref, binding, stable)
-	if err != nil && s != nil && len(binding) != 0 {
+	if err != nil && ref.Progress != "" && !errors.Is(err, ErrPrivateInput) {
+		ref.Progress = ""
+		token, err = s.sealWait(ref, binding, stable)
+	}
+	if errors.Is(err, ErrPrivateInput) {
+		return ref.RecoverPrivate(Engine{Signer: s, Binding: binding})
+	}
+	if err != nil && s != nil && len(binding) != 0 && !PrivateArguments(args) {
 		ref.ArgsHash, ref.Args = argumentDigest(args), nil
 		token, err = s.sealWait(ref, binding, stable)
 		ref.Args = args
@@ -404,12 +597,17 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 		return ref.Block("WAIT_DEADLINE_EXPIRED", "Rileggi lo stato dell’analisi alla scadenza della finestra.")
 	}
 	ref.NotBefore = due.UTC().Format(time.RFC3339Nano)
-	ref.Deadline = expiry.UTC().Format(time.RFC3339Nano)
+	if previous, err := time.Parse(time.RFC3339Nano, ref.Deadline); err != nil || !previous.Equal(expiry) {
+		ref.Deadline = expiry.UTC().Format(time.RFC3339Nano)
+	}
 	args := ref.Args
-	if ref.ArgsHash != "" {
+	if ref.ArgsHash != "" && !PrivateArguments(args) {
 		ref.Args = nil
 	}
-	token, err := s.seal(ref, binding)
+	token, err := s.sealWait(ref, binding, true)
+	if errors.Is(err, ErrPrivateInput) {
+		return ref.RecoverPrivate(Engine{Signer: s, Binding: binding})
+	}
 	if err != nil {
 		return ManualBlock("WAIT_REFERENCE_LIMIT", "Verifica la finestra di ammissione.", "OPERATOR")
 	}
@@ -417,9 +615,53 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 	return ref.Next(token)
 }
 
+// Producers can customize the message after ownerNext signed the clock.
+// Remember the final wording for the next wait, within the existing token limit.
+func (s *Signer) BindPollMessage(binding []byte, next Object) {
+	s.ContinuePoll(binding, next, WaitRef{}, nil)
+}
+
+// Carry only owner progress across transport windows, never retry clocks or revisions.
+func (s *Signer) ContinuePoll(binding []byte, next Object, previous WaitRef, obs Object) {
+	if next["action"] != "POLL" || next["tool"] != "ouf.wait" {
+		return
+	}
+	args, _ := next["arguments"].(Object)
+	token, _ := args["waitRef"].(string)
+	message, _ := next["userMessage"].(string)
+	ref, err := s.open(token, binding)
+	if err != nil || len(ref.Terminal) == 0 {
+		return
+	}
+	if previous.Since != 0 {
+		ref.Since, ref.Progress = previous.Since, previous.Progress
+	}
+	old := ref.Progress
+	ref.observe(obs, time.Now())
+	if previous.Since == 0 && ref.Progress == old && (message == "" || message == ref.Next(token)["userMessage"]) {
+		return
+	}
+	if message != ref.Next(token)["userMessage"] {
+		ref.Message = message
+	}
+	if updated, err := s.sealWait(ref, binding, true); err == nil {
+		args["waitRef"] = updated
+	} else if previous.Since != 0 {
+		ref.Message = ""
+		updated, err := s.sealWait(ref, binding, true)
+		if err != nil {
+			ref.Progress = ""
+			updated, err = s.sealWait(ref, binding, true)
+		}
+		if err == nil {
+			args["waitRef"] = updated
+		}
+	}
+}
+
 func (r WaitRef) pollNext(token string, now time.Time) Object {
 	args := Object{"waitRef": token}
-	if r.ArgsHash != "" {
+	if r.ArgsHash != "" && !PrivateArguments(r.Args) {
 		args["resumeArguments"] = r.Args
 	}
 	next := call("POLL", r.Reason, "ouf.wait", args)
@@ -428,8 +670,17 @@ func (r WaitRef) pollNext(token string, now time.Time) Object {
 	next["pollAfterSeconds"] = max(1, int((remaining+time.Second-1)/time.Second))
 	next["terminalStates"] = r.Terminal
 	next["userMessage"] = "Chiama subito ouf.wait. Il server attende il momento indicato per proseguire."
+	if manifest.RowModelV2Enabled() {
+		next["userMessage"] = "L’elaborazione continua. Controllo io il prossimo aggiornamento, senza che tu debba scrivere."
+	}
 	if r.Deadline != "" {
 		next["deadline"] = r.Deadline
+	}
+	if r.Message != "" {
+		next["userMessage"] = r.Message
+	}
+	if r.Read == "ouf.ingestion.status" && r.Reason == "OWNER_REVIEW_LINK_UNAVAILABLE" {
+		next["userMessage"] = "La lavorazione è ferma. Il collegamento di recupero non è disponibile. Ricontrollo io."
 	}
 	return next
 }
@@ -454,6 +705,16 @@ func (r WaitRef) ReadArgs() Object {
 	return args
 }
 
+// The link was shown on entry. A new transport window keeps the
+// original signed selector and deadline without inviting the person again.
+func (r WaitRef) CSVWaiting(token string, interval time.Duration) Object {
+	r.Terminal = []string{"DONE", "BLOCKED", "CALL_TOOL"}
+	now := time.Now()
+	r.NotBefore = now.Add(interval).Format(time.RFC3339Nano)
+	r.Message = "Attendo la decisione nella scheda già indicata."
+	return r.pollNext(token, now)
+}
+
 func (r WaitRef) Next(token string) Object {
 	if len(r.Terminal) != 0 {
 		return r.pollNext(token, time.Now())
@@ -468,9 +729,35 @@ func (r WaitRef) Next(token string) Object {
 	if r.LinkEnd != "" {
 		s["human"].(Object)["expiresAt"] = r.LinkEnd
 	}
-	s["userMessage"] = "Apri il collegamento di revisione. La chat attenderà la decisione."
+	s["userMessage"] = "La scheda è pronta per la revisione."
 	if r.Decision == "CHOOSE_FILE" {
-		s["userMessage"] = "Apri il selettore OUF e scegli il file. La chat attende l’esito."
+		s["userMessage"] = "Il selettore OUF è pronto per il file."
+		// The person sees the link first; the server holds ouf.wait until the next check.
+		if at, err := time.Parse(time.RFC3339Nano, r.NotBefore); err == nil {
+			s["pollAfterSeconds"] = int(max(time.Until(at), 0).Round(time.Second) / time.Second)
+		}
+	}
+	if CSVHuman(r.Reason) {
+		s["actor"] = "HUMAN_THS"
+		if r.Reason != CSVPartial && r.Reason != orchestration.CSVTermRecheck {
+			delete(s["human"].(Object), "expiresAt")
+		}
+		switch r.Reason {
+		case orchestration.CSVTermRecheck:
+			s["userMessage"] = "La verifica dei termini è in attesa. Quando il registro torna disponibile, aggiorna la scheda nella THS."
+		case orchestration.CSVRename:
+			s["userMessage"] = "Conferma nella pagina privata quali colonne hanno cambiato nome. Dopo la conferma riprendo la verifica."
+		case CSVPartial:
+			s["userMessage"] = csvPartialMessage
+		case CSVAnomalies:
+			s["userMessage"] = "I dati sono pubblicati con anomalie. Verificale nella scheda THS e scegli «Prosegui con i dati pubblicati» per continuare."
+		default:
+			s["userMessage"] = "Tutte le righe sono in quarantena. Controllale nella scheda THS. Dopo la risposta riprendo questa pratica."
+		}
+	}
+	if r.Reason == CSVHeaderWait {
+		s["actor"] = "HUMAN_THS"
+		s["userMessage"] = "Controlla in OUF che la prima riga del CSV contenga solo nomi di colonne."
 	}
 	if r.Decision == "ENTER_SOURCE_CREDENTIAL" {
 		s["userMessage"] = "Apri il form autenticato della THS e inserisci lì la credenziale. Non incollarla in chat."
@@ -478,10 +765,35 @@ func (r WaitRef) Next(token string) Object {
 	if r.Decision == "CONFIRM_SOURCE_TIME_ZERO" {
 		s["userMessage"] = "Apri la THS e conferma se vuoi avviare ora la prima acquisizione della collezione."
 	}
+	if r.Reason == manifest.PracticeProposalPublication {
+		// Voce 115: approving and publishing are two acts of the person.
+		s["userMessage"] = "La proposta è approvata. Pubblicarla spetta a te: apri il link nella THS, seleziona di nuovo la proposta e premi «Pubblica». La chat attende la pubblicazione."
+	}
 	if r.Reason == "HUMAN_ACTIVATION_REQUIRED" {
 		s["userMessage"] = "Apri la revisione della fonte nella THS e conferma l’attivazione. La chat attenderà il nuovo stato."
 	}
+	setWaitMessage(s, need(s["userMessage"].(string)))
 	return s
+}
+
+func setWaitMessage(s Object, parts ...messagePart) {
+	s["userMessage"] = fitMessage(messageMax, parts...)
+	if s["action"] != "WAIT_FOR_HUMAN" {
+		return
+	}
+	human, _ := s["human"].(Object)
+	link, _ := human["reviewUrl"].(string)
+	// A chat that only relays this message and then waits must still show the link.
+	// A link that does not fit stays in human.reviewUrl.
+	shown := "\nLink: " + link
+	if message, ok := fitWhole(messageMax-runes(shown), parts...); link != "" && ok {
+		s["userMessage"] = message + shown
+	} else if link != "" && runes(link) <= messageMax {
+		s["userMessage"] = link
+		if short := "Apri il link per continuare.\n" + link; runes(short) <= messageMax {
+			s["userMessage"] = short
+		}
+	}
 }
 
 func TableObservationVersion(id string, revision int64, phase string) string {
@@ -516,7 +828,15 @@ func (r WaitRef) Refresh(e Engine, obs Object) Object {
 }
 
 func (r WaitRef) ResumeCommand(e Engine) Object {
-	next := e.ownerCall(r.Reason, r.Read, r.Args, Object{"notBefore": r.NotBefore})
+	args := r.Args
+	if r.InputID != "" {
+		token, err := e.Signer.seal(r, privateBinding(r.Read, e.Binding))
+		if err != nil {
+			return r.RecoverPrivate(e)
+		}
+		args = Object{"resumeRef": token}
+	}
+	next := e.ownerCall(r.Reason, r.Read, args, Object{"notBefore": r.NotBefore})
 	if next["action"] == "CALL_TOOL" {
 		next["userMessage"] = "La finestra è aperta. Riprendi il passo indicato."
 	}
@@ -524,6 +844,19 @@ func (r WaitRef) ResumeCommand(e Engine) Object {
 }
 
 func (s *Signer) Open(token string, binding []byte) (WaitRef, error) {
+	ref, err := s.open(token, binding)
+	if err == nil && ref.InputID != "" {
+		err = s.restore(&ref, binding, false)
+	}
+	// A legacy poll proves no elapsed idle time. ContinuePoll carries this
+	// first observation forward without changing the signed retry deadline.
+	if err == nil && len(ref.Terminal) > 0 && ref.Since <= 0 {
+		ref.Since = time.Now().UnixMilli()
+	}
+	return ref, err
+}
+
+func (s *Signer) open(token string, binding []byte) (WaitRef, error) {
 	var ref WaitRef
 	if s == nil || len(binding) == 0 || len(token) < 32 || len(token) > 1024 {
 		return ref, errors.New("invalid wait reference")
@@ -540,4 +873,112 @@ func (s *Signer) Open(token string, binding []byte) (WaitRef, error) {
 		return WaitRef{}, errors.New("invalid wait reference")
 	}
 	return ref, nil
+}
+
+// The first successful observation sets the baseline. Only a change in owner
+// state or work completed moves the idle clock. A station alone (e.g. a CSV
+// read deferred after a 503), retry clocks and revisions prove no progress.
+func (r *WaitRef) observe(obs Object, now time.Time) {
+	if mark := progressMark(obs); mark != "" {
+		if r.Progress != "" && mark != r.Progress {
+			r.Since = now.UnixMilli()
+		}
+		r.Progress = mark
+	}
+}
+
+func progressMark(obs Object) string {
+	if obs["unchanged"] == true || obs["changed"] == false || obs["retryable"] == true ||
+		obs["analysisId"] != nil && obs["revision"] == nil && obs["phase"] == nil && obs["station"] == nil && obs["mode"] == analysis.BatchMode {
+		return ""
+	}
+	fields := Object{}
+	for _, key := range []string{"phase", "state", "workflowState", "status", "stage", "percent", "percentage", "progressPercent", "processed", "completed", "loaded", "published", "total", "counts", "unitSummary", "progress",
+		"runState", "run_state", "activationProgress.readiness_phase", "challengeStatus", "recoveryState", "recoveryAction", "scheduleRecoveryAction", "outcome",
+		"lifecycle_state", "lifecycleState", "classification", "lifecycleStatus", "revisionStatus", "udpHandoffConfirmed",
+		"candidateCount", "completedCandidateCount", "candidateDisposition", "count",
+		"data.status", "data.phase", "data.counts", "data.progress",
+		"data.confirmedCounts", "data.columnsVerified", "data.columnsToVerify", "data.batchNumber", "data.missingTerms",
+		"rowsProcessed", "processedRows", "rowsLoaded", "progressPct", "data.percentage", "data.percent"} {
+		v := lookup(obs, key)
+		switch value := v.(type) {
+		case nil:
+			continue
+		case string:
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+		case Object:
+			if len(value) == 0 {
+				continue
+			}
+		case []any:
+			if len(value) == 0 {
+				continue
+			}
+		}
+		if key == "status" || key == "data.status" {
+			if _, ok := v.(string); !ok {
+				continue
+			}
+		}
+		fields[key] = v
+	}
+	if len(fields) == 0 {
+		return ""
+	}
+	for _, key := range []string{"station", "data.station"} {
+		if station, _ := lookup(obs, key).(string); station != "" {
+			fields[key] = station
+		}
+	}
+	return argumentDigest(fields)[:16]
+}
+
+const BackgroundWait = "WAIT_BACKGROUND"
+
+// Only the chat clock restarts on the next request. Keep the signed owner
+// floor, expiry, attempt, input reference and command key intact.
+func (s *Signer) BackgroundCommand(binding []byte, ref WaitRef, args Object, message string) Object {
+	resume := ref
+	resume.Since = 0
+	resume.ResumeCall = true
+	if token, err := s.sealWait(resume, binding, true); err == nil {
+		args = maps.Clone(args)
+		args["waitRef"] = token
+	}
+	ref.Read, ref.Args = "ouf.wait", args
+	return ref.Background(message, true)
+}
+
+func (r WaitRef) Background(message string, readable bool) Object {
+	message, _, _ = strings.Cut(message, "\nAdesso:")
+	message = strings.ReplaceAll(message, "THS", "pagina di approvazione")
+	if message == "" || strings.Contains(message, "ouf.wait") {
+		message = "Attendo un aggiornamento della pratica."
+	}
+	lower := strings.ToLower(message)
+	advice := ""
+	if strings.Contains(message, csvHoldMessage("ACCESS")) || strings.Contains(message, csvHoldMessage("CONFIGURATION")) ||
+		strings.Contains(lower, "permesso") && (strings.Contains(lower, "manca") || strings.Contains(lower, "negato") || strings.Contains(lower, "non hai")) ||
+		strings.Contains(lower, "configurazione") && (strings.Contains(lower, "errata") || strings.Contains(lower, "manca") || strings.Contains(lower, "correggere") || strings.Contains(lower, "non valida") || strings.Contains(lower, "non è valida")) {
+		advice = " Avvisa l’amministratore."
+	}
+	msg := "Non ci sono novità."
+	if r.Since > 0 {
+		msg = "Dalle " + display(time.UnixMilli(r.Since), displayTime) + " non ci sono novità."
+	}
+	msg += advice + " " + message
+	next := ManualBlock(BackgroundWait, msg, "AGENT")
+	if readable && !PrivateArguments(r.Args) {
+		next = Block(BackgroundWait, r.Read, msg)
+		alt := next["alternatives"].([]Object)[0]
+		alt["arguments"] = r.Args
+		alt["userMessage"] = "Quando chiedi «come va?» controllo lo stato aggiornato."
+		if r.Read == "ouf.wait" {
+			alt["userMessage"] = "Quando chiedi «come va?» riprendo lo stesso passaggio appena possibile."
+		}
+	}
+	Guide(next)
+	return next
 }

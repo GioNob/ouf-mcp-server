@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/observability"
 	"github.com/GioNob/ouf-mcp-server/internal/operational"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
 )
@@ -126,6 +129,9 @@ func positiveDurationEnv(name string, fallback time.Duration) (time.Duration, er
 }
 
 func workloadTokenSource() (httpadapter.TokenSource, error) {
+	return configuredWorkload("MCP_OIDC_BASE_SCOPES", httpadapter.BundleScope)
+}
+func configuredWorkload(setting, required string) (httpadapter.TokenSource, error) {
 	endpoint := os.Getenv("MCP_OIDC_TOKEN_ENDPOINT")
 	clientID := os.Getenv("MCP_OIDC_CLIENT_ID")
 	secretFile := os.Getenv("MCP_OIDC_CLIENT_SECRET_FILE")
@@ -133,12 +139,36 @@ func workloadTokenSource() (httpadapter.TokenSource, error) {
 		if endpoint == "" || clientID == "" || secretFile == "" {
 			return nil, errors.New("MCP_OIDC_TOKEN_ENDPOINT, MCP_OIDC_CLIENT_ID and MCP_OIDC_CLIENT_SECRET_FILE must be configured together")
 		}
-		return httpadapter.NewClientCredentialsTokenSource(endpoint, clientID, secretFile)
+		if secret, err := os.ReadFile(secretFile); err != nil || len(bytes.TrimSpace(secret)) == 0 {
+			return nil, errors.New("MCP_OIDC_CLIENT_SECRET_FILE must be readable and non-empty")
+		}
+		return httpadapter.NewWorkloadTokenSource(endpoint, clientID, secretFile, required+" "+os.Getenv(setting))
 	}
 	if token := os.Getenv("MCP_WORKLOAD_TOKEN"); token != "" {
 		return httpadapter.StaticTokenSource(token), nil
 	}
 	return nil, errors.New("workload identity is not configured")
+}
+
+func serverGateway(source httpadapter.TokenSource) (*httpadapter.GatewayClient, error) {
+	g, err := httpadapter.NewGatewayWithTokenSource(os.Getenv("MCP_GATEWAY_ENDPOINT"), source)
+	exchange := manifest.CodelistEnabled()
+	if err == nil && exchange {
+		err = g.EnableCodelistGateway(os.Getenv("MCP_CODELIST_GATEWAY_ENDPOINT"))
+	}
+	if err == nil && manifest.RowModelV2Enabled() && (analysis.FileUnitBatchEnabled() || exchange) {
+		endpoint, ca, cert, key := os.Getenv("MCP_GATEWAY_PRIVATE_ENDPOINT"), os.Getenv("MCP_GATEWAY_PRIVATE_CA_FILE"), os.Getenv("MCP_GATEWAY_PRIVATE_CERT_FILE"), os.Getenv("MCP_GATEWAY_PRIVATE_KEY_FILE")
+		audience := os.Getenv("MCP_CSV_GATEWAY_AUDIENCE")
+		if audience == "" {
+			audience = "ouf-api-gateway"
+		}
+		if endpoint != "" || ca != "" || cert != "" || key != "" {
+			err = g.EnableCSVPrivate(endpoint, ca, cert, key, audience)
+		} else if exchange || os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT") != "" {
+			err = g.EnableCSVPrivate(os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT"), os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_CA_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_CERT_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_KEY_FILE"), audience)
+		}
+	}
+	return g, err
 }
 
 func fingerprintKey() ([]byte, error) {
@@ -170,13 +200,19 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		logger.Error("invalid maintenance configuration", "error", err)
 		os.Exit(2)
 	}
-	store := openStore(ctx, logger, databaseURL)
-	defer store.Close()
-	if err := store.Ready(ctx); err != nil {
-		logger.Error("database schema is not ready", "error", err)
-		os.Exit(1)
+	store, err := pg.NewStore(ctx, databaseURL)
+	if err != nil {
+		logger.Error("invalid MCP_DATABASE_URL")
+		os.Exit(2)
 	}
-	tokenSource, err := workloadTokenSource()
+	defer store.Close()
+	if once {
+		if err := store.Ready(ctx); err != nil {
+			logger.Error("database schema is not ready", "error", err)
+			os.Exit(1)
+		}
+	}
+	tokenSource, err := configuredWorkload("MCP_OIDC_RECOVERY_SCOPES", httpadapter.RecoveryScope)
 	if err != nil {
 		logger.Error("workload identity initialization failed", "error", err)
 		os.Exit(1)
@@ -194,7 +230,18 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 			os.Exit(2)
 		}
 	}
+	if !once {
+		if err := probe.CheckDataDir(); err != nil {
+			logger.Error(err.Error())
+			os.Exit(2)
+		}
+		waitForSchema(ctx, store.Ready, probe.Journal{Path: probe.DataDir + "/maintenance-postgres.json"})
+		if ctx.Err() != nil {
+			return
+		}
+	}
 	worker := recovery.Service{Store: store, Owner: recoveryClient, Audit: store, WorkerID: "maintenance-" + os.Getenv("HOSTNAME"), Lease: 30 * time.Second, AdmissionGrace: 2 * time.Minute, MaxUnknownHold: maxUnknownHold, Batch: batch}
+	failures := 0
 	for {
 		cycleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		result, cycleErr := store.Maintain(cycleCtx, time.Now())
@@ -202,14 +249,26 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		var debt pg.DebtCacheReconciliationResult
 		if cycleErr == nil {
 			recovered, cycleErr = worker.RunOnce(cycleCtx, time.Now())
-		}
-		if cycleErr == nil {
-			debt, cycleErr = store.ReconcileDebtCaches(cycleCtx, batch)
+			// A refused or delayed owner receipt cannot starve independent debt repair.
+			repairCtx, stopRepair := context.WithTimeout(ctx, 5*time.Second)
+			var repairErr error
+			debt, repairErr = store.ReconcileDebtCaches(repairCtx, batch)
+			stopRepair()
+			cycleErr = errors.Join(cycleErr, repairErr)
 		}
 		cancel()
+		delay := interval
 		if cycleErr != nil {
-			logger.Error("maintenance cycle failed", "error", cycleErr)
+			failures++
+			delay = max(interval, probe.Delay(failures, cycleErr))
+			if failures == 1 {
+				logger.Warn("maintenance checkpoint unavailable")
+			}
 		} else {
+			if failures > 0 {
+				logger.Info("maintenance resumed")
+			}
+			failures = 0
 			logger.Info("maintenance cycle completed", "orphansMarkedUnknown", result.OrphansMarkedUnknown, "expiredSessionsDeleted", result.ExpiredSessionsDeleted, "recoveryClaimed", recovered.Claimed, "reconciled", recovered.Reconciled, "stillUnknown", recovered.StillUnknown, "unresolved", recovered.Unresolved, "debtCachesChecked", debt.Checked, "debtCachesRepaired", debt.Repaired, "debtCacheDelta", debt.Delta)
 		}
 		if once {
@@ -221,18 +280,40 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(interval):
+		case <-time.After(delay):
 		}
 	}
 }
 
-func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr string) {
-	store := openStore(ctx, logger, databaseURL)
-	defer store.Close()
-	if err := store.Ready(ctx); err != nil {
-		logger.Error("database schema is not ready; run the migration role first", "error", err)
-		os.Exit(1)
+// The local listener never receives the application mux.
+func registerProbes(mux *http.ServeMux, metrics http.Handler, ready func() bool, cfg *tls.Config) *http.ServeMux {
+	probes := http.NewServeMux()
+	for _, m := range []*http.ServeMux{mux, probes} {
+		m.Handle("GET /metrics", metrics)
+		m.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		m.HandleFunc("GET /health/ready", func(w http.ResponseWriter, _ *http.Request) {
+			if !ready() || !tlsFilesReady(cfg) {
+				http.Error(w, "not ready", http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
 	}
+	return probes
+}
+
+func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr string) {
+	serverTLS, err := mainListenerTLS()
+	if err != nil {
+		logger.Error(err.Error())
+		os.Exit(2)
+	}
+	store, err := pg.NewStore(ctx, databaseURL)
+	if err != nil {
+		logger.Error("invalid MCP_DATABASE_URL")
+		os.Exit(2)
+	}
+	defer store.Close()
 	snapshot, err := manifest.Load()
 	if err != nil {
 		logger.Error("manifest load failed", "error", err)
@@ -246,10 +327,6 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	checksum, err := snapshot.Checksum()
 	if err != nil {
 		logger.Error("manifest checksum failed", "error", err)
-		os.Exit(1)
-	}
-	if err := store.EnsureManifest(ctx, checksum, snapshot.Version, "mcp-manifest-v1", payload); err != nil {
-		logger.Error("manifest persistence failed", "error", err)
 		os.Exit(1)
 	}
 	tokenSource, err := workloadTokenSource()
@@ -272,36 +349,26 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		logger.Error("invalid policy max staleness", "error", err)
 		os.Exit(2)
 	}
-	bootstrapCtx, bootstrapCancel := context.WithTimeout(ctx, 5*time.Second)
-	err = authCache.Refresh(bootstrapCtx)
-	bootstrapCancel()
-	if err != nil {
-		logger.Error("authorization policy bundle bootstrap failed", "error", err)
-		os.Exit(1)
-	}
 	refreshInterval, err := positiveDurationEnv("MCP_AUTHORIZATION_BUNDLE_REFRESH", 30*time.Second)
 	if err != nil || refreshInterval >= maxStaleness {
 		logger.Error("invalid authorization bundle refresh configuration", "error", err)
 		os.Exit(2)
 	}
-	go func() {
-		ticker := time.NewTicker(refreshInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				refreshErr := authCache.Refresh(refreshCtx)
-				cancel()
-				if refreshErr != nil {
-					logger.Error("authorization policy bundle refresh failed; retaining last known good bundle", "error", refreshErr)
-				}
-			}
+	if err := probe.CheckDataDir(); err != nil {
+		logger.Error(err.Error())
+		os.Exit(2)
+	}
+	var database dependency
+	database.journal.Path = probe.DataDir + "/postgres.json"
+	authCache.Journal = probe.Journal{Path: probe.DataDir + "/iam.json", Shared: store, Available: database.ready.Load}
+	go authCache.Keep(ctx, refreshInterval, func(err error, loaded bool) {
+		// Readiness and one gauge per dependency report the ongoing outage.
+		// Never log the body of an IAM failure.
+		if !authCache.OutageOpen() {
+			logger.Warn("authorization policy bundle refresh failed; retaining last known good bundle", "cached", loaded)
 		}
-	}()
-	gatewayClient, err := httpadapter.NewGatewayWithTokenSource(os.Getenv("MCP_GATEWAY_ENDPOINT"), tokenSource)
+	})
+	gatewayClient, err := serverGateway(tokenSource)
 	if err != nil {
 		logger.Error("Gateway client initialization failed", "error", err)
 		os.Exit(1)
@@ -357,17 +424,42 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		logger.Error("kernel initialization failed", "error", err)
 		os.Exit(1)
 	}
+	migrated := false
+	startWorkers := make(chan struct{})
+	go database.watch(ctx, func(attempt context.Context) error {
+		if err := store.Ready(attempt); err != nil {
+			return err
+		}
+		if !migrated {
+			if err := store.EnsureManifest(attempt, checksum, snapshot.Version, "mcp-manifest-v1", payload); err != nil {
+				return err
+			}
+			migrated = true
+			close(startWorkers)
+		}
+		return nil
+	}, 2)
+	afterInit := func(run func()) {
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-startWorkers:
+				run()
+			}
+		}()
+	}
 	worker := analysis.BatchWorker{Store: store, Service: service, Manifest: snapshot}
 	if mandates != nil {
 		worker.Mandates = mandates
+		links := new(analysis.BatchDecisionAuthorities)
 		next := handler
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(analysis.WithBatchMandateGateway(r.Context(), mandates)))
+			next.ServeHTTP(w, r.WithContext(analysis.WithBatchMandateGateway(analysis.WithCSVLinks(r.Context(), links), mandates)))
 		})
-		go worker.Run(ctx, logger)
-		go worker.RunTableReviewEffects(ctx, logger, tableAuthorities)
+		afterInit(func() { worker.Run(ctx, logger) })
+		afterInit(func() { worker.RunTableReviewEffects(analysis.WithCSVLinks(ctx, links), logger, tableAuthorities) })
 	}
-	go worker.RunDecisionEffects(ctx, logger, authorities)
+	afterInit(func() { worker.RunDecisionEffects(ctx, logger, authorities) })
 	metrics := observability.NewRegistry()
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", metrics.Instrument("mcp", handler))
@@ -377,31 +469,26 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	mux.Handle("/api/internal/v1/mcp/operations/status", metrics.Instrument("operations_status", ownerAPI))
 	mux.Handle("/api/internal/v1/mcp/operations/summary", metrics.Instrument("operations_summary", ownerAPI))
 	mux.Handle("/api/internal/v1/mcp/operations/incidents", metrics.Instrument("operations_incidents", ownerAPI))
-	mux.Handle("GET /metrics", metrics.Handler(func() string {
+	metricsHandler := metrics.Handler(func() string {
 		stat := store.Pool().Stat()
-		return fmt.Sprintf("# TYPE ouf_mcp_db_pool_connections gauge\nouf_mcp_db_pool_connections{state=\"acquired\"} %d\nouf_mcp_db_pool_connections{state=\"idle\"} %d\nouf_mcp_db_pool_connections{state=\"total\"} %d\n# TYPE ouf_mcp_db_pool_empty_acquire_total counter\nouf_mcp_db_pool_empty_acquire_total %d\n# TYPE ouf_mcp_db_pool_acquire_seconds_total counter\nouf_mcp_db_pool_acquire_seconds_total %.6f\n", stat.AcquiredConns(), stat.IdleConns(), stat.TotalConns(), stat.EmptyAcquireCount(), stat.AcquireDuration().Seconds())
-	}))
-	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
-		readyCtx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
-		defer cancel()
-		if err := store.Ready(readyCtx); err != nil {
-			http.Error(w, "not ready", http.StatusServiceUnavailable)
-			return
+		indicator := func(open bool) int {
+			if open {
+				return 1
+			}
+			return 0
 		}
-		w.WriteHeader(http.StatusNoContent)
+		alerts := fmt.Sprintf("# TYPE ouf_mcp_dependency_outage gauge\nouf_mcp_dependency_outage{dependency=\"postgres\"} %d\nouf_mcp_dependency_outage{dependency=\"iam\"} %d\n", indicator(database.outage.Open()), indicator(authCache.OutageOpen()))
+		return alerts + fmt.Sprintf("# TYPE ouf_mcp_db_pool_connections gauge\nouf_mcp_db_pool_connections{state=\"acquired\"} %d\nouf_mcp_db_pool_connections{state=\"idle\"} %d\nouf_mcp_db_pool_connections{state=\"total\"} %d\n# TYPE ouf_mcp_db_pool_empty_acquire_total counter\nouf_mcp_db_pool_empty_acquire_total %d\n# TYPE ouf_mcp_db_pool_acquire_seconds_total counter\nouf_mcp_db_pool_acquire_seconds_total %.6f\n", stat.AcquiredConns(), stat.IdleConns(), stat.TotalConns(), stat.EmptyAcquireCount(), stat.AcquireDuration().Seconds())
 	})
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			logger.Error("HTTP shutdown failed", "error", err)
-		}
-	}()
+	probes := registerProbes(mux, metricsHandler, func() bool {
+		return database.ready.Load() && authCache.Ready()
+	}, serverTLS)
+	// Include preview, mandate checks and receipt reconciliation around
+	// the pin, practice read, assessment and proposal.
+	const responseBudget = 4*analysis.PracticeTimeout + analysis.AssessmentTimeout + analysis.BatchLease + 15*time.Second
+	srv := &http.Server{Addr: addr, TLSConfig: serverTLS, Handler: barrier(mux, once(func() bool { return database.ready.Load() && authCache.Loaded() })), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: responseBudget, IdleTimeout: 30 * time.Second}
 	logger.Info("OUF MCP server listening", "address", addr, "protocol", kernel.ProtocolVersion, "manifestChecksum", checksum)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := listenMain(ctx, srv, probes); err != nil {
 		logger.Error("HTTP server failed", "error", err)
 		os.Exit(1)
 	}

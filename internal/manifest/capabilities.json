@@ -66,6 +66,7 @@
       "read": "source.file.preview",
       "vocabulary": {"workflowState": ["QUEUED", "RUNNING", "RETRY_WAIT", "SUCCEEDED", "FAILED", "CANCELLED", "PROFILE_AVAILABLE", "ERROR"], "workflowState|status": ["QUEUED", "RUNNING", "RETRY_WAIT", "SUCCEEDED", "FAILED", "CANCELLED", "PROFILE_AVAILABLE", "ERROR", "READY", "PENDING"]},
       "rules": [
+        {"when":{"format":"CSV","headerConfirmationRequired":"true","reasonCode":"HUMAN_DECISION_PENDING","reviewUrl":"?","waitUntil":"?","profileVersion":"?"},"action":"WAIT_FOR_HUMAN","reason":"CSV_HEADER_CONFIRMATION_REQUIRED","actor":"HUMAN_THS","tool":"source.file.preview","args":{"assetId":"assetId","profileId":"profileId"},"decision":"CHOOSE_FILE"},
         {"when":{"unitSummary.readyUnits":"1","unitSummary.singleReadyUnitRef":"?","workflowState|status":"PROFILE_AVAILABLE|SUCCEEDED|READY|-","@view":"-"},"action":"CALL_TOOL","reason":"SOURCE_UNIT_READY","tool":"source.file.preview","args":{"view":"=UNIT","profileId":"profileId|resultRef|@profileId","unitRef":"unitSummary.singleReadyUnitRef"}},
         {"when":{"unitSummary.readyUnits":"?","workflowState|status":"PROFILE_AVAILABLE|SUCCEEDED|READY|-","@view":"-"},"action":"CALL_TOOL","reason":"SOURCE_UNIT_INVENTORY","tool":"source.file.preview","args":{"view":"=UNITS","profileId":"profileId|resultRef|@profileId"}},
         {"when": {"#incompleteColumn": "true"}, "action": "CALL_TOOL", "reason": "DISTINCT_VALUES_PAGE", "tool": "source.file.preview", "args": {"view": "=COLUMNS", "assetId": "assetId|@assetId", "profileId": "profileId|resultRef|@profileId", "distinctValuesCursor": "#distinctCursor"}},
@@ -78,6 +79,7 @@
       "read": "source.file.preview",
       "vocabulary": {"workflowState": ["ASSETS", "PROFILE_AVAILABLE", "PROFILE_COLUMNS", "QUEUED", "RUNNING", "RETRY_WAIT", "SUCCEEDED", "FAILED", "CANCELLED", "ERROR"], "workflowState|status": ["ASSETS", "PROFILE_AVAILABLE", "PROFILE_COLUMNS", "QUEUED", "RUNNING", "RETRY_WAIT", "SUCCEEDED", "FAILED", "CANCELLED", "ERROR", "READY", "PENDING", "EXHAUSTED", "QUARANTINED"]},
       "rules": [
+        {"when":{"format":"CSV","headerConfirmationRequired":"true","reasonCode":"HUMAN_DECISION_PENDING","reviewUrl":"?","waitUntil":"?","profileVersion":"?"},"action":"WAIT_FOR_HUMAN","reason":"CSV_HEADER_CONFIRMATION_REQUIRED","actor":"HUMAN_THS","tool":"source.file.preview","args":{"assetId":"assetId","profileId":"profileId"},"decision":"CHOOSE_FILE"},
         {"when":{"@view":"GEOMETRY"},"action":"DONE","reason":"GEOMETRY_PREVIEW_COMPLETE","outcome":"SUCCEEDED","message":"L’anteprima geometrica è pronta."},
         {"when":{"@view":"UNITS"},"action":"BLOCKED","reason":"SOURCE_UNIT_SELECTION_REQUIRED","actor":"AGENT","tool":"source.file.preview","message":"Chiedi all’utente quale foglio o layer caricare: ognuno diventa una sorgente distinta."},
         {"when":{"@view":"UNIT","@distinctValuesCursor":"-","status":"READY","unitKind":"TABLE|SHEET","#fileUnitBatchEnabled":"true","#tableDiscoveryEnabled":"true"},"action":"CALL_TOOL","reason":"PLAN_COLUMN_DISCOVERY","tool":"source.analysis.plan","message":"Avvia l’analisi a lotti. Se conosci il significato delle colonne, aggiungi le descrizioni in italiano per ordinale.","args":{"mode":"=BATCH_V1","commandKey":"#uuid","assetId":"origin.assetId","tableDiscoveryVersion":"#one","unitProfileRef":"#unitProfileRef"}},
@@ -275,6 +277,7 @@
     "urban.object.related_search": {
       "read": "urban.object.related_search",
       "rules": [
+        {"when": {"partial": "true", "nextCursor": "?"}, "action": "CALL_TOOL", "reason": "UDP_NEXT_PAGE", "tool": "urban.object.related_search", "args": {"anchorObjectId": "@anchorObjectId", "anchorTypeCode": "@anchorTypeCode", "relationIri": "@relationIri", "direction": "@direction", "targetTypeCodes": "@targetTypeCodes", "limit": "@limit", "applicationSessionRef": "@applicationSessionRef", "continuation": "nextCursor"}},
         {"when": {"hits": "?"}, "action": "BLOCKED", "reason": "RELATED_OBJECTS_READ", "tool": "urban.object.related_search", "message": "Verifica gli oggetti collegati all’oggetto di partenza."}
       ]
     },
@@ -334,7 +337,7 @@
     "ouf.ingestion.acquisition.read": {
       "read": "ouf.ingestion.acquisition.read",
       "rules": [
-        {"when": {"nextLineageId": "?"}, "action": "CALL_TOOL", "reason": "LINEAGE_PAGE", "tool": "ouf.ingestion.acquisition.read", "args": {"sourceId": "@sourceId", "runId": "@runId", "afterLineageId": "nextLineageId"}},
+        {"when": {"nextLineageId": "?"}, "action": "CALL_TOOL", "reason": "LINEAGE_PAGE", "tool": "ouf.ingestion.acquisition.read", "args": {"sourceId": "@sourceId", "runId": "@runId", "limit": "@limit", "afterLineageId": "nextLineageId"}},
         {"when": {"items": "?"}, "action": "CALL_TOOL", "reason": "CHECK_SOURCE_STATUS", "tool": "ouf.ingestion.status", "args": {"sourceId": "@sourceId"}}
       ]
     },
@@ -371,7 +374,7 @@
         "hardMaxResultBytes": 262144,
         "hardMaxToolCalls": 1,
         "hardMaxDistinctObjects": 100,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "inputSchema": {
         "type": "object",
@@ -493,7 +496,8 @@
       "capabilityId": "urban.object.related_search",
       "purpose": "Find objects connected to a known anchor through governed relationship rules",
       "useWhen": [
-        "the anchor and bounded relationship pattern are known"
+        "the anchor and bounded relationship pattern are known",
+        "For a published ReferenceDefinitionV1 use definition.iri as relationIri in both directions. OUTBOUND starts at the source, INBOUND at the destination. The governing semantic_id may differ from definition.iri. Follow next for each authorized page. Only invite review when next supplies a THS link. Never request samples or confirm links in chat."
       ],
       "doNotUseWhen": [
         "recursive traversal or arbitrary query execution is required"
@@ -522,7 +526,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 200,
         "hardMaxResultBytes": 1048576,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 1,
@@ -554,7 +558,7 @@
           "relationIri": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 512
+            "maxLength": 256
           },
           "direction": {
             "type": "string",
@@ -579,6 +583,7 @@
             "minimum": 1,
             "maximum": 200
           },
+          "continuation": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9_-]+$"},
           "applicationSessionRef": {
             "type": "string",
             "minLength": 1,
@@ -669,7 +674,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -735,7 +740,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 524288,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -1059,7 +1064,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 131072,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -1181,7 +1186,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 0,
         "hardMaxResultBytes": 0,
-        "hardMaxElapsedMs": 0
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -1227,7 +1232,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 200,
         "hardMaxResultBytes": 1048576,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -1594,7 +1599,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 200,
         "hardMaxResultBytes": 1048576,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -2987,7 +2992,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 200,
         "hardMaxResultBytes": 1048576,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -3045,7 +3050,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -3129,7 +3134,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -3297,6 +3302,16 @@
                     "minLength": 1,
                     "maxLength": 1024
                   },
+                  "unit": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["label"],
+                    "properties": {
+                      "label": {"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
+                      "iri": {"type":"string","minLength":1,"maxLength":1024,"format":"iri","pattern":"^[A-Za-z][A-Za-z0-9+.-]*:[^\\s]+$"}
+                    }
+                  },
+                  "notation": {"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
                   "inverseRef": {
                     "type": "string",
                     "minLength": 1,
@@ -3642,7 +3657,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -3713,7 +3728,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -3787,7 +3802,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -3852,7 +3867,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 1,
@@ -3909,7 +3924,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 4096,
-        "hardMaxElapsedMs": 30000
+        "hardMaxElapsedMs": 40000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -3969,7 +3984,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 4096,
-        "hardMaxElapsedMs": 30000
+        "hardMaxElapsedMs": 40000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -4046,7 +4061,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -4107,7 +4122,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 50,
         "hardMaxResultBytes": 1048576,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -4329,7 +4344,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -5065,7 +5080,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 1,
@@ -5157,7 +5172,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 1,
@@ -5228,7 +5243,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 40000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -6238,7 +6253,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 40000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -6362,7 +6377,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -7171,7 +7186,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -7272,7 +7287,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 1048576,
-        "hardMaxElapsedMs": 12000
+        "hardMaxElapsedMs": 30000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -7344,7 +7359,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 1048576,
-        "hardMaxElapsedMs": 12000
+        "hardMaxElapsedMs": 30000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -7417,7 +7432,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 1,
@@ -7505,7 +7520,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 1,
@@ -7568,7 +7583,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 100,
         "hardMaxResultBytes": 262144,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 1,
@@ -8266,8 +8281,8 @@
       }
     },
     {
-      "toolName":"semantic.discovery.row-classes","capabilityId":"ouf.semantic.discovery.row-classes","purpose":"Verify target-specific table discovery evidence","mcpClass":"MCP_INTERNAL","owner":"semantic","operationClass":"READ","publicationState":"ACTIVE","requiredAuthorizationCapability":"ouf.semantic.search","gatewayBindingRef":"capability://ouf.semantic.discovery.row-classes","baseCostEnvelope":{"hardMaxToolCalls":1,"hardMaxGraphCalls":0,"hardMaxDistinctObjects":64,"hardMaxResultBytes":131072,"hardMaxElapsedMs":5000},"conditionalOutcomeCost":{"mismatchCalls":0,"equivalentRetryCalls":0},"allowedActors":["HUMAN"],"toolEligible":false,"useWhen":["A verified table discovery job needs Semantic evidence"],"doNotUseWhen":["The profile or authorization binding is unavailable"],"preferredAlternatives":["source.analysis.read"],"operationalLimits":{"maxResultBytes":131072},"resultSemantics":"Returns evidence or a scoped table-review receipt.","securityNotes":["Requires verified human authority and a pinned table profile."],"inputSchema":{"type":"object","additionalProperties":false,"required":["analysisId","profileRef","catalogHash","summary"],"properties":{"analysisId":{"type":"string"},"profileRef":{"type":"object"},"catalogHash":{"type":"string"},"summary":{"type":"array","maxItems":1024,"items":{"type":"object"}},"hints":{"type":"array"}}}},
-    {"toolName":"semantic.discovery.assess","capabilityId":"ouf.semantic.discovery.assess","purpose":"Verify target-specific table discovery evidence","mcpClass":"MCP_TOOL","owner":"semantic","operationClass":"READ","publicationState":"ACTIVE","requiredAuthorizationCapability":"ouf.semantic.search","gatewayBindingRef":"capability://ouf.semantic.discovery.assess","baseCostEnvelope":{"hardMaxToolCalls":1,"hardMaxGraphCalls":0,"hardMaxDistinctObjects":64,"hardMaxResultBytes":131072,"hardMaxElapsedMs":5000},"conditionalOutcomeCost":{"mismatchCalls":0,"equivalentRetryCalls":0},"allowedActors":["HUMAN"],"toolEligible":true,"useWhen":["A verified table discovery job needs Semantic evidence"],"doNotUseWhen":["The profile or authorization binding is unavailable"],"preferredAlternatives":["source.analysis.read"],"operationalLimits":{"maxResultBytes":131072},"resultSemantics":"Returns evidence or a scoped table-review receipt.","securityNotes":["Requires verified human authority and a pinned table profile."],"inputSchema":{"type":"object","additionalProperties":false,"required":["analysisId","expectedRevision","target"],"properties":{"analysisId":{"type":"string","pattern":"^[a-f0-9]{64}$"},"expectedRevision":{"type":"integer","minimum":1},"candidate":{"type":"object","additionalProperties":false,"properties":{"termRef":{"type":"string"},"requestId":{"type":"string"},"candidateId":{"type":"string"}},"oneOf":[{"required":["termRef"],"maxProperties":1},{"required":["requestId","candidateId"],"maxProperties":2}]},"target":{"oneOf":[{"type":"object","additionalProperties":false,"required":["ordinal","subjectRef","path","transform"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"subjectRef":{"type":"string","minLength":1,"maxLength":2048},"path":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":2048}},"transform":{"type":"object","additionalProperties":false,"required":["id","version","args"],"properties":{"id":{"type":"string","minLength":1,"maxLength":2048},"version":{"type":"integer","minimum":1},"args":{"type":"object"}}}}},{"type":"object","additionalProperties":false,"required":["ordinal","targetRef"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"targetRef":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}]}},"oneOf":[{"required":["candidate"],"properties":{"target":{"type":"object","additionalProperties":false,"required":["ordinal","subjectRef","path","transform"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"subjectRef":{"type":"string","minLength":1,"maxLength":2048},"path":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":2048}},"transform":{"type":"object","additionalProperties":false,"required":["id","version","args"],"properties":{"id":{"type":"string","minLength":1,"maxLength":2048},"version":{"type":"integer","minimum":1},"args":{"type":"object"}}}}}}},{"not":{"required":["candidate"]},"properties":{"target":{"type":"object","additionalProperties":false,"required":["ordinal","targetRef"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"targetRef":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}}}]},"nextPolicy":"analysis","handoffInputSchema":{"type":"object","additionalProperties":false,"required":["analysisId","profileRef","catalogHash","profileDigest","authorizationGeneration","expectedRevision","candidate","target","rowClassRef","targetContextHash"],"properties":{"analysisId":{"type":"string"},"profileRef":{"type":"object"},"catalogHash":{"type":"string"},"profileDigest":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},"authorizationGeneration":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":1},"candidate":{"type":"object","additionalProperties":false,"properties":{"termRef":{"type":"string"},"requestId":{"type":"string"},"candidateId":{"type":"string"}},"oneOf":[{"required":["termRef"],"maxProperties":1},{"required":["requestId","candidateId"],"maxProperties":2}]},"target":{"type":"object","additionalProperties":false,"required":["ordinal","subjectRef","path","transform"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"subjectRef":{"type":"string","minLength":1,"maxLength":2048},"path":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":2048}},"transform":{"type":"object","additionalProperties":false,"required":["id","version","args"],"properties":{"id":{"type":"string","minLength":1,"maxLength":2048},"version":{"type":"integer","minimum":1},"args":{"type":"object"}}}}},"rowClassRef":{"type":"string"},"targetContextHash":{"type":"string"}}}},
+      "toolName":"semantic.discovery.row-classes","capabilityId":"ouf.semantic.discovery.row-classes","purpose":"Verify target-specific table discovery evidence","mcpClass":"MCP_INTERNAL","owner":"semantic","operationClass":"READ","publicationState":"ACTIVE","requiredAuthorizationCapability":"ouf.semantic.search","gatewayBindingRef":"capability://ouf.semantic.discovery.row-classes","baseCostEnvelope":{"hardMaxToolCalls":1,"hardMaxGraphCalls":0,"hardMaxDistinctObjects":64,"hardMaxResultBytes":131072,"hardMaxElapsedMs":20000},"conditionalOutcomeCost":{"mismatchCalls":0,"equivalentRetryCalls":0},"allowedActors":["HUMAN"],"toolEligible":false,"useWhen":["A verified table discovery job needs Semantic evidence"],"doNotUseWhen":["The profile or authorization binding is unavailable"],"preferredAlternatives":["source.analysis.read"],"operationalLimits":{"maxResultBytes":131072},"resultSemantics":"Returns evidence or a scoped table-review receipt.","securityNotes":["Requires verified human authority and a pinned table profile."],"inputSchema":{"type":"object","additionalProperties":false,"required":["analysisId","profileRef","catalogHash","summary"],"properties":{"analysisId":{"type":"string"},"profileRef":{"type":"object"},"catalogHash":{"type":"string"},"summary":{"type":"array","maxItems":1024,"items":{"type":"object"}},"hints":{"type":"array"}}}},
+    {"toolName":"semantic.discovery.assess","capabilityId":"ouf.semantic.discovery.assess","purpose":"Verify target-specific table discovery evidence","mcpClass":"MCP_TOOL","owner":"semantic","operationClass":"READ","publicationState":"ACTIVE","requiredAuthorizationCapability":"ouf.semantic.search","gatewayBindingRef":"capability://ouf.semantic.discovery.assess","baseCostEnvelope":{"hardMaxToolCalls":1,"hardMaxGraphCalls":0,"hardMaxDistinctObjects":64,"hardMaxResultBytes":131072,"hardMaxElapsedMs":55000},"conditionalOutcomeCost":{"mismatchCalls":0,"equivalentRetryCalls":0},"allowedActors":["HUMAN"],"toolEligible":true,"useWhen":["A verified table discovery job needs Semantic evidence"],"doNotUseWhen":["The profile or authorization binding is unavailable"],"preferredAlternatives":["source.analysis.read"],"operationalLimits":{"maxResultBytes":131072},"resultSemantics":"Returns evidence or a scoped table-review receipt.","securityNotes":["Requires verified human authority and a pinned table profile."],"inputSchema":{"type":"object","additionalProperties":false,"required":["analysisId","expectedRevision","target"],"properties":{"analysisId":{"type":"string","pattern":"^[a-f0-9]{64}$"},"expectedRevision":{"type":"integer","minimum":1},"candidate":{"type":"object","additionalProperties":false,"properties":{"termRef":{"type":"string"},"requestId":{"type":"string"},"candidateId":{"type":"string"}},"oneOf":[{"required":["termRef"],"maxProperties":1},{"required":["requestId","candidateId"],"maxProperties":2}]},"target":{"oneOf":[{"type":"object","additionalProperties":false,"required":["ordinal","subjectRef","path","transform"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"subjectRef":{"type":"string","minLength":1,"maxLength":2048},"path":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":2048}},"transform":{"type":"object","additionalProperties":false,"required":["id","version","args"],"properties":{"id":{"type":"string","minLength":1,"maxLength":2048},"version":{"type":"integer","minimum":1},"args":{"type":"object"}}}}},{"type":"object","additionalProperties":false,"required":["ordinal","targetRef"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"targetRef":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}]}},"oneOf":[{"required":["candidate"],"properties":{"target":{"type":"object","additionalProperties":false,"required":["ordinal","subjectRef","path","transform"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"subjectRef":{"type":"string","minLength":1,"maxLength":2048},"path":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":2048}},"transform":{"type":"object","additionalProperties":false,"required":["id","version","args"],"properties":{"id":{"type":"string","minLength":1,"maxLength":2048},"version":{"type":"integer","minimum":1},"args":{"type":"object"}}}}}}},{"not":{"required":["candidate"]},"properties":{"target":{"type":"object","additionalProperties":false,"required":["ordinal","targetRef"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"targetRef":{"type":"string","pattern":"^[a-f0-9]{64}$"}}}}}]},"nextPolicy":"analysis","handoffInputSchema":{"type":"object","additionalProperties":false,"required":["analysisId","profileRef","catalogHash","profileDigest","authorizationGeneration","expectedRevision","candidate","target","rowClassRef","targetContextHash"],"properties":{"analysisId":{"type":"string"},"profileRef":{"type":"object"},"catalogHash":{"type":"string"},"profileDigest":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},"authorizationGeneration":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":1},"candidate":{"type":"object","additionalProperties":false,"properties":{"termRef":{"type":"string"},"requestId":{"type":"string"},"candidateId":{"type":"string"}},"oneOf":[{"required":["termRef"],"maxProperties":1},{"required":["requestId","candidateId"],"maxProperties":2}]},"target":{"type":"object","additionalProperties":false,"required":["ordinal","subjectRef","path","transform"],"properties":{"ordinal":{"type":"integer","minimum":0,"maximum":1023},"subjectRef":{"type":"string","minLength":1,"maxLength":2048},"path":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":2048}},"transform":{"type":"object","additionalProperties":false,"required":["id","version","args"],"properties":{"id":{"type":"string","minLength":1,"maxLength":2048},"version":{"type":"integer","minimum":1},"args":{"type":"object"}}}}},"rowClassRef":{"type":"string"},"targetContextHash":{"type":"string"}}}},
     {"toolName":"source.analysis.table-review.read","capabilityId":"ouf.source.analysis.table-review.read","purpose":"Review a versioned table mapping in the trusted human interface","mcpClass":"TRUSTED_HUMAN_ONLY","owner":"mcp","operationClass":"READ","publicationState":"ACTIVE","requiredAuthorizationCapability":"ouf.source.analysis.table-review.read","gatewayBindingRef":"capability://ouf.source.analysis.table-review.read","baseCostEnvelope":{"hardMaxToolCalls":1,"hardMaxGraphCalls":0,"hardMaxDistinctObjects":64,"hardMaxResultBytes":131072,"hardMaxElapsedMs":5000},"conditionalOutcomeCost":{"mismatchCalls":0,"equivalentRetryCalls":0},"allowedActors":["HUMAN"],"toolEligible":false,"useWhen":["A human opens a scoped table review"],"doNotUseWhen":["The profile or authorization binding is unavailable"],"preferredAlternatives":["source.analysis.read"],"operationalLimits":{"maxResultBytes":131072},"resultSemantics":"Returns evidence or a scoped table-review receipt.","securityNotes":["Requires verified human authority and a pinned table profile."],"inputSchema":{"type":"object","additionalProperties":false,"required":["tableReviewId"],"properties":{"tableReviewId":{"type":"string","format":"uuid"},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":8},"maxBytes":{"type":"integer","minimum":1,"maximum":8192}}}},
     {"toolName":"source.analysis.table-review.patch","capabilityId":"ouf.source.analysis.table-review.patch","purpose":"Review a versioned table mapping in the trusted human interface","mcpClass":"TRUSTED_HUMAN_ONLY","owner":"mcp","operationClass":"COMMAND","publicationState":"ACTIVE","requiredAuthorizationCapability":"ouf.source.analysis.table-review.patch","gatewayBindingRef":"capability://ouf.source.analysis.table-review.patch","baseCostEnvelope":{"hardMaxToolCalls":1,"hardMaxGraphCalls":0,"hardMaxDistinctObjects":64,"hardMaxResultBytes":131072,"hardMaxElapsedMs":5000},"conditionalOutcomeCost":{"mismatchCalls":0,"equivalentRetryCalls":0},"allowedActors":["HUMAN"],"toolEligible":false,"useWhen":["A human opens a scoped table review"],"doNotUseWhen":["The profile or authorization binding is unavailable"],"preferredAlternatives":["source.analysis.read"],"operationalLimits":{"maxResultBytes":131072},"resultSemantics":"Returns evidence or a scoped table-review receipt.","securityNotes":["Requires verified human authority and a pinned table profile."],"inputSchema":{"type":"object","additionalProperties":false,"required":["tableReviewId","expectedRevision","commandKey","changes"],"properties":{"tableReviewId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":1},"commandKey":{"type":"string"},"changes":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object"}}}}},
     {"toolName":"source.analysis.table-review.submit","capabilityId":"ouf.source.analysis.table-review.submit","purpose":"Review a versioned table mapping in the trusted human interface","mcpClass":"TRUSTED_HUMAN_ONLY","owner":"mcp","operationClass":"COMMAND","publicationState":"ACTIVE","requiredAuthorizationCapability":"ouf.source.analysis.table-review.submit","gatewayBindingRef":"capability://ouf.source.analysis.table-review.submit","baseCostEnvelope":{"hardMaxToolCalls":1,"hardMaxGraphCalls":0,"hardMaxDistinctObjects":64,"hardMaxResultBytes":131072,"hardMaxElapsedMs":5000},"conditionalOutcomeCost":{"mismatchCalls":0,"equivalentRetryCalls":0},"allowedActors":["HUMAN"],"toolEligible":false,"useWhen":["A human opens a scoped table review"],"doNotUseWhen":["The profile or authorization binding is unavailable"],"preferredAlternatives":["source.analysis.read"],"operationalLimits":{"maxResultBytes":131072},"resultSemantics":"Returns evidence or a scoped table-review receipt.","securityNotes":["Requires verified human authority and a pinned table profile."],"inputSchema":{"type":"object","additionalProperties":false,"required":["tableReviewId","expectedRevision","commandKey"],"properties":{"tableReviewId":{"type":"string","format":"uuid"},"expectedRevision":{"type":"integer","minimum":1},"commandKey":{"type":"string"}}}},
@@ -8479,6 +8494,16 @@
                         "minLength": 1,
                         "maxLength": 1024
                       },
+                      "unit": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["label"],
+                        "properties": {
+                          "label": {"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
+                          "iri": {"type":"string","minLength":1,"maxLength":1024,"format":"iri","pattern":"^[A-Za-z][A-Za-z0-9+.-]*:[^\\s]+$"}
+                        }
+                      },
+                      "notation": {"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
                       "inverseRef": {
                         "type": "string",
                         "minLength": 1,
@@ -8954,7 +8979,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 8192,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9024,7 +9049,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 8192,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9082,7 +9107,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 4,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9141,7 +9166,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 4,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 40000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9213,7 +9238,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 250000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9364,7 +9389,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 4,
         "hardMaxResultBytes": 1048576,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9516,7 +9541,7 @@
           }
         ]
       }
-    },
+    },
     {
       "toolName": "source.api.registration.prepare",
       "nextPolicy": "sourceAPI",
@@ -9550,7 +9575,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 40000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9615,7 +9640,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9702,7 +9727,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9796,7 +9821,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 1,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 10000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,
@@ -9866,7 +9891,7 @@
         "hardMaxGraphCalls": 0,
         "hardMaxDistinctObjects": 3,
         "hardMaxResultBytes": 65536,
-        "hardMaxElapsedMs": 3000
+        "hardMaxElapsedMs": 20000
       },
       "conditionalOutcomeCost": {
         "mismatchCalls": 0,

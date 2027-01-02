@@ -1,0 +1,38 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "columnCount" : 3,
+  "columns" : [ {
+    "baseType" : "integer",
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "LONG",
+    "name" : "fid",
+    "ordinal" : 0,
+    "role" : "ATTRIBUTE"
+  }, {
+    "baseType" : "geometry",
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "GEOMETRY",
+    "name" : "geom",
+    "ordinal" : 1,
+    "role" : "GEOMETRY"
+  } ],
+  "hasMore" : true,
+  "nextOffset" : 2,
+  "offset" : 0,
+  "origin" : {
+    "assetId" : "4828d858-866c-3e1c-bea4-b4862dacad5c",
+    "mediaType" : "application/zip"
+  },
+  "profileId" : "1449e3cd-e235-3bd8-b854-2e8f374dd1b5",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "recordModel" : "ONE_FEATURE_ONE_SOURCE_OBJECT",
+  "schema" : "ouf.source-unit-profile.v1",
+  "schemaHash" : "sha256:309cc21cebf87299e12dc087cf4751dbb7beff579f1b202353a7d595449386b1",
+  "sourceKind" : "FILE",
+  "status" : "READY",
+  "unitKind" : "LAYER",
+  "unitRef" : "layer:0",
+  "view" : "UNIT",
+  "workflowState" : "PROFILE_COLUMNS"
+}

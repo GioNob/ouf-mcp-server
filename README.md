@@ -1,3 +1,13 @@
+# ouf-mcp-server
+
+Questo repository fa parte di **ouf**, piattaforma aperta per dare significato, qualità e provenienza ai dati della pubblica amministrazione. Contiene la parte che collega il chatbot scelto dalla persona alle capacità di ouf, attraverso il protocollo MCP.
+
+- **Autore:** Giovanni Enrico Nobili
+- **Licenza:** [Apache 2.0](LICENSE)
+- **Da dove cominciare:** [installare ouf](https://github.com/GioNob/ouf-deploy/blob/main/docs/INSTALLARE_OUF.md)
+
+---
+
 **Journal interno MCP:** [capture atomico di esiti incerti e attenzione di sicurezza](docs/OPERATIONAL_AUDIT_CAPTURE.md), nel journal PET esistente. È una fondazione privata: pubblicazione completa, consultazione autorizzata della storia MCP e conferma client restano gate separati.
 
 **Punti di ripresa persistenti:** fondazione vettore e composizione qualificati (PR59/60); [accesso HTTP e tool MCP tipizzato](docs/OPERATIONAL_PUBLICATION_HTTP.md) implementato. Prove e gate correnti nel ledger di adozione. Copertura storica GATEWAY/INGESTION; ricevute client, checkpoint di consultazione e altre storie owner restano aperti.

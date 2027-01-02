@@ -1,0 +1,24 @@
+{
+  "contract": "ReferenceDefinitionV1",
+  "origin": "ouf",
+  "iri": "https://v.invalid/suppliedBy",
+  "inverseIri": "https://v.invalid/supplies",
+  "domain": "https://v.invalid/camera",
+  "range": "https://v.invalid/cabinet",
+  "maxOut": null,
+  "maxIn": null,
+  "profiles": [
+    {
+      "id": "p1",
+      "modes": [
+        "identico"
+      ],
+      "context": [],
+      "aliases": [],
+      "precise": false
+    }
+  ],
+  "definitionId": "00000000-0000-4000-8000-000000000006",
+  "version": 1,
+  "revisionId": "00000000-0000-4000-8000-000000000007"
+}

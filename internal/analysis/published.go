@@ -177,7 +177,7 @@ func batchTask(list []Intent, limit int, columns map[string][]int, discoveryText
 		}
 	}
 	return Task{DiscoveryText: texts, ID: Digest([]any{BatchTool, args}), Work: Work{Tool: BatchTool, Arguments: args, Columns: ordinals}, Groups: groups,
-		State: "READY", MaxBytes: responseBytes, MaxTimeMS: 3000, MaxObjects: int64(len(list) * limit)}
+		State: "READY", MaxBytes: responseBytes, MaxTimeMS: manifest.OwnerTimeout("ouf.semantic.search.batch", false).Milliseconds(), MaxObjects: int64(len(list) * limit)}
 }
 
 // The caller supplies a verified, contiguous profile. Work overrides are
@@ -306,7 +306,7 @@ func ResidualTask(planID string, i Intent, columns []int, maxBytes int64, fallba
 		code = "PUBLISHED_BATCH_UNAVAILABLE"
 	}
 	args, _ := json.Marshal(map[string]any{"intent": i.Text, "preferredLanguages": i.Languages, "requestedArtifactType": i.Type, "idempotencyKey": "analysis:" + key})
-	t := Task{ID: Digest([]any{"semantic.discovery.request", key}), Work: Work{Tool: "semantic.discovery.request", Arguments: args, Columns: columns}, State: "READY", Code: code, MaxBytes: maxBytes, MaxTimeMS: 3000, MaxObjects: 100, OwnerIntent: i.ID, OwnerKey: "analysis:" + key}
+	t := Task{ID: Digest([]any{"semantic.discovery.request", key}), Work: Work{Tool: "semantic.discovery.request", Arguments: args, Columns: columns}, State: "READY", Code: code, MaxBytes: maxBytes, MaxTimeMS: manifest.OwnerTimeout("ouf.semantic.discovery", false).Milliseconds(), MaxObjects: 100, OwnerIntent: i.ID, OwnerKey: "analysis:" + key}
 	if i.Type == "DATATYPE" {
 		t.State, t.Code = "HELD", "DISCOVERY_TYPE_UNSUPPORTED"
 	}

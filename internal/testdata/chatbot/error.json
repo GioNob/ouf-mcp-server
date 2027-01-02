@@ -1,0 +1,10 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "code" : "ONB_UNIT_REJECTED",
+  "reasonCode" : "OWNER_ERROR",
+  "rejection" : {
+    "code" : "XLSX_HEADER_INVALID"
+  },
+  "status" : 422,
+  "workflowState" : "ERROR"
+}

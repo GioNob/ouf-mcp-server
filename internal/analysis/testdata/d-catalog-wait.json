@@ -1,0 +1,26 @@
+{
+  "requestId": "00000000-0000-4000-8000-000000000032",
+  "state": "RUNNING",
+  "attemptCount": 2,
+  "recoveryState": "RETRY_WAIT",
+  "nextAttemptAt": "2026-12-30T09:05:00Z",
+  "budgetDeadline": "2026-12-30T10:00:00Z",
+  "createdAt": "2026-12-30T09:00:00Z",
+  "completedAt": null,
+  "candidateCount": 1,
+  "catalogStates": {
+    "catalog-a": "WAITING",
+    "catalog-b": "ANSWERED"
+  },
+  "catalogWaits": {
+    "catalog-a": "Catalogo in attesa. La ricerca riprende automaticamente se serve ancora."
+  },
+  "missingProviderIds": [
+    "catalog-a"
+  ],
+  "allowedActions": [
+    "POLL_DISCOVERY",
+    "LIST_CANDIDATES"
+  ],
+  "pollAfterSeconds": 60
+}

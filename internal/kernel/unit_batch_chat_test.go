@@ -57,7 +57,7 @@ func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.Gatew
 	return g(in)
 }
 
-func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T) {
+func TestFileUnitPreviewSchemaWithoutVocabulary(t *testing.T) {
 	t.Setenv(analysis.FileUnitBatchSetting, "false")
 	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
 		t.Run(unit, func(t *testing.T) {
@@ -65,7 +65,7 @@ func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T)
 			const cursor = "opaque-distinct-values-page"
 			gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT",
-					"sourceKind": "FILE", "status": "READY", "origin": nextstep.Object{"assetId": unitAsset},
+					"sourceKind": "FILE", "headerConfirmed": true, "status": "READY", "origin": nextstep.Object{"assetId": unitAsset},
 					"unitRef": unit, "unitKind": kind, "profileId": ref.ProfileID, "profileVersion": ref.Version,
 					"schemaHash": ref.SchemaHash, "columnCount": 1, "offset": 0, "hasMore": false,
 					"columns": []nextstep.Object{{"ordinal": 0, "name": "category", "distinctCount": 2,
@@ -73,7 +73,7 @@ func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T)
 			})
 			service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &analysisSDKStore{}, Gateway: gateway,
 				RequireDelegation: true, FingerprintKey: make([]byte, 32)}
-			session := revisionSession(t, service, "ouf.managed-source.preview")
+			session := revisionSessionInProcess(t, service, analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}, "ouf.managed-source.preview")
 			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.file.preview",
 				Arguments: nextstep.Object{"view": "UNIT", "unitRef": unit, "profileId": ref.ProfileID}})
 			if err != nil || result == nil || result.IsError {
@@ -85,9 +85,50 @@ func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T)
 			}
 			columns := ownerObject(result)["columns"].([]any)
 			column := columns[0].(nextstep.Object)
+			if column["name"] == nil || column["distinctCount"] != nil || column["distinctValuesCursor"] != nil || column["distinctValuesComplete"] != nil || column["distinctValues"] != nil {
+				t.Fatal("unsafe unit metadata", column)
+			}
+		})
+	}
+}
+func TestFileUnitPreviewSchemaWithVocabulary(t *testing.T) {
+	enableCodelist255(t)
+	t.Setenv(analysis.FileUnitBatchSetting, "false")
+	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
+		t.Run(unit, func(t *testing.T) {
+			ref := fixtureUnit(unit)
+			const cursor = "opaque-distinct-values-page"
+			gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT",
+					"sourceKind": "FILE", "headerConfirmed": true, "status": "READY", "origin": nextstep.Object{"assetId": unitAsset},
+					"unitRef": unit, "unitKind": kind, "profileId": ref.ProfileID, "profileVersion": ref.Version,
+					"schemaHash": ref.SchemaHash, "columnCount": 1, "offset": 0, "hasMore": false,
+					"columns": []nextstep.Object{{"ordinal": 0, "name": "category", "distinctCount": 2,
+						"distinctValues": []string{"A"}, "distinctValuesComplete": false, "distinctValuesCursor": cursor}}})
+			})
+			service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &analysisSDKStore{}, Gateway: gateway,
+				RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+			session := revisionSessionInProcess(t, service, analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}, "ouf.managed-source.preview")
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.file.preview",
+				Arguments: nextstep.Object{"view": "UNIT", "unitRef": unit, "profileId": ref.ProfileID}})
+			if err != nil || result == nil || result.IsError {
+				t.Fatal(result, err)
+			}
+			next := checkNext(t, nextContract(t), result)
+			if next["reasonCode"] != "PLAN_UNIT_DISCOVERY" || next["arguments"].(nextstep.Object)["work"] == nil {
+				t.Fatal("missing legacy unit plan", next)
+			}
+			columns := ownerObject(result)["columns"].([]any)
+			column := columns[0].(nextstep.Object)
+			if unit == "table:0" {
+				if column["name"] == nil || column["distinctCount"] != nil {
+					t.Fatal("unsafe CSV metadata")
+				}
+				return
+			}
 			values, _ := column["distinctValues"].([]any)
-			if column["distinctValuesCursor"] != cursor || column["distinctValuesComplete"] != false || len(values) != 1 || values[0] != "A" {
-				t.Fatal("legacy UNIT projection lost the distinct-values page", column)
+			if column["distinctValuesCursor"] != nil || column["distinctValuesComplete"] != nil || len(values) != 0 {
+				t.Fatal("legacy UNIT projection exposed values", column)
 			}
 		})
 	}
@@ -116,7 +157,7 @@ func TestXLSXWorksheetBatchToReview(t *testing.T) {
 			if args.View != "UNIT" || args.ProfileID != ref.ProfileID || args.AssetID != "" || args.UnitRef != ref.UnitRef {
 				t.Errorf("unexpected worksheet preview arguments: %+v", args)
 			}
-			body = railObject{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE", "status": "READY",
+			body = railObject{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE", "headerConfirmed": true, "status": "READY",
 				"unitKind": "SHEET", "unitRef": ref.UnitRef, "profileId": ref.ProfileID, "profileVersion": ref.Version,
 				"schemaHash": ref.SchemaHash, "origin": railObject{"assetId": unitAsset}, "columnCount": 1,
 				"offset": 0, "hasMore": false, "columns": []railObject{{"ordinal": 0, "name": "name"}}}
@@ -242,7 +283,7 @@ func (g *tableBatchAssetIssuer) Issue(ctx context.Context, in analysis.BatchMand
 		Mode: b.Mode, Installation: b.Installation, Issuer: b.Issuer, Workload: b.Workload, Scope: b.Scope,
 		Tenant: b.Tenant, Subject: b.Subject, Client: b.Client, AssetID: b.AssetID, ProfileID: b.ProfileID, SchemaHash: b.SchemaHash,
 	}
-	if !valid || err != nil || !start.Seeded || q.AssetID != g.asset || !q.Matches(start, g.scope) {
+	if b.TableMandate || b.TableDiscoveryVersion != 1 || !valid || err != nil || !start.Seeded || q.AssetID != g.asset || !q.Matches(start, g.scope) {
 		return analysis.BatchMandateView{}, analysis.ErrProfile
 	}
 	q.AssetID = uuid.NewString()
@@ -253,6 +294,7 @@ func (g *tableBatchAssetIssuer) Issue(ctx context.Context, in analysis.BatchMand
 }
 
 func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	t.Setenv(analysis.TableCatalogSetting, strings.Repeat("a", 64))
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
@@ -270,7 +312,7 @@ func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
 					t.Error("unexpected owner profile selector")
 					return orchestration.GatewayResponse{}, analysis.ErrProfile
 				}
-				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE",
+				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE", "headerConfirmed": true,
 					"status": "READY", "unitKind": kind, "unitRef": ref.UnitRef, "profileId": ref.ProfileID, "profileVersion": ref.Version,
 					"schemaHash": ref.SchemaHash, "columnsHash": ref.SchemaHash, "origin": nextstep.Object{"assetId": unitAsset},
 					"columnCount": 1, "offset": 0, "hasMore": false, "columns": []nextstep.Object{{"ordinal": 0, "name": "code"}}})
@@ -292,6 +334,19 @@ func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
 				args["assetId"] != unitAsset || args["unitProfileRef"].(nextstep.Object)["unitRef"] != unit {
 				t.Fatal(next)
 			}
+			t.Setenv(analysis.TableReviewSetting, "")
+			blocked, err := call("source.analysis.plan", args)
+			if err != nil || blocked == nil || blocked.IsError || issuer.issues.Load() != 0 {
+				t.Fatal("disabled plan", err, blocked)
+			}
+			if !strings.Contains(blocked.Content[0].(*mcp.TextContent).Text, "CSV") {
+				t.Fatal("missing text-only fallback")
+			}
+			step := checkNext(t, nextContract(t), blocked)
+			if step["reasonCode"] != "TABLE_REVIEW_DISABLED" || step["action"] != "BLOCKED" || !strings.Contains(step["userMessage"].(string), "CSV") || step["human"] != nil {
+				t.Fatal(step)
+			}
+			t.Setenv(analysis.TableReviewSetting, "true")
 			wrong := maps.Clone(args)
 			wrong["assetId"], wrong["commandKey"] = uuid.NewString(), uuid.NewString()
 			result, err := call("source.analysis.plan", wrong)
@@ -313,5 +368,24 @@ func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
 				t.Fatalf("issue calls = %d, want one for the valid start and its replay", got)
 			}
 		})
+	}
+}
+
+func TestCSVPreview(t *testing.T) {
+	enableCodelist255(t)
+	for _, cursor := range []string{"", "page"} {
+		t.Setenv(analysis.FileUnitBatchSetting, "true")
+		args, _ := json.Marshal(nextstep.Object{"view": "UNIT", "unitRef": "table:0", "profileId": unitProfile, "distinctValuesCursor": cursor})
+		body, _ := json.Marshal(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "headerConfirmed": true, "origin": nextstep.Object{"assetId": unitAsset}, "profileVersion": 1, "profileId": unitProfile, "unitRef": "table:0", "view": "UNIT", "status": "READY", "offset": 0, "columnCount": 1, "hasMore": false, "columns": []any{nextstep.Object{"ordinal": 0, "name": "category", "accessLabel": "OPEN", "distinctCount": 1, "distinctValues": []string{"synthetic"}, "distinctValuesCursor": "page"}}})
+		got, err := projectUnitPreview(args, body)
+		if cursor != "" {
+			if err != analysis.ErrCursor || len(got) != 0 {
+				t.Fatal("retired value cursor", err)
+			}
+			continue
+		}
+		if err != nil || strings.Contains(string(got), "synthetic") || strings.Contains(string(got), "distinctValues") || strings.Contains(string(got), "distinctCount") {
+			t.Error("unsafe CSV projection", err)
+		}
 	}
 }

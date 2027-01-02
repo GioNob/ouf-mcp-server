@@ -405,6 +405,32 @@ Usare il canale trusted-human autenticato; non fare INSERT/UPDATE SQL, non
 aggiungere header che dichiarino arbitrariamente identità o CSRF validati.
 L'adapter IAM stabilisce il contesto trusted e la prova di scrittura.
 
+### Client di servizio MCP
+
+Per il client indicato da `MCP_OIDC_CLIENT_ID` configurare gli scope come
+**Optional**, senza scope predefiniti. Controllare anche quelli ereditati
+dal realm. Le istruzioni per il client interattivo `ouf-chatgpt` restano
+separate. Conservare i mapper necessari per identità, tenant e audience.
+
+Il server richiede esplicitamente `authorization.bundle.read` per il bundle
+ACTIVE e riusa il token di base sulle rotte execute ordinarie. Il worker
+di manutenzione richiede `mcp.attempt.recover` per la recovery generica.
+Per ulteriori requisiti locali, `MCP_OIDC_BASE_SCOPES` e
+`MCP_OIDC_RECOVERY_SCOPES` aggiungono scope separati da spazi ai rispettivi
+token. Ordine e duplicati sono irrilevanti. Un vecchio client con lo scope
+del bundle predefinito può continuare a leggere il bundle.
+
+Prima di abilitare CSV v2 rimuovere i default. Ogni richiesta privata
+usa mTLS e un token SERVICE per un solo scope, senza `source_id`. Assegnare
+come opzionali `ouf.managed-source.onboarding.create`,
+`ouf.managed-source.onboarding.read`, `ouf.managed-source.onboarding.review.prepare`,
+`ouf.onboarding.row-model.pin.read`, `ouf.semantic.discovery` e
+`ouf.semantic.consultation.read`. Se Keycloak aggiunge uno scope al token
+privato MCP rifiuta la credenziale. Per pin e source lo scope del pin è
+riservato al servizio. La persona mantiene la delega e il permesso di
+lettura del profilo. Onboarding verifica il titolare corrente. Le operazioni
+differite usano il mandato M8 sul canale mTLS dedicato.
+
 ### Prima di cambiare una policy
 
 1. Leggere e salvare l'intero envelope ACTIVE attraverso la route workload
@@ -441,7 +467,7 @@ dest = root / 'active-before.json'
 if dest.exists():
     raise SystemExit('Backup gia presente: conservarlo; scegliere un nuovo percorso per una nuova operazione')
 secret = pathlib.Path('/opt/ouf/secrets/mcp-client-secret').read_text().strip()
-form = urllib.parse.urlencode({'grant_type':'client_credentials', 'client_id':'ouf-mcp-server', 'client_secret':secret}).encode()
+form = urllib.parse.urlencode({'grant_type':'client_credentials', 'client_id':'ouf-mcp-server', 'client_secret':secret, 'scope':'authorization.bundle.read'}).encode()
 request = urllib.request.Request('https://auth.ouf-lab.it/realms/ouf/protocol/openid-connect/token', data=form)
 with urllib.request.urlopen(request, timeout=20) as res:
     token = json.load(res)['access_token']

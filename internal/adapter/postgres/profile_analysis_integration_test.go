@@ -16,6 +16,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -118,7 +119,7 @@ func TestProfileAnalysisWideDurablePlanAndNoReset(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			if view.Budget.PlannedCalls != int64(n) || view.Budget.MaxUsefulCallTimeMS != int64(n)*3000 || view.CoveredColumns != n {
+			if view.Budget.PlannedCalls != int64(n) || view.Budget.MaxUsefulCallTimeMS != int64(n)*20000 || view.CoveredColumns != n {
 				t.Fatal(view.Budget, view.CoveredColumns)
 			}
 			again, e := s.PlanAnalysis(ctx, last)
@@ -195,15 +196,17 @@ func TestProfileAnalysisFencingAndSharedColumnWork(t *testing.T) {
 		t.Fatal(e)
 	}
 	held, e := s.ClaimAnalysisTask(ctx, scope, v.ID, active.ID, plan.Manifest)
-	if e != nil || held.State != "HELD" || held.Fence != "" {
+	if e != nil || held.State != "WAITING" || held.Fence != "" {
 		t.Fatal(held, e)
 	}
 	if _, e = s.FinishAnalysisTask(ctx, scope, v.ID, active.ID, active.Fence, analysis.Finish{State: "SUCCEEDED"}); !errors.Is(e, analysis.ErrFenced) {
 		t.Fatal("late worker", e)
 	}
 	resumed, e := s.PlanAnalysis(ctx, extension)
-	if e != nil || resumed.Budget.Held != 1 {
-		t.Fatal("replan resets hold", e)
+	if e != nil || resumed.Budget.Held != 0 || resumed.Budget.Waiting != 1 || len(resumed.Tasks) != 1 ||
+		resumed.Tasks[0].ID != active.ID || resumed.Tasks[0].Attempts != active.Attempts ||
+		held.NotBefore.IsZero() || !resumed.Tasks[0].NotBefore.Equal(held.NotBefore) {
+		t.Fatal("replan lost the read's retry clock", resumed.Budget, e)
 	}
 }
 
@@ -220,7 +223,7 @@ func (a *analysisAuth) Authorize(_ context.Context, r orchestration.Authorizatio
 }
 
 type analysisGateway struct {
-	profile   analysis.Profile
+	preview   onboarding.Profile
 	calls     int
 	transient bool
 	rateLimit string
@@ -229,21 +232,11 @@ type analysisGateway struct {
 func (g *analysisGateway) Execute(_ context.Context, r orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
 	g.calls++
 	if r.CapabilityID == "ouf.managed-source.preview" {
-		b, _ := json.Marshal(g.profile)
-		var v map[string]any
-		json.Unmarshal(b, &v)
-		v["view"] = "COLUMNS"
 		var page struct{ Offset, Limit int }
 		if err := json.Unmarshal(r.Arguments, &page); err != nil {
 			return orchestration.GatewayResponse{}, err
 		}
-		end := min(g.profile.ColumnCount, page.Offset+page.Limit)
-		columns := make([]map[string]any, end-page.Offset)
-		for i := range columns {
-			columns[i] = map[string]any{"name": "tipologia", "ordinal": page.Offset + i}
-		}
-		v["offset"], v["hasMore"], v["nextOffset"], v["columns"] = page.Offset, end < g.profile.ColumnCount, end, columns
-		b, _ = json.Marshal(v)
+		b, _ := json.Marshal(g.preview.Page(page.Offset, page.Limit))
 		return orchestration.GatewayResponse{Status: 200, Body: b}, nil
 	}
 	if g.transient {
@@ -261,7 +254,9 @@ func (g *analysisGateway) Execute(_ context.Context, r orchestration.GatewayRequ
 func coordinatorFixture(t *testing.T, n int) (context.Context, *Store, analysis.Coordinator, orchestration.Identity, *analysisAuth, *analysisGateway, analysis.Profile) {
 	ctx, s, scope, p, m := analysisFixture(t, n)
 	a := &analysisAuth{}
-	g := &analysisGateway{profile: p}
+	preview := onboarding.Flat(p.AssetID, p.ProfileID, p.Version, onboarding.Names(n, func(int) string { return "tipologia" }))
+	p = preview.Pin
+	g := &analysisGateway{preview: preview}
 	service := &orchestration.Service{RequireDelegation: true, Auth: a, Admission: s, Gateway: g, FingerprintKey: make([]byte, 32)}
 	return ctx, s, analysis.Coordinator{Store: s, Service: service, Manifest: m}, orchestration.Identity{ServicePrincipalID: scope.Service, PrincipalID: scope.Principal, TenantID: scope.Tenant, ActorType: "HUMAN", Delegation: "fixture-memory-only"}, a, g, p
 }
@@ -466,7 +461,7 @@ func TestProfileAnalysisEquivalentSearchOnNextProfileResumesSameTask(t *testing.
 	ctx, _, c, i, _, gateway, profile := coordinatorFixture(t, 1)
 	for round := 1; round <= 3; round++ {
 		profile.AssetID, profile.ProfileID = uuid.NewString(), uuid.NewString()
-		gateway.profile = profile
+		gateway.preview.Pin = profile
 		view, err := c.Plan(ctx, i, profile.AssetID, profile.ProfileID, 0, []analysis.Work{searchWork(0)})
 		if err != nil {
 			t.Fatal(err)
@@ -520,8 +515,11 @@ func TestProfileAnalysisFiniteRetryHistoryAndInflightCapacity(t *testing.T) {
 	}
 	for _, index := range []int{0, 1} {
 		held, e := s.ClaimAnalysisTask(ctx, scope, v.ID, plan.Tasks[index].ID, plan.Manifest)
-		if e != nil || held.State != "HELD" || held.Code != "RETRY_BUDGET_EXHAUSTED" {
+		if e != nil || held.State != "RUNNING" || held.Fence == "" {
 			t.Fatal(held, e)
+		}
+		if _, e = s.FinishAnalysisTask(ctx, scope, v.ID, held.ID, held.Fence, analysis.Finish{State: "WAITING", Code: "TRANSIENT_OWNER_WAIT", NotBefore: time.Now().Add(15 * time.Minute)}); e != nil {
+			t.Fatal(e)
 		}
 	}
 	_, e = s.pool.Exec(ctx, `update ouf_mcp.profile_analysis_task set task=jsonb_set(jsonb_set(task,'{state}','"SUCCEEDED"'),'{resultBytes}',to_jsonb($3::bigint)) where analysis_id=$1 and task_id=$2`, v.ID, plan.Tasks[2].ID, analysis.MaxRetainedBytes-analysis.MaxResultBytes)
@@ -536,7 +534,7 @@ func TestProfileAnalysisFiniteRetryHistoryAndInflightCapacity(t *testing.T) {
 		t.Fatal("inflight capacity unreserved", e)
 	}
 	resumed, e := s.PlanAnalysis(ctx, plan)
-	if e != nil || resumed.Budget.Held != 2 || resumed.Tasks[0].Attempts != 128 {
+	if e != nil || resumed.Budget.Held != 0 || resumed.Tasks[0].Attempts != 129 {
 		t.Fatal("retry history reset", resumed, e)
 	}
 }

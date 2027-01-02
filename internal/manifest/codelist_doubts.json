@@ -1,0 +1,45 @@
+{
+  "toolName": "source.values.doubts.read",
+  "capabilityId": "codelist.doubt.count",
+  "purpose": "Conta i valori dubbi che una persona può decidere nella scheda THS.",
+  "useWhen": [
+    "Con view NOTICE una volta sola all’inizio di una conversazione, per l’unico avviso del giorno",
+    "Con view SUMMARY quando la persona chiede di vedere o decidere i valori dubbi: restituisce il link alla scheda"
+  ],
+  "doNotUseWhen": [
+    "la persona chiede quali sono i valori o quale voce scegliere: si vedono solo nella scheda"
+  ],
+  "preferredAlternatives": ["source.onboarding.read"],
+  "operationalLimits": {"maxColumns": 200},
+  "resultSemantics": "Conteggi e titoli delle colonne visibili alla persona. Mai valori, contesto o voci proposte",
+  "securityNotes": [
+    "Richiede la delega di una persona. Il proprietario controlla fonte ed etichetta di accesso di ogni colonna",
+    "La scelta avviene solo nella scheda THS"
+  ],
+  "nextPolicy": "codelistDoubts",
+  "mcpClass": "MCP_TOOL",
+  "owner": "udp",
+  "operationClass": "READ",
+  "publicationState": "ACTIVE",
+  "requiredAuthorizationCapability": "codelist.doubt.count",
+  "requiredScope": "codelist.doubt.count",
+  "allowedActors": ["HUMAN"],
+  "gatewayBindingRef": "capability://codelist.doubt.count",
+  "baseCostEnvelope": {
+    "hardMaxToolCalls": 1,
+    "hardMaxGraphCalls": 0,
+    "hardMaxDistinctObjects": 200,
+    "hardMaxResultBytes": 262144,
+    "hardMaxElapsedMs": 20000
+  },
+  "conditionalOutcomeCost": {"mismatchCalls": 0, "equivalentRetryCalls": 1},
+  "toolEligible": true,
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["view"],
+    "properties": {
+      "view": {"type": "string", "enum": ["NOTICE", "SUMMARY"]}
+    }
+  }
+}

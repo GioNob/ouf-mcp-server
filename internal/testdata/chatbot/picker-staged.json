@@ -1,0 +1,12 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "assetId" : "7eb480a2-5bf1-3e28-9414-6e8a15380cc4",
+  "issuedAt" : "2026-01-01T10:00:00Z",
+  "mediaType" : "text/csv",
+  "observationVersion" : "2",
+  "reasonCode" : "UPLOAD_STAGED",
+  "state" : "STAGED",
+  "status" : "STAGED",
+  "waitUntil" : "2026-01-01T10:15:00Z",
+  "workflowState" : "STAGED"
+}

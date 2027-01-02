@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
+
 	"net/url"
 	"reflect"
 	"strings"
@@ -17,11 +17,13 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
 	snapshot, err := manifest.Load()
 	if err != nil {
@@ -34,6 +36,9 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 	for _, cap := range snapshot.ToolEligible() {
 		if cap.ToolName == "ouf.wait" {
 			server.registerWait(cap)
+		}
+		if cap.ToolName == "source.analysis.read" {
+			registerAnalysisTool(server, cap, snapshot, nil)
 		}
 		if cap.ToolName == analysis.TableAssess {
 			registerTableAssess(server, cap, snapshot, nil)
@@ -51,6 +56,11 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 	m.Binding = base64.RawURLEncoding.EncodeToString(record) + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 	draft := analysis.TableDraft{AnalysisID: id, ReviewID: reviewID, ReviewOrigin: analysis.TableReviewOrigin(), Revision: 8, Phase: "DRAFT", Counts: analysis.TableCounts{Total: 32}, Start: analysis.BatchStart{Mandate: m}}
 	scope := analysis.IdentityScope(identity)
+	t.Setenv(analysis.TableReviewSetting, "")
+	if disabled := server.tableNext(ctx, draft); disabled["human"] != nil || disabled["reasonCode"] != "TABLE_REVIEW_DISABLED" {
+		t.Fatal(disabled)
+	}
+	t.Setenv(analysis.TableReviewSetting, "true")
 	var reference nextstep.Object
 	for first := 0; first < 32; {
 		page := draft
@@ -99,6 +109,19 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 			t.Fatal("missing continuation", first)
 		}
 	}
+	t.Run("page switched off after signed wait", func(t *testing.T) {
+		t.Setenv(analysis.TableReviewSetting, "false")
+		raw, _ := json.Marshal(reference["arguments"])
+		reply, err := server.tools["ouf.wait"].invoke(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: raw}})
+		if err != nil || reply.IsError {
+			t.Fatal(err)
+		}
+		step := ownerObject(reply)["next"].(nextstep.Object)
+		wire, _ := json.Marshal(reply)
+		if step["reasonCode"] != "TABLE_REVIEW_DISABLED" || strings.Contains(string(wire), "/trusted-human/table-review/") {
+			t.Fatal(step)
+		}
+	})
 	draft.Reason, draft.SemanticReviewRequired = analysis.TableBatchDisabled, true
 	blocked := server.tableNext(ctx, draft)
 	if blocked["action"] != "BLOCKED" || blocked["actor"] != "OPERATOR" || blocked["reasonCode"] != analysis.TableBatchDisabled || blocked["human"] != nil {
@@ -120,6 +143,7 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 }
 
 func TestTableDraftStatusFitsWithLongAssessmentTarget(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	snapshot, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -237,6 +261,7 @@ func TestTableReviewProjectionMatchesTHS(t *testing.T) {
 }
 
 func TestTableDraftStatusFitsWithMaximumClassRefs(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	snapshot, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -273,17 +298,50 @@ func TestTableDraftStatusFitsWithMaximumClassRefs(t *testing.T) {
 		body["tableDraft"].(nextstep.Object)["truncated"] != true {
 		t.Fatal(len(wire), err, status.IsError, body)
 	}
+	draft.Start.CSV = &analysis.CSVBinding{}
+	store.draft = draft
+	c.Store = store
 	var full strings.Builder
 	for cursor := ""; ; {
 		result := server.readTableDetail(ctx, c, scope, id, -1, cursor)
+		projectCachedChat(result)
 		body := ownerObject(result)
-		if result.IsError || !reflect.DeepEqual(result.Meta[batchNextMeta], server.tableNext(ctx, draft)) {
-			t.Fatal(body, result.Meta)
+		step := result.Meta[batchNextMeta].(nextstep.Object)
+		if result.IsError {
+			t.Fatal(body)
+		}
+		if body["nextCursor"] != nil {
+			args, _ := step["arguments"].(nextstep.Object)
+			if step["tool"] != "source.analysis.read" || args["view"] != tableDetailView || args["cursor"] != body["nextCursor"] || args["ordinal"] != nil {
+				t.Error("wrong fragment continuation")
+				break
+			}
+		} else if !reflect.DeepEqual(step, server.tableNext(ctx, draft)) {
+			t.Fatal(step)
 		}
 		full.WriteString(body["tableDetail"].(nextstep.Object)["text"].(string))
 		cursor, _ = body["nextCursor"].(string)
 		if cursor == "" {
 			break
+		}
+	}
+	for _, phase := range []string{"CLASS_CHOICE", "DRAFT"} {
+		draft.Phase = phase
+		draft.RowClass.ClassRef = "urn:record"
+		draft.Items = []analysis.TableItem{{Name: "field", Disposition: analysis.TableDisposition{
+			Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: "urn:fixture:field", SemanticVersion: "1", RevisionID: uuid.NewString()},
+		}}}
+		next := server.tableNext(ctx, draft)
+		opts, _ := next["alternatives"].([]nextstep.Object)
+		if len(opts) == 0 {
+			t.Fatal("no continuation", phase)
+		}
+		if phase == "CLASS_CHOICE" {
+			if next["reasonCode"] != "CSV_CLASS_UNAVAILABLE" || opts[0]["action"] != "WAIT_FOR_HUMAN" {
+				t.Fatal("unpublished candidates", next)
+			}
+		} else if opts[0]["tool"] != "source.analysis.decide" || opts[0]["arguments"].(nextstep.Object)["analysisId"] != id || opts[0]["arguments"].(nextstep.Object)["commandKey"] != server.engine(ctx).CSVPlanKey(draft) {
+			t.Error("draft binding", next)
 		}
 	}
 	var row tableClassProjection
@@ -309,28 +367,20 @@ func (s tableReadFixture) ReadTableDraft(_ context.Context, _ analysis.Scope, id
 }
 
 func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	t.Setenv(analysis.TableCatalogSetting, strings.Repeat("f", 64))
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
 	db, _ := summaryTestStore(t, isolatedSummaryTestDSN(t))
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "table-plan", Tenant: "fixture"}
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), UnitRef: "table:0",
-		Version: 1, SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: 32}
+	preview := onboarding.Table(uuid.NewString(), uuid.NewString(), 1, ",", onboarding.Names(32, func(i int) string { return fmt.Sprintf("col%d", i) }))
+	pin := preview.Pin
 	gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		var args struct{ Offset, Limit int }
 		if r.CapabilityID != "ouf.managed-source.preview" || json.Unmarshal(r.Arguments, &args) != nil {
 			return orchestration.GatewayResponse{}, fmt.Errorf("unexpected profile request")
 		}
-		end := min(args.Offset+args.Limit, pin.ColumnCount)
-		var columns []nextstep.Object
-		for ordinal := args.Offset; ordinal < end; ordinal++ {
-			columns = append(columns, nextstep.Object{"ordinal": ordinal, "name": fmt.Sprintf("col%d", ordinal), "dataType": "string"})
-		}
-		raw, err := json.Marshal(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY",
-			"origin": nextstep.Object{"assetId": pin.AssetID}, "profileId": pin.ProfileID, "profileVersion": pin.Version, "unitRef": pin.UnitRef,
-			"unitKind": "TABLE", "schemaHash": pin.SchemaHash, "columnsHash": "sha256:" + strings.Repeat("b", 64),
-			"columnCount": pin.ColumnCount, "offset": args.Offset, "hasMore": end < pin.ColumnCount, "nextOffset": end, "columns": columns})
-		return orchestration.GatewayResponse{Status: http.StatusOK, Body: raw}, err
+		return batchDecisionOwnerReply(preview.Page(args.Offset, args.Limit))
 	})
 	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
 		Admission: db, Gateway: gateway, FingerprintKey: make([]byte, 32)}
@@ -342,7 +392,7 @@ func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
 	id := analysis.BatchIDForVersion(scope, pin, mandateTestEpoch, 1)
 	for range 2 {
 		body := callBatchDecisionFixture(t, session, "source.analysis.plan", args, false)
-		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil {
+		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil || body["revisionScope"] != "TABLE_DRAFT" {
 			t.Fatal(body)
 		}
 	}

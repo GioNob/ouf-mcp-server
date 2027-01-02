@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
+
 	"os"
 	"reflect"
 	"strings"
@@ -17,22 +17,22 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/onboarding"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestFileBatchCSVHonorsGatewayStartContract(t *testing.T) {
 	t.Setenv(analysis.FileUnitBatchSetting, "")
+	previewProfile := onboarding.Table(unitAsset, unitProfile, 2, ",", []string{"code"})
 	ref := fixtureUnit("table:0")
+	ref.SchemaHash = previewProfile.Pin.SchemaHash
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "fixture", Tenant: "fixture"}
 	store := &completedUnitAnalysis{}
 	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store,
 		RequireDelegation: true, FingerprintKey: make([]byte, 32),
 		Gateway: worksheetBatchGateway(func(_ orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
-			return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE",
-				"status": "READY", "unitKind": "TABLE", "unitRef": ref.UnitRef, "profileId": ref.ProfileID, "profileVersion": ref.Version,
-				"schemaHash": ref.SchemaHash, "columnsHash": ref.SchemaHash, "origin": nextstep.Object{"assetId": unitAsset},
-				"columnCount": 1, "offset": 0, "hasMore": false, "columns": []nextstep.Object{{"ordinal": 0, "name": "code"}}})
+			return batchDecisionOwnerReply(previewProfile.Page(0, 1))
 		}),
 	}
 	previewArgs := nextstep.Object{"view": "UNIT", "profileId": ref.ProfileID, "unitRef": ref.UnitRef}
@@ -161,19 +161,21 @@ func testFileBatchSchools(t *testing.T, labeled bool) {
 	t.Setenv("OUF_ANALYSIS_BATCH_PROVIDER_DISPATCHES", "128")
 	t.Setenv(analysis.BatchDescriptionSetting, "true")
 	f := openMandatePostgresFixture(t, false)
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), UnitRef: "table:0",
-		Version: 1, SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: 32}
 	headers := strings.Fields("codice_meccanografico denominazione ordine_scuola gestione indirizzo cap comune codice_istat_comune provincia regione paese latitudine longitudine sistema_coordinate codice_istituto_riferimento istituto_riferimento email pec sito_web caratteristica categoria_sede sede_direttivo sede_scolastica anno_scolastico data_riferimento_anagrafica fonte_anagrafica_url fonte_coordinate fonte_coordinate_url riferimento_coordinate metodo_coordinate codice_riferimento note")
-	columns := make([]nextstep.Object, len(headers))
 	for ordinal, header := range headers {
 		if ordinal != 11 && ordinal != 12 {
-			header = "residual_" + header
+			headers[ordinal] = "residual_" + header
 		}
+	}
+	previewProfile := onboarding.Table(uuid.NewString(), uuid.NewString(), 1, ",", headers)
+	pin, columns := previewProfile.Pin, previewProfile.Columns
+	for ordinal := range columns {
+		delete(columns[ordinal], "dataAccessLabel")
 		values := make([]string, 72)
 		for i := range values {
 			values[i] = fmt.Sprintf("esempio_%d", i)
 		}
-		columns[ordinal] = nextstep.Object{"ordinal": ordinal, "name": header, "dataType": "string", "distinctValues": values}
+		columns[ordinal]["distinctValues"] = values
 	}
 	if labeled {
 		columns[0]["dataAccessLabel"] = "OPEN"
@@ -189,16 +191,7 @@ func testFileBatchSchools(t *testing.T, labeled bool) {
 			args.View != "UNIT" || args.ProfileID != pin.ProfileID || args.UnitRef != pin.UnitRef {
 			return orchestration.GatewayResponse{}, fmt.Errorf("unexpected profile request")
 		}
-		if args.Limit == 0 {
-			args.Limit = 128
-		}
-		end := min(args.Offset+args.Limit, len(columns))
-		body := nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY",
-			"origin": nextstep.Object{"assetId": pin.AssetID}, "profileId": pin.ProfileID, "profileVersion": pin.Version,
-			"unitRef": pin.UnitRef, "unitKind": "TABLE", "schemaHash": pin.SchemaHash, "columnsHash": "sha256:" + strings.Repeat("b", 64),
-			"columnCount": len(columns), "offset": args.Offset, "hasMore": end < len(columns), "nextOffset": end, "columns": columns[args.Offset:end]}
-		raw, err := json.Marshal(body)
-		return orchestration.GatewayResponse{Status: http.StatusOK, Body: raw}, err
+		return batchDecisionOwnerReply(previewProfile.Page(args.Offset, args.Limit))
 	})
 	f.gateway.owner.candidatesPerRequest = 10
 	f.gateway.owner.discoveryContext = make(map[string]analysis.BatchDiscoveryInput)
@@ -289,16 +282,9 @@ func testFileBatchSchools(t *testing.T, labeled bool) {
 			continue
 		}
 		intent := analysis.ColumnIntent(column["name"].(string))
-		got, found := f.gateway.owner.discoveryContext[intent]
+		_, found := f.gateway.owner.discoveryContext[intent]
 		if !found {
 			t.Fatalf("verified header missing for column %d", ordinal)
-		}
-		var want []string
-		if labeled && ordinal < 2 {
-			want = []string{"esempio_0", "esempio_1", "esempio_2", "esempio_3", "esempio_4"}
-		}
-		if !reflect.DeepEqual(got.SampleValues, want) {
-			t.Fatalf("unexpected samples for column %d: %v", ordinal, got.SampleValues)
 		}
 	}
 	var next nextstep.Object

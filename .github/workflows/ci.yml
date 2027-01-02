@@ -2,41 +2,32 @@ name: MCP evidence and late recovery
 on: [push, pull_request]
 permissions: {contents: read}
 jobs:
-  protocol-and-lifecycle:
+  kernel:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    services:
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    services: &kernel-services
       postgres:
         image: postgres:17
         env: {POSTGRES_USER: mcp, POSTGRES_PASSWORD: mcp, POSTGRES_DB: mcp_test}
         ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U mcp -d mcp_test" --health-interval 5s --health-timeout 5s --health-retries 12
-    env:
+    env: &kernel-env
       MCP_TEST_DATABASE_URL: postgres://mcp:mcp@localhost:5432/mcp_test?sslmode=disable
       MCP_DATABASE_URL: postgres://mcp:mcp@localhost:5432/mcp_test?sslmode=disable
       MCP_GATEWAY_RECOVERY_ENDPOINT: http://127.0.0.1:1/internal/capabilities/v1/recovery
       MCP_WORKLOAD_TOKEN: ci-synthetic-workload-token
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: GioNob/ouf-api-gateway
-          ref: 46ec62f9658ec9c669d8ea6259fda40cc81c268e
-          path: .pairwise/gateway
-      - uses: actions/checkout@v4
-        with:
-          repository: GioNob/ouf-ingestion-runtime
-          ref: 527f6f9ebfc967bb186142f69001174734758432
-          path: .pairwise/ingestion
-      - uses: actions/checkout@v4
-        with:
-          repository: GioNob/ouf-source-onboarding
-          ref: fb2dd51dfc204577a47c1e702f17531dd0709b3c
-          path: .pairwise/authorization
-      - uses: actions/setup-go@v6
+      - &setup-go
+        uses: actions/setup-go@v6
         with: {go-version: '1.27.5', cache: true}
-      - name: Verify official Go distribution and retain checksum
+      - &verify-go
+        name: Verify official Go distribution and retain checksum
         run: |
           mkdir -p build
           python3 - <<'PYGO'
@@ -69,7 +60,44 @@ jobs:
           pathlib.Path('build/go-official-distribution.json').write_text(json.dumps(record,indent=2)+'\n')
           print(json.dumps(record,sort_keys=True))
           PYGO
+      - run: python3 -m unittest scripts.test_kernel_shards
+        if: matrix.shard == 0
+      - run: python3 scripts/kernel_shards.py ${{ matrix.shard }}
+      - run: python3 scripts/kernel_shards.py ${{ matrix.shard }} --race
+
+  lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services: *kernel-services
+    env: *kernel-env
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: GioNob/ouf-api-gateway
+          ref: 46ec62f9658ec9c669d8ea6259fda40cc81c268e
+          path: .pairwise/gateway
+      - uses: actions/checkout@v4
+        with:
+          repository: GioNob/ouf-ingestion-runtime
+          ref: 527f6f9ebfc967bb186142f69001174734758432
+          path: .pairwise/ingestion
+      - uses: actions/checkout@v4
+        with:
+          repository: GioNob/ouf-source-onboarding
+          ref: fb2dd51dfc204577a47c1e702f17531dd0709b3c
+          path: .pairwise/authorization
+      - *setup-go
+      - *verify-go
       - run: go mod download
+      - name: Shared codelist exchange contracts
+        run: |
+          node contracts/ouf.codelist-exchange.v1/verify.mjs
+          node contracts/ouf.codelist-exchange.v3/verify.mjs
+      - name: D2 verified catalog discovery and E6 private reference navigation
+        run: go test -p 1 -count=1 -v -run '^Test(D2|E6|CSVLinks|StoredDiscoveryRefusesSamplesBeforeDispatch|CSVMirrorReplayResumesStatus)' ./internal/analysis ./internal/nextstep ./internal/kernel ./internal/orchestration
+      - name: B3 CSV destination selection, privacy and disabled opening
+        run: go test -p 1 -count=1 -v -run '^TestB3Destination' ./internal/analysis ./internal/fileprivacy ./internal/adapter/httpclient
       - run: node scripts/test_picker_portability.mjs
       - run: pip install -r .pairwise/gateway/requirements-dev.txt
       - run: python3 -m unittest -v scripts.test_value_type_schemas
@@ -83,7 +111,7 @@ jobs:
       - run: AUTHORIZATION_PAIRWISE_ROOT="$PWD/.pairwise/authorization" go test ./internal/deployment -run TestAuthorizationMCPPairwise -v
       - run: go test ./internal/deployment -run TestAuthorizationLocalRuntimeContract -v
       - run: go test ./internal/deployment -run TestMCP1IObservabilityCapacityAndDRContracts -v
-      - run: bash scripts/verify.sh
+      - run: bash scripts/verify.sh --kernel-in-matrix
       - run: docker build -t ouf-mcp:ci .
       - run: python3 -m py_compile scripts/r4a_snapshot_mcp_runtime.py scripts/r4a_preflight_mcp_runtime.py scripts/r4a_prepare_mcp_candidate.py scripts/r4a_rollout_mcp_runtime.py
       - run: ./build/ouf-mcp migrate
@@ -129,3 +157,10 @@ jobs:
             internal/evidence/gateway_pairwise_test.go
           retention-days: 30
 
+
+  protocol-and-lifecycle:
+    needs: [kernel, lifecycle]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.kernel.result }}" = success && test "${{ needs.lifecycle.result }}" = success

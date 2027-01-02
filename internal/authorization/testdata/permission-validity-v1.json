@@ -1,0 +1,17 @@
+[
+  {
+    "name": "dated",
+    "canonical": "{\"bundleId\":\"conformance\",\"version\":7,\"publishedAt\":\"2026-09-16T00:00:00Z\",\"capabilities\":[{\"capabilityId\":\"read\",\"operation\":\"READ\",\"requiredScope\":\"read\",\"allowedActors\":[\"HUMAN\",\"SERVICE\"]}],\"grants\":[{\"grantId\":\"g-human\",\"capabilityId\":\"read\",\"tenantId\":\"tenant-a\",\"subjectId\":\"alice\",\"servicePrincipalId\":null,\"organizationId\":\"org-a\",\"validFrom\":\"2026-09-16T00:00:00Z\",\"validUntil\":\"2026-09-17T00:00:00Z\"},{\"grantId\":\"g-service\",\"capabilityId\":\"read\",\"tenantId\":\"tenant-a\",\"subjectId\":null,\"servicePrincipalId\":\"svc\",\"organizationId\":\"org-a\",\"validFrom\":\"2026-09-16T00:00:00Z\",\"validUntil\":\"2026-09-17T00:00:00Z\"}]}",
+    "sha256": "0fb83bcb296384065aeb0275e034dab1c35a318c04b930af98059c0c197798dc"
+  },
+  {
+    "name": "mixed",
+    "canonical": "{\"bundleId\":\"conformance\",\"version\":7,\"publishedAt\":\"2026-09-16T00:00:00Z\",\"capabilities\":[{\"capabilityId\":\"read\",\"operation\":\"READ\",\"requiredScope\":\"read\",\"allowedActors\":[\"HUMAN\",\"SERVICE\"]}],\"grants\":[{\"grantId\":\"g-human\",\"capabilityId\":\"read\",\"tenantId\":\"tenant-a\",\"subjectId\":\"alice\",\"servicePrincipalId\":null,\"organizationId\":\"org-a\",\"validFrom\":\"2026-09-16T00:00:00Z\",\"validUntil\":\"2026-09-17T00:00:00Z\"},{\"grantId\":\"g-service\",\"capabilityId\":\"read\",\"tenantId\":\"tenant-a\",\"subjectId\":null,\"servicePrincipalId\":\"svc\",\"organizationId\":\"org-a\",\"validFrom\":\"2026-09-16T00:00:00Z\",\"validUntil\":\"UNTIL_REVOKED\"}]}",
+    "sha256": "be11cb5c5d17dc16ae9a26831cb3a400043332193f911d88e0832235c3091d72"
+  },
+  {
+    "name": "until-revoked",
+    "canonical": "{\"bundleId\":\"conformance\",\"version\":7,\"publishedAt\":\"2026-09-16T00:00:00Z\",\"capabilities\":[{\"capabilityId\":\"read\",\"operation\":\"READ\",\"requiredScope\":\"read\",\"allowedActors\":[\"HUMAN\",\"SERVICE\"]}],\"grants\":[{\"grantId\":\"g-human\",\"capabilityId\":\"read\",\"tenantId\":\"tenant-a\",\"subjectId\":\"alice\",\"servicePrincipalId\":null,\"organizationId\":\"org-a\",\"validFrom\":\"2026-09-16T00:00:00Z\",\"validUntil\":\"UNTIL_REVOKED\"},{\"grantId\":\"g-service\",\"capabilityId\":\"read\",\"tenantId\":\"tenant-a\",\"subjectId\":null,\"servicePrincipalId\":\"svc\",\"organizationId\":\"org-a\",\"validFrom\":\"2026-09-16T00:00:00Z\",\"validUntil\":\"UNTIL_REVOKED\"}]}",
+    "sha256": "0330073439728f38b447e0c34b88c328fe2d6886165825b6f9f12ad52f491ffd"
+  }
+]

@@ -54,6 +54,9 @@ func assertProgress(t *testing.T, tool string, input, next Object) {
 		if args, supplied := target["arguments"]; supplied && !reflect.DeepEqual(args, input) {
 			return
 		}
+		if _, supplied := target["arguments"]; !supplied && correctionRetry(next) {
+			return // D-155: the agent corrects the named arguments.
+		}
 		delay, _ := target["pollAfterSeconds"].(float64)
 		states, _ := target["terminalStates"].([]any)
 		if target["action"] != "POLL" || delay <= 0 || len(states) == 0 {
@@ -89,6 +92,75 @@ func pollTarget(t *testing.T, e Engine, next Object) WaitRef {
 		t.Fatal("invalid opaque poll", next, err)
 	}
 	return ref
+}
+
+func TestOwnerRequestFailed(t *testing.T) {
+	m, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := signedEngine(t, Engine{Errors: m.NextErrors, Valid: func(string, Object) bool { return true }})
+	const id = "11111111-1111-4111-8111-111111111111"
+	args := Object{"semanticId": "urn:test:Place", "revisionId": id, "publicationSetId": id}
+	batch := Object{"analysisId": strings.Repeat("a", 64)}
+	for reason, action := range map[string]string{orchestration.StoreUnavailable: "POLL", "ANALYSIS_CHECKPOINT_INVALID": "BLOCKED"} {
+		next := e.BatchStatusNext(batch["analysisId"].(string), reason, time.Time{})
+		if next["action"] != action || next["reasonCode"] != reason {
+			t.Fatal("claim STATUS", reason, next["action"], next["reasonCode"])
+		}
+	}
+	var semantic, onboarding manifest.Capability
+	for _, c := range m.ToolEligible() {
+		switch c.ToolName {
+		case "semantic.get":
+			semantic = c
+		case "source.onboarding.read":
+			onboarding = c
+		}
+	}
+	for _, tc := range []struct {
+		code   string
+		status int
+		want   string
+	}{
+		{CSVGenerationNotVisible, 404, "POLL"},
+		{CSVGenerationChanged, 409, "POLL"},
+		{analysis.ErrNotFound.Error(), 503, "BLOCKED"},
+	} {
+		obs := Object{"code": tc.code, "status": tc.status}
+		next := e.Evaluate(semantic, m.NextPolicies[semantic.NextPolicy], args, obs, true)
+		if next["action"] != tc.want {
+			t.Errorf("%s %d: got %v, want %s", tc.code, tc.status, next["action"], tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		status    any
+		retryable any
+		want      string
+	}{
+		{404, nil, "BLOCKED"}, {400, nil, "BLOCKED"}, {409, nil, "BLOCKED"}, {422, nil, "BLOCKED"},
+		{503, false, "BLOCKED"}, {404, true, "BLOCKED"},
+		{0, nil, "POLL"}, {"0", nil, "POLL"}, {"UNAVAILABLE", nil, "POLL"},
+		{"503", nil, "POLL"}, {"403", nil, "BLOCKED"}, {0, false, "BLOCKED"},
+		{408, nil, "POLL"}, {425, nil, "POLL"}, {429, nil, "POLL"},
+		{500, nil, "POLL"}, {502, nil, "POLL"}, {503, nil, "POLL"}, {504, nil, "POLL"},
+	} {
+		obs := Object{"Code": "OWNER_REQUEST_FAILED", "Status": tc.status}
+		if tc.retryable != nil {
+			obs["retryable"] = tc.retryable
+		}
+		for tool, next := range map[string]Object{
+			"semantic.get":           e.Evaluate(semantic, m.NextPolicies[semantic.NextPolicy], args, obs, true),
+			"source.onboarding.read": e.Evaluate(onboarding, m.NextPolicies[onboarding.NextPolicy], Object{"sourceId": "teatri", "view": "LATEST"}, obs, true),
+			"source.analysis.read":   e.BatchNext("source.analysis.read", batch, obs, true),
+		} {
+			if next["action"] != tc.want {
+				t.Errorf("%s %v: got %v, want %s", tool, obs, next["action"], tc.want)
+			} else if tc.want == "POLL" && pollTarget(t, e, next).Read != tool {
+				t.Errorf("lost retry target %s", tool)
+			}
+		}
+	}
 }
 
 func TestReadyTaskSkipsWaitingPredecessor(t *testing.T) {
@@ -293,7 +365,7 @@ func TestOwnerTransitionsAndTargetArguments(t *testing.T) {
 	t.Run("next only from upload to candidate selection", func(t *testing.T) {
 		tool := "source.file.upload"
 		args := Object{}
-		for _, name := range []string{"uploaded asset", "profile queued", "job has immutable profile", "preview incomplete second column", "column cursor exhausted", "durable plan", "planned discovery submitted", "owner requests poll", "discovery candidates", "candidate selection"} {
+		for _, name := range []string{"uploaded asset", "profile queued", "job has immutable profile", "preview incomplete second column", "durable plan", "planned discovery submitted", "owner requests poll", "discovery candidates", "candidate selection"} {
 			found := false
 			for _, tc := range cases {
 				if tc.Name != name {

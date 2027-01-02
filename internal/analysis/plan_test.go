@@ -82,7 +82,7 @@ func TestPlanActualWorkForWideProfiles(t *testing.T) {
 				all = append(all, plan.Tasks...)
 			}
 			budget, covered, complete := Calculate(all)
-			if budget.PlannedCalls != int64(n) || budget.MaxUsefulCallTimeMS != int64(n)*3000 || covered != n || complete != 0 {
+			if budget.PlannedCalls != int64(n) || budget.MaxUsefulCallTimeMS != int64(n)*20000 || covered != n || complete != 0 {
 				t.Fatal(budget, covered, complete)
 			}
 		})
@@ -112,6 +112,10 @@ func TestPlanDeduplicatesSharedWorkAndKeepsDiscoveryStable(t *testing.T) {
 }
 func TestPlanRejectsForgedScopeAndUnsupportedWork(t *testing.T) {
 	s, p, m := fixture(t, 20)
+	probe := Work{Tool: "semantic.discovery.request", Columns: []int{0}, Arguments: json.RawMessage(`{"intent":"data","requestedArtifactType":"PROPERTY","preferredLanguages":["it"],"sampleValues":["PRIVATE_SENT_900"]}`)}
+	if _, err := Build(s, p, m, 0, []Work{probe}); err == nil {
+		t.Fatal("sample accepted in plan")
+	}
 	base := Work{Tool: "semantic.search", Arguments: json.RawMessage(`{"q":"name"}`), Columns: []int{0}}
 	for _, w := range []Work{{Tool: "semantic.search", Arguments: json.RawMessage(`{"q":"name","url":"https://example.org"}`), Columns: []int{0}}, {Tool: "semantic.search", Arguments: base.Arguments, Columns: []int{20}}, {Tool: "semantic.propose", Arguments: json.RawMessage(`{}`), Columns: []int{0}}, {Tool: "semantic.search", Arguments: base.Arguments, Columns: []int{0}, Observation: 1}, {Tool: "semantic.discovery.request", Arguments: json.RawMessage(`{"idempotencyKey":"attacker-reset-key","intent":"name"}`), Columns: []int{0}}} {
 		if _, e := Build(s, p, m, 0, []Work{w}); e == nil {

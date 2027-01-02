@@ -88,3 +88,33 @@ func TestCachePublishesDetachedConstrainedGrant(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerFilteredReadKeepsOnlyTheIdentityLimits(t *testing.T) {
+	now := time.Now().UTC()
+	principal := orchestration.Identity{PrincipalID: "user-a", TenantID: "tenant-a", ActorType: "HUMAN", Scopes: []string{"count"},
+		Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{"role-a"}}}
+	limited := map[string]string{"sourceRef": "source-a"}
+	decide := func(ownerFiltered bool, constraints ...*GrantConstraints) bool {
+		bundle := PolicyBundle{BundleID: "b", Version: 1, Capabilities: []CapabilityDescriptor{{CapabilityID: "count", Operation: "READ", RequiredScope: "count", AllowedActors: []string{"HUMAN"}}}}
+		for _, c := range constraints {
+			bundle.Grants = append(bundle.Grants, Grant{CapabilityID: "count", TenantID: "tenant-a", ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour), Constraints: c})
+		}
+		return evaluate(bundle, principal, orchestration.ResourceContext{ResourceType: "doubt", TenantID: "tenant-a", OwnerFiltered: ownerFiltered}, "count", "READ", now).Allowed
+	}
+	source := &GrantConstraints{Effect: "ALLOW", ExternalRoleRef: "role-a", ResourceAttributes: limited, AllowedDataLabels: []string{"INTERNAL"}}
+	if decide(false, source) || !decide(true, source) {
+		t.Fatal("only an owner-filtered read may leave the resource limits to the owner")
+	}
+	if decide(true, &GrantConstraints{Effect: "ALLOW", ExternalRoleRef: "role-b", ResourceAttributes: limited}) || decide(true) {
+		t.Fatal("identity limits always apply")
+	}
+	if !decide(true, source, &GrantConstraints{Effect: "DENY", ResourceAttributes: map[string]string{"sourceRef": "source-b"}}) {
+		t.Fatal("a denial on one source belongs to the owner")
+	}
+	if decide(true, source, &GrantConstraints{Effect: "DENY", ExternalRoleRef: "role-a"}) {
+		t.Fatal("a denial of the person applies here")
+	}
+	if len(source.ResourceAttributes) != 1 || len(source.AllowedDataLabels) != 1 {
+		t.Fatal("the published grant must not change")
+	}
+}

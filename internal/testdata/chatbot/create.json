@@ -1,0 +1,11 @@
+{
+  "allowedActions" : [ "PREPARE_REVIEW" ],
+  "executionProposalRequired" : true,
+  "lockVersion" : 1,
+  "missingSections" : [ "limits" ],
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "reasonCode" : "EXECUTION_PROPOSAL_REQUIRED",
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "DRAFT",
+  "workflowState" : "DRAFT"
+}

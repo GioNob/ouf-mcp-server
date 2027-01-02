@@ -1,0 +1,56 @@
+{
+  "records": [
+    {
+      "sigla": "M01",
+      "tono": "B",
+      "codice": "E01",
+      "nome": "Alfa"
+    },
+    {
+      "sigla": "M02",
+      "tono": " Z ",
+      "codice": "E02",
+      "nome": "Beta"
+    }
+  ],
+  "manifest": [
+    {
+      "handoffId": "6ff66f53-e537-58b9-af91-8ee7d6ab67a8",
+      "lineageId": "366b587e-dca2-5b93-9c9c-6b212b15c5b1",
+      "payloadHash": "sha256:9408271cad5b083f75ccf360c61cc8c9932c04966675f1651ae325ff40190fb0",
+      "typeCode": "ente1",
+      "sourceObjectId": "0ente1"
+    },
+    {
+      "handoffId": "a44a6bce-6de9-5fa9-9325-fdb6b95910aa",
+      "lineageId": "7805ff6c-d245-5122-bbce-eb6196dab281",
+      "payloadHash": "sha256:4a0c9ee48a716ad45698e049126bad9badcb597f423b13e126988d16c992c27a",
+      "typeCode": "MOD",
+      "sourceObjectId": "0MOD"
+    },
+    {
+      "handoffId": "b489f4f7-0fd0-5229-a979-b041282ac48d",
+      "lineageId": "069e37ea-c108-5fc3-8aaf-064ddc606bd6",
+      "payloadHash": "sha256:2f3ffb748034062a3325efe4fdb0f989543d5b7a87fdb7de351f6d19a820c29a",
+      "typeCode": "ente1",
+      "sourceObjectId": "1ente1"
+    },
+    {
+      "handoffId": "c3fe223a-e985-5aa4-9912-e677bb9fc9ab",
+      "lineageId": "38076a91-ea9d-5ab6-89ea-abcf98afefed",
+      "payloadHash": "sha256:03cfec2f240cf64410e85d88d383057394b9ef0ebe1075c10907bd93fc1efaec",
+      "typeCode": "MOD",
+      "sourceObjectId": "1MOD"
+    }
+  ],
+  "expected": [
+    {
+      "original": "B",
+      "concept": "urn:fixture:toni:blu"
+    },
+    {
+      "original": " Z ",
+      "reason": "UNRESOLVED_CODE"
+    }
+  ]
+}

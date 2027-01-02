@@ -1,0 +1,26 @@
+{
+  "version": "prisma-2",
+  "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+  "turtle": "@prefix : <urn:fixture:prisma:> .\n@prefix v: <urn:fixture:toni:> .\n@prefix owl: <urn:ns:owl:> .\n@prefix rdfs: <urn:ns:rdfs:> .\n@prefix xsd: <urn:ns:xsd:> .\n@prefix skos: <urn:ns:skos:> .\n:Modulo a owl:Class . :Punto a owl:Class . :Ente a owl:Class . :Rilievo a owl:Class .\n:Tono a owl:Class .\n:sigla a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:string .\n:titolo a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:string .\n:presso a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Punto .\n:gestitoDa a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Ente .\n:codicePunto a owl:DatatypeProperty ; rdfs:domain :Punto ; rdfs:range xsd:string .\n:nomePunto a owl:DatatypeProperty ; rdfs:domain :Punto ; rdfs:range xsd:string .\n:codiceEnte a owl:DatatypeProperty ; rdfs:domain :Ente ; rdfs:range xsd:string .\n:nomeEnte a owl:DatatypeProperty ; rdfs:domain :Ente ; rdfs:range xsd:string .\n:riguarda a owl:ObjectProperty ; rdfs:domain :Rilievo ; rdfs:range :Punto .\n:ora a owl:DatatypeProperty ; rdfs:domain :Rilievo ; rdfs:range xsd:dateTime .\n:tono a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Tono .\nv:toni a skos:ConceptScheme .\nv:blu a skos:Concept, :Tono ; skos:inScheme v:toni ; skos:notation \"B\" .\nv:rosso a skos:Concept, :Tono ; skos:inScheme v:toni ; skos:notation \"R\" .\n:correlato a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Modulo .\n:voce a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range skos:Concept .\nskos:Concept a owl:Class .\n:peso a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:decimal .\n",
+  "valueMaps": [
+    {
+      "valueMapRef": "urn:fixture:toni:mappa@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+      "revisionId": "e2ddebec-e661-5cfa-a68b-77981de4c8f2",
+      "targetVocabulary": "urn:fixture:toni:toni@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+      "definition": {
+        "targetVocabulary": "urn:fixture:toni:toni@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+        "entries": [
+          {
+            "code": "B",
+            "concept": "urn:fixture:toni:blu"
+          },
+          {
+            "code": "R",
+            "concept": "urn:fixture:toni:rosso"
+          }
+        ]
+      },
+      "definitionSha256": "1efd8132e55a3078218334738a1e58ecf07f85425b2051e5d7100065c559c29a"
+    }
+  ]
+}

@@ -643,15 +643,15 @@ func TestDiscoveryDeadlineSharedBetweenPublicAndPlannedReads(t *testing.T) {
 		}
 		ageRequest(t, plan, request)
 		ageTask(t, plan, first, "notBefore", 1)
-		// Skip the intervening retries and let the final 429 exhaust the budget.
+		// Skip to the slow cadence while an independent read remains ready.
 		if _, err = store.Pool().Exec(ctx, `update ouf_mcp.profile_analysis_task
 			set task=jsonb_set(task,'{attempts}',to_jsonb($3::int)) where analysis_id=$1 and task_id=$2`,
 			plan.ID, first, analysis.MaxRetryAttempts-1); err != nil {
 			t.Fatal(err)
 		}
 		held := ownerObject(call(t, session, "source.analysis.step", step, false))
-		if held["state"] != "HELD" || held["code"] != "RETRY_BUDGET_EXHAUSTED" || owner.calls.Load() != 2 {
-			t.Fatal("final 429 did not exhaust A", held, owner.calls.Load())
+		if held["state"] != "WAITING" || held["code"] != "TRANSIENT_OWNER_WAIT" || owner.calls.Load() != 2 {
+			t.Fatal("lost wait", held, owner.calls.Load())
 		}
 		dependent, err := store.ReadAnalysisTask(ctx, scope, plan.ID, second, plan.Manifest)
 		if err != nil || dependent.State != "READY" || dependent.Attempts != 0 {
@@ -682,8 +682,8 @@ func TestDiscoveryDeadlineSharedBetweenPublicAndPlannedReads(t *testing.T) {
 		}
 		assertHeld := func(view string, result *mcp.CallToolResult) {
 			t.Helper()
-			if next := checkNext(t, contract, result); next["action"] != "BLOCKED" || next["reasonCode"] != "ANALYSIS_HELD" {
-				t.Fatal("the useless continuation was offered again", view, next)
+			if next := checkNext(t, contract, result); next["action"] != "POLL" {
+				t.Fatal("lost continuation", view, next)
 			}
 		}
 		for _, view := range []string{"STATUS", "SUMMARY"} {

@@ -19,6 +19,32 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+type embeddedMigration struct {
+	version int
+	name    string
+}
+
+// embeddedMigrations lists the schema this binary was built with, in order.
+func embeddedMigrations() ([]embeddedMigration, error) {
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	var out []embeddedMigration
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		version, err := strconv.Atoi(strings.SplitN(entry.Name(), "_", 2)[0])
+		if err != nil {
+			return nil, fmt.Errorf("migration %s: %w", entry.Name(), err)
+		}
+		out = append(out, embeddedMigration{version, entry.Name()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out, nil
+}
+
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -41,20 +67,13 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err = conn.Exec(ctx, "create table if not exists ouf_mcp.schema_migration(version integer primary key, checksum char(64) not null check (checksum ~ '^[0-9a-f]{64}$'), applied_at timestamptz not null default transaction_timestamp())"); err != nil {
 		return err
 	}
-	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	migrations, err := embeddedMigrations()
 	if err != nil {
 		return err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
-			continue
-		}
-		version, err := strconv.Atoi(strings.SplitN(entry.Name(), "_", 2)[0])
-		if err != nil {
-			return fmt.Errorf("migration %s: %w", entry.Name(), err)
-		}
-		body, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+	for _, migration := range migrations {
+		version := migration.version
+		body, err := migrationFiles.ReadFile("migrations/" + migration.name)
 		if err != nil {
 			return err
 		}

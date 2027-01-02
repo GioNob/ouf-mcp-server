@@ -1,0 +1,38 @@
+{
+  "allowedActions" : [ "READ_AGAIN" ],
+  "columnCount" : 2,
+  "columns" : [ {
+    "baseType" : "integer",
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "LONG",
+    "name" : "Codice",
+    "ordinal" : 0,
+    "role" : "ATTRIBUTE"
+  }, {
+    "baseType" : "string",
+    "dataAccessLabel" : "RESTRICTED",
+    "dataType" : "STRING",
+    "name" : "Nota",
+    "ordinal" : 1,
+    "role" : "ATTRIBUTE"
+  } ],
+  "hasMore" : false,
+  "nextOffset" : null,
+  "offset" : 0,
+  "origin" : {
+    "assetId" : "2a4e8b42-878f-3b80-9518-d8cec7714dcc",
+    "mediaType" : "text/csv"
+  },
+  "profileId" : "7e195b7a-fd8f-335e-8c4c-209eba0430b9",
+  "profileVersion" : 1,
+  "reasonCode" : "COLUMN_PAGE",
+  "recordModel" : "ONE_ROW_ONE_SOURCE_OBJECT",
+  "schema" : "ouf.source-unit-profile.v1",
+  "schemaHash" : "sha256:3a5bb9d404496f0a4adec8feef38b195219c4ffad719ac2ff060504610d05967",
+  "sourceKind" : "FILE",
+  "status" : "READY",
+  "unitKind" : "TABLE",
+  "unitRef" : "table:0",
+  "view" : "UNIT",
+  "workflowState" : "PROFILE_COLUMNS"
+}

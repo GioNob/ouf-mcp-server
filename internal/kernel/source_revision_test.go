@@ -357,22 +357,35 @@ func TestSourceRevisionNewAsset(t *testing.T) {
 			}
 			call := func(tool string, args map[string]any, wantError bool, want string) {
 				t.Helper()
+				before := time.Now()
 				res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
 				if err != nil || res.IsError != wantError || len(res.Content) != 1 {
 					t.Fatalf("unexpected %s result: %+v %v", tool, res, err)
 				}
 				if wantError {
+					if tc.name == "unavailable" {
+						notBefore, _ := textError(t, res)["notBefore"].(string)
+						due, err := time.Parse(time.RFC3339Nano, notBefore)
+						if err != nil || due.Before(before.Add(14*time.Second)) || due.After(time.Now().Add(16*time.Second)) {
+							t.Fatal("missing retry bound", notBefore)
+						}
+						want = strings.TrimSuffix(want, "}") + `,"notBefore":"` + notBefore + `"}`
+					}
 					checkErrorText(t, res, want)
 					return
 				}
-				if got := res.Content[0].(*mcp.TextContent).Text; got != want {
-					t.Fatalf("%s returned %s, want %s", tool, got, want)
-				}
-				var owner map[string]any
-				if err := json.Unmarshal([]byte(want), &owner); err != nil {
+				var actual, expected map[string]any
+				if err := json.Unmarshal([]byte(want), &expected); err != nil {
 					t.Fatal(err)
 				}
-				checkOwnerAndNext(t, res, owner)
+				// The read selector contains no confirmed column references.
+				if tool == read && recorded != "[]" {
+					delete(expected, "newColumns")
+				}
+				if got := res.Content[0].(*mcp.TextContent).Text; json.Unmarshal([]byte(got), &actual) != nil || !reflect.DeepEqual(actual, expected) {
+					t.Fatalf("%s returned %s, want %v", tool, got, expected)
+				}
+				checkOwnerAndNext(t, res, expected)
 			}
 			if tc.name == "oversize owner body" {
 				body, err := json.Marshal(map[string]any{"Arguments": prepareArgs})
@@ -388,7 +401,11 @@ func TestSourceRevisionNewAsset(t *testing.T) {
 				return
 			}
 			if tc.diagnostics != "" {
-				call(prepare, prepareArgs, true, problem)
+				expected := `{"code":"ONB_REVISION_CSV_INCOMPATIBLE","diagnostics":[{"code":"COLUMN_NOT_NEW","column":"amount","actual":"DECIMAL"}]}`
+				if tc.diagnostics == missing {
+					expected = `{"code":"ONB_REVISION_CSV_INCOMPATIBLE","diagnostics":[{"code":"MISSING_MAPPED_COLUMN","expected":"DECIMAL"},{"code":"NEW_COLUMN_DECISION_REQUIRED","actual":"STRING"},{"code":"NEW_COLUMN_DECISION_REQUIRED","actual":"DECIMAL"}]}`
+				}
+				call(prepare, prepareArgs, true, expected)
 				if prepares.Load() != 1 || reads.Load() != 0 {
 					t.Error("permanent incompatibility triggered another dispatch")
 				}
@@ -398,8 +415,7 @@ func TestSourceRevisionNewAsset(t *testing.T) {
 			case "lost response":
 				call(prepare, prepareArgs, true, `{"code":"SOURCE_REVIEW_READ_REQUIRED","retryable":false}`)
 			case "unavailable":
-				unavailable, _ := json.Marshal(orchestration.Problem{Code: "SOURCE_REVIEW_READ_REQUIRED", Status: 503, RetryAfter: "15"})
-				call(prepare, prepareArgs, true, string(unavailable))
+				call(prepare, prepareArgs, true, `{"Code":"SOURCE_REVIEW_READ_REQUIRED","Status":503}`)
 			default:
 				call(prepare, prepareArgs, false, receipt)
 			}
