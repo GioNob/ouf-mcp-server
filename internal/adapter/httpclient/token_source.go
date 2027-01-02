@@ -40,6 +40,7 @@ type ClientCredentialsTokenSource struct {
 	mu         sync.Mutex
 	token      string
 	expiresAt  time.Time
+	refreshErr error
 	clock      func() time.Time
 	scope      string
 	leafHash   string
@@ -134,14 +135,24 @@ func (s *ClientCredentialsTokenSource) Token(ctx context.Context) (string, error
 }
 
 func (s *ClientCredentialsTokenSource) tokenFor(ctx context.Context, identity orchestration.Identity) (string, error) {
-	token, _, err := s.boundToken(ctx, identity)
+	token, _, err := s.boundToken(ctx, identity, "")
 	return token, err
 }
 
 // Return the exact transport that obtained the token even if another call rotates it.
-func (s *ClientCredentialsTokenSource) boundToken(ctx context.Context, identity orchestration.Identity) (string, *http.Client, error) {
+func (s *ClientCredentialsTokenSource) boundToken(ctx context.Context, identity orchestration.Identity, rejected string) (value string, transport *http.Client, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Late refusals share the replacement or its failure. A new operation
+	// without a rejected bearer can still resume after an issuer outage.
+	if rejected != "" {
+		if s.token == "" && s.refreshErr != nil {
+			return "", nil, s.refreshErr
+		}
+		if s.discardLocked(ctx, rejected) {
+			defer func() { s.refreshErr = err }()
+		}
+	}
 	if s.reload != nil {
 		client, err := s.reload()
 		if err != nil {
@@ -253,7 +264,7 @@ func (s *ClientCredentialsTokenSource) tokenLocked(ctx context.Context, identity
 			expiry = limit
 		}
 	}
-	s.token, s.expiresAt = payload.AccessToken, expiry
+	s.token, s.expiresAt, s.refreshErr = payload.AccessToken, expiry, nil
 	return s.token, nil
 }
 

@@ -44,17 +44,12 @@ func (c *PolicyBundleClient) FetchActive(ctx context.Context) (authorization.Act
 		return authorization.ActivePolicyBundle{}, err
 	}
 	correlation := uuid.NewString()
-	token, err := c.TokenSource.Token(ctx)
+	res, err := doWorkload(req, c.Client, c.TokenSource, correlation)
 	if err != nil {
 		var rejected credentialRejection
 		if errors.As(err, &rejected) {
 			logRejection(ctx, BundleScope, c.Endpoint.Path, correlation, rejected.status, analysis.ErrServiceCredential)
 		}
-		return authorization.ActivePolicyBundle{}, err
-	}
-	headers(req, token, correlation, "", "")
-	res, err := c.Client.Do(req)
-	if err != nil {
 		return authorization.ActivePolicyBundle{}, err
 	}
 	defer res.Body.Close()
