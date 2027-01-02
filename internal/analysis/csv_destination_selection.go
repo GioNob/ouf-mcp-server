@@ -15,9 +15,13 @@ type CSVSelectionPage struct {
 	ExpiresAt time.Time
 }
 
+// A person has the working day to choose (D-256). Onboarding may set a shorter
+// expiry, and version, access and publication are checked on every read.
+const csvSelectionPageLife = 8 * time.Hour
+
 func (s *CSVSelection) preparePage(now time.Time) {
 	s.Code = ""
-	s.Page = &CSVSelectionPage{Revision: s.Revision + 1, ExpiresAt: minTime(now.Add(15*time.Minute), s.Deadline)}
+	s.Page = &CSVSelectionPage{Revision: s.Revision + 1, ExpiresAt: minTime(now.Add(csvSelectionPageLife), s.Deadline)}
 	s.State, s.Asked, s.Lists, s.Hint, s.Due = "LOOKUP", true, nil, nil, time.Time{}
 }
 

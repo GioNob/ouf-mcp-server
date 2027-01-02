@@ -207,7 +207,7 @@ func TestB3DestinationStale(t *testing.T) {
 				}
 				_ = run("")
 				var q *CSVQuestion
-				if err := run(""); !errors.As(err, &q) || !q.LegacyLists || q.SelectionRef != ref || time.Until(store.saved.Selection.Page.ExpiresAt) > 15*time.Minute {
+				if err := run(""); !errors.As(err, &q) || !q.LegacyLists || q.SelectionRef != ref || time.Until(store.saved.Selection.Page.ExpiresAt) < 30*time.Minute {
 					t.Fatal("legacy", err)
 				}
 				switch reason {
