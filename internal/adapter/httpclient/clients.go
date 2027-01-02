@@ -50,17 +50,12 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 	if e != nil {
 		return orchestration.AuthorizationDecision{}, e
 	}
-	token, e := c.TokenSource.Token(ctx)
+	res, e := doWorkload(req, c.Client, c.TokenSource, "")
 	if e != nil {
 		var wait *csvTokenWait
 		if errors.As(e, &wait) {
 			return orchestration.AuthorizationDecision{}, &orchestration.AuthorityUnavailable{RetryAfter: wait.retryAfter}
 		}
-		return orchestration.AuthorizationDecision{}, e
-	}
-	headers(req, token, "", "", "")
-	res, e := c.Client.Do(req)
-	if e != nil {
 		return orchestration.AuthorizationDecision{}, e
 	}
 	defer res.Body.Close()
@@ -149,7 +144,7 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 	if e != nil {
 		return recovery.OwnerEvidence{}, recoveryTransport(e)
 	}
-	token, e := c.TokenSource.Token(ctx)
+	res, e := doWorkload(req, c.Client, c.TokenSource, in.CorrelationID)
 	if e != nil {
 		var rejected credentialRejection
 		if errors.As(e, &rejected) {
@@ -160,11 +155,6 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 		if errors.As(e, &wait) {
 			return recovery.OwnerEvidence{}, probe.Failure{Err: wait, Hint: wait.retryAfter}
 		}
-		return recovery.OwnerEvidence{}, recoveryTransport(e)
-	}
-	headers(req, token, in.CorrelationID, "", "")
-	res, e := c.Client.Do(req)
-	if e != nil {
 		return recovery.OwnerEvidence{}, recoveryTransport(e)
 	}
 	defer res.Body.Close()
@@ -462,44 +452,45 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	if e != nil {
 		return orchestration.GatewayResponse{}, e
 	}
-	client := c.Client
-	var token string
+	w := workload{source: c.TokenSource, client: c.Client}
 	if scope != "" {
-		source := c.csvTokens[scope]
-		token, client, e = source.boundToken(callCtx, in.Identity)
-	} else {
-		token, e = c.TokenSource.Token(callCtx)
+		w.source = c.csvTokens[scope]
+		w.private = &in.Identity
 	}
-	// Nothing was sent to the owner. Until the issuer answers again the
-	// request waits, whichever credential it needs.
-	var wait *csvTokenWait
-	if errors.As(e, &wait) {
-		status, code := http.StatusServiceUnavailable, "ANALYSIS_AUTHORITY_UNAVAILABLE"
-		switch wait.status {
-		case http.StatusRequestTimeout:
-			status, code = wait.status, "ANALYSIS_REQUEST_TIMEOUT"
-		case http.StatusTooManyRequests:
-			status = wait.status
+	credentialFailure := func(e error) (orchestration.GatewayResponse, error) {
+		// Nothing was sent to the owner. Until the issuer answers again the
+		// request waits, whichever credential it needs.
+		var wait *csvTokenWait
+		if errors.As(e, &wait) {
+			status, code := http.StatusServiceUnavailable, "ANALYSIS_AUTHORITY_UNAVAILABLE"
+			switch wait.status {
+			case http.StatusRequestTimeout:
+				status, code = wait.status, "ANALYSIS_REQUEST_TIMEOUT"
+			case http.StatusTooManyRequests:
+				status = wait.status
+			}
+			problem := &orchestration.Problem{Status: status, Code: code, RetryAfter: wait.retryAfter}
+			return orchestration.GatewayResponse{CredentialWait: true, Status: status, Problem: problem, RetryAfter: wait.retryAfter}, nil
 		}
-		problem := &orchestration.Problem{Status: status, Code: code, RetryAfter: wait.retryAfter}
-		return orchestration.GatewayResponse{CredentialWait: true, Status: status, Problem: problem, RetryAfter: wait.retryAfter}, nil
-	}
-	if e != nil && !errors.Is(e, analysis.ErrServiceCredential) {
-		out, _, err := batchNetworkFailure(e)
-		if err == nil {
-			out.CredentialWait, out.Problem.Code = true, "ANALYSIS_AUTHORITY_UNAVAILABLE"
-			return out, nil
+		if !errors.Is(e, analysis.ErrServiceCredential) {
+			out, _, err := batchNetworkFailure(e)
+			if err == nil {
+				out.CredentialWait, out.Problem.Code = true, "ANALYSIS_AUTHORITY_UNAVAILABLE"
+				return out, nil
+			}
+			if scope != "" {
+				return rejectedRequest(ctx, in, endpoint.Path, 0, http.StatusUnauthorized, analysis.ErrServiceCredential), nil
+			}
 		}
-		if scope != "" {
-			return rejectedRequest(ctx, in, endpoint.Path, 0, http.StatusUnauthorized, analysis.ErrServiceCredential), nil
-		}
-	}
-	if e != nil {
 		var rejected credentialRejection
 		if errors.As(e, &rejected) {
 			return rejectedRequest(ctx, in, endpoint.Path, rejected.status, 401, analysis.ErrServiceCredential), nil
 		}
 		return orchestration.GatewayResponse{}, e
+	}
+	token, e := w.token(callCtx, "")
+	if e != nil {
+		return credentialFailure(e)
 	}
 	headers(req, token, in.CorrelationID, in.IdempotencyKey, in.AttemptID)
 	if keyless {
@@ -564,7 +555,10 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			req.Header.Set("X-OUF-CSV-Profile-Hash", hash)
 		}
 	}
-	res, e := client.Do(req)
+	res, e, issuerErr := w.send(req, token)
+	if issuerErr != nil {
+		return credentialFailure(issuerErr)
+	}
 	if e == nil {
 		defer res.Body.Close()
 		out.Status, out.RetryAfter, out.BackendRequestID = res.StatusCode, res.Header.Get("Retry-After"), res.Header.Get("X-Backend-Request-ID")
